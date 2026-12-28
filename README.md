@@ -20,6 +20,7 @@ Start with these documents:
 - [Plan](doc/README.md): scope, architecture, security design, phases and risks.
 - [Walkthrough](doc/WALKTHROUGH.md): what happens when a group is created, a person joins, devices sync and a member leaves.
 - [Decisions](doc/DECISIONS.md): what is settled, what is assumed, and the actions for the owner.
+- [Security bulletin](doc/SECURITY-BULLETIN.md): security design, protocols, limits and questions for an external reviewer.
 - [User stories](doc/stories/README.md): 132 stories for the first release, with their dependencies.
 
 The stories are tracked as [issues](https://github.com/thanosa75/krypton/issues) on the [project board](https://github.com/users/thanosa75/projects/1).
