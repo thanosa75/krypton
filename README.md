@@ -14,6 +14,7 @@ directly or through a relay that carries only encrypted data. The first release 
 | [doc](doc/README.md) | Plan, requirements, decisions, screens, walkthrough, open gaps, diagrams and user stories |
 | [press-kit](press-kit/README.md) | Logos, app icons, colours, rules for using the logo and facts for the press |
 | [site](site/index.html) | One-page landing page, not published |
+| `dev` | Checks that run before each push and in CI |
 
 Start with these documents:
 
@@ -46,6 +47,11 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
 Before the page is published, the name Krypton must be checked for trademarks, app stores and domains ([DECISIONS.md](doc/DECISIONS.md), section 2, action 3).
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) holds the working rules, for people and coding agents. Run `make hooks` once in each clone to install the push gate.
+`make ci` runs every check of a pull request. Changes are listed in the [changelog](CHANGELOG.md).
 
 ## Licence
 

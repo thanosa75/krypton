@@ -110,7 +110,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 - Assumes: Q-01, Q-21
 
 **Accepted when**
-1. Given the repository, when the change is done, then the directory sync/ holds the module github.com/thanosa75/krypton/sync with the packages `peer` and `replica`, and its go directive is 1.27.4 or later.
+1. Given the repository, when the change is done, then the directory sync/ holds the module github.com/thanosa75/krypton/sync with the packages `peer` and `replica`, and its go directive is 1.27.5 or later.
 2. Given the module, when `make ci` runs, then it checks tidy, format and vet and runs the tests with the race detector and a coverage limit of 80% (proposed). A GitHub workflow runs it for every pull request, and a failing test makes CI red.
 3. Given a program outside the repository, when it imports `peer` by its module path, then it builds.
 4. Given a forbidden dependency, when `make ci` runs, then it fails if sync/ depends on Wails, a database or esync, or if a package other than `peer` imports tailscale.com.
