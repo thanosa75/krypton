@@ -14,6 +14,7 @@ plan, 132 user stories, a press kit, a static landing page and the checks descri
 | `site/` | Landing page: static HTML and CSS, not published |
 | `press-kit/` | Logos, icons, colours and facts |
 | `dev/`, `Makefile` | Checks, used by the hooks and by CI |
+| `.claude/skills/dark-factory/` | Runs independent stories in parallel up to a merged pull request |
 
 Planned code, none of it present ([doc/README.md](doc/README.md), section 4):
 
@@ -59,7 +60,8 @@ What the push gate does:
 - `main` and `develop` accept changes only through pull requests on which the checks `lint`, `test`, `web` and `integration` pass, administrators
   included. A job that is renamed in `ci.yml` must also be renamed in the branch protection, or no pull request can be merged. (GitHub)
 - Commit subjects start with the kind of change, such as `docs:` or `fix:`, as in the existing history. (review)
-- Commit or push only when the owner asks, because the repository is public. (review)
+- Commit or push only when the owner asks, because the repository is public. A ticket that the owner starts in the dark factory is such a request, for that
+  ticket only. It includes closing the issue of the ticket and deleting its `factory/` branch after the merge. (review)
 - Never use `--no-verify` or change `core.hooksPath`, because both switch the checks off. (`dev/agent-guard.py` for Claude Code; review for others)
 
 ## 4. Code style
@@ -126,7 +128,7 @@ restrictive CORS, a separate metrics listener and a distroless image that does n
 - Work left open and bugs found but not fixed go into `doc/REMAINING_WORK_<YYYY-MM-DD>.md`, committed with the work, so that others see them. (review)
 - A design question or decision goes into [doc/DECISIONS.md](doc/DECISIONS.md) or [doc/GAPS.md](doc/GAPS.md) with a number, because the stories refer to those numbers. (review)
 - A procedure that is repeated, such as a release, becomes a skill in `.claude/skills/<name>/SKILL.md` and is updated with what it describes. It holds no
-  secrets and no personal data. No skill exists yet. (review)
+  secrets and no personal data. The first is [dark-factory](.claude/skills/dark-factory/SKILL.md). (review)
 
 ## 8. Before committing
 

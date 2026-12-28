@@ -1,0 +1,323 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Tests of the factory. The end-to-end tests run the real engine, git and hooks against a local
+repository; claude, gh and herdr are stand-ins, so nothing leaves the computer and nothing is paid.
+
+Run: uv run .claude/skills/dark-factory/test_factory.py
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+import factory as f  # noqa: E402
+
+FAKE = r'''#!%(python)s
+import fcntl, json, os, re, subprocess, sys, time
+from pathlib import Path
+W = Path(os.environ["FAKE_WORLD"]); me = Path(sys.argv[0]).name; a = sys.argv[1:]
+def bump(name):
+    with open(W / "count.lock", "a") as l:
+        fcntl.flock(l, fcntl.LOCK_EX)
+        p = W / ("n-" + name); n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); return n
+def note(line):
+    with open(W / "calls.log", "a") as l: l.write(line + "\n")
+if me == "herdr":
+    with open(W / "nudges.log", "a") as l: l.write(json.dumps(a) + "\n")
+elif me == "claude":
+    text = sys.stdin.read()
+    role = re.search(r"## Your role: (?:plan )?(\w+)", text)[1]; ticket = re.search(r"takes ticket (KR-\d+)", text)[1]
+    model = a[a.index("--model") + 1]; n = bump(f"{ticket}-{role}")
+    note(f"{ticket} {role} {model}")
+    assert "HERDR_PANE_ID" not in os.environ and "CLAUDECODE" not in os.environ
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "AGENTS.md"}}]}}), flush=True)
+    low = ticket.lower(); no = [{"task": "one", "file": f"doc/{low}.md", "problem": "too thin", "fix": "say more"}]
+    if role == "explorer": out = {"summary": "mapped", "files": [], "constraints": [], "risks": []}
+    elif role == "planner":
+        out = {"summary": f"Plan for {ticket}", "commit_subject": f"docs: add the page of {low}", "question": "Which colour?" if ticket == "KR-002" and n == 1 else "",
+               "tasks": [{"id": "one", "title": "Write the page", "files": [f"doc/{low}.md"], "instructions": "x", "depends_on": []},
+                         {"id": "two", "title": "Write the changelog", "files": ["CHANGELOG.md"], "instructions": "x", "depends_on": ["one"]}],
+               "criteria": [{"criterion": "The page exists", "met_by": "make ci"}]}
+        if ticket == "KR-002" and n > 1: assert "blue it is" in text
+    elif role == "reviewer": out = {"approved": True, "summary": "sound", "findings": []}
+    elif role == "implementer":
+        task = json.loads(re.search(r"### Your task\n\n(.*?)\n\n### Findings", text, re.S)[1])["id"]
+        if ticket == "KR-003" and n == 1: time.sleep(60)
+        if task == "one" or task == "repair": Path(f"doc/{low}.md").write_text(f"{ticket} by {model}, run {n}\n")
+        if task == "two": p = Path("CHANGELOG.md"); p.write_text(p.read_text() + f"- {ticket}\n")
+        out = {"summary": f"wrote {task}", "tests_run": "", "problems": ""}
+    elif role == "verifier":
+        ok = ticket != "KR-001" or n > 4
+        out = {"approved": ok, "summary": "checked", "findings": [] if ok else no}
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.5, "structured_output": out}))
+elif me == "gh":
+    with open(W / "gh.lock", "a") as l:
+        fcntl.flock(l, fcntl.LOCK_EX)
+        db = W / "prs.json"; prs = json.loads(db.read_text()) if db.exists() else []
+        origin = W / "origin.git"; tip = lambda b: subprocess.run(["git", "-C", origin, "rev-parse", b], text=True, capture_output=True, check=True).stdout.strip()
+        opt = lambda k: a[a.index(k) + 1]
+        if a[:3] == ["api", "-X", "DELETE"]:
+            branch = a[3].split("/git/refs/heads/")[1]; assert any(p["head"] == branch and p["state"] == "MERGED" for p in prs)
+            subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/heads/" + branch], check=True)
+        elif a[:2] == ["issue", "view"]: print(json.dumps({"state": "CLOSED" if a[2] == "2" else "OPEN"}))
+        elif a[:2] == ["issue", "close"]: assert opt("--reason") == "completed"; note(f"closed issue {a[2]}")
+        elif a[0] == "api" and "issues" in " ".join(a):
+            for n in range(1, 8): print(json.dumps({"number": n, "title": f"KR-00{n} Story", "state_reason": "completed" if n == 6 else None}))
+        elif a[0] == "api": print(json.dumps({"protection": {"required_status_checks": {"contexts": ["lint", "test"]}}}))
+        elif a[:2] == ["run", "view"]: print("the log of the failed job")
+        elif a[:2] == ["pr", "list"] and opt("--state") == "merged":
+            print(json.dumps([{"headRefName": p["head"], "isCrossRepository": False} for p in prs if p["state"] == "MERGED"]))
+        elif a[:2] == ["pr", "list"]: print(json.dumps([{"number": p["n"], "url": f"https://example.test/{p['n']}"} for p in prs if p["head"] == opt("--head") and p["state"] == "OPEN"]))
+        elif a[:2] == ["pr", "create"]:
+            assert opt("--base") == "develop"; prs.append({"n": len(prs) + 1, "head": opt("--head"), "state": "OPEN", "body": Path(opt("--body-file")).read_text()})
+        elif a[:2] == ["pr", "view"]:
+            p = prs[int(a[2]) - 1]; sha = tip(p["head"])
+            bad = "KR-002" in p["head"] and p.setdefault("failed", sha) == sha
+            roll = [{"__typename": "CheckRun", "name": c, "status": "COMPLETED", "conclusion": "FAILURE" if bad and c == "test" else "SUCCESS", "detailsUrl": "https://x/runs/1/job/2"} for c in ("lint", "test")]
+            print(json.dumps({"state": p["state"], "headRefOid": sha, "statusCheckRollup": roll}))
+        elif a[:2] == ["pr", "merge"]:
+            p = prs[int(a[2]) - 1]; assert opt("--match-head-commit") == tip(p["head"]) and p.get("failed") != tip(p["head"])
+            subprocess.run(["git", "-C", origin, "merge-base", "--is-ancestor", "develop", p["head"]], check=True)
+            subprocess.run(["git", "-C", origin, "update-ref", "refs/heads/develop", tip(p["head"])], check=True)
+            p["state"] = "MERGED"; note(f"merged {p['head']}")
+        else: sys.exit("unexpected gh " + " ".join(a))
+        db.write_text(json.dumps(prs))
+'''
+
+
+def story(n, deps="none", owner="none"):
+    return f"### KR-00{n} Story {n}\n\n**As** a tester, **I want** a page.\n\n- Depends on: {deps}\n- Owner action needed: {owner}\n\n**Accepted when**\n1. The page exists.\n\n"
+
+
+STORIES = ("# Phase 0\n\n" + story(1) + story(2) + story(3) + story(4, "KR-001") + story(5, "KR-006", "OA-9: a machine") + story(6) + story(7, "KR-004"))
+
+
+def events(*items):
+    s = f.new_state()
+    for t, (kind, data) in enumerate(items):
+        f.step(s, {"seq": t, "t": t, "type": kind, **data})
+    return s
+
+
+def verdict(ok, lane="implementer", judge="verify"):
+    return "verdict", {"judge": judge, "lane": lane, "approved": ok, "findings": [] if ok else [f.finding("no")]}
+
+
+def plan(*tasks, subject="feat: add a thing"):
+    return {"summary": "s", "commit_subject": subject, "question": "", "criteria": [],
+            "tasks": [{"id": i, "title": i, "files": files, "instructions": "", "depends_on": deps} for i, files, deps in tasks]}
+
+
+class Rules(unittest.TestCase):
+    def test_two_rejections_in_a_row_move_up_one_model(self):
+        seen = [f.rung(events(*[verdict(False)] * n), "implementer") for n in range(7)]
+        self.assertEqual([r["model"] for r in seen], ["haiku", "haiku", "sonnet", "sonnet", "opus", "opus", "opus"])
+        self.assertEqual([r["exhausted"] for r in seen], [False] * 6 + [True])
+
+    def test_an_approval_between_rejections_keeps_the_model(self):
+        s = events(verdict(False), verdict(True), verdict(False))
+        self.assertEqual(f.rung(s, "implementer"), {"model": "haiku", "rejects": 1, "exhausted": False})
+
+    def test_planner_starts_on_the_highest_model_and_then_needs_a_decision(self):
+        s = events(verdict(False, "planner"), verdict(False, "planner"))
+        self.assertTrue(f.rung(s, "planner")["exhausted"])
+        f.step(s, {"t": 9, "type": "decision", "choice": "retry", "note": "smaller"})
+        self.assertEqual((f.rung(s, "planner")["exhausted"], s["notes"]), (False, ["smaller"]))
+
+    def test_same_log_gives_the_same_state(self):
+        log = [("phase", {"name": "plan"}), verdict(False), ("phase", {"name": "review"}), ("done", {"outcome": "merged"})]
+        self.assertEqual(json.dumps(events(*log)), json.dumps(events(*log)))
+        self.assertEqual(events(*log)["phases"]["plan"], {"visits": 1, "seconds": 2, "since": None})
+
+    def test_new_work_needs_a_new_verification(self):
+        s = events(verdict(True))
+        self.assertTrue(s["verified"])
+        commit = {"sha": "a" * 40, "subject": "x"}
+        self.assertTrue(f.step(s, {"t": 1, "type": "commit", "by": "factory", **commit})["verified"])
+        self.assertFalse(f.step(s, {"t": 2, "type": "commit", "by": "implementer", **commit})["verified"])
+
+    def test_plan_rules(self):
+        self.assertEqual(f.check_plan(plan(("a", ["x/a.go"], []), ("b", ["x/b.go"], ["a"]))), [])
+        bad = {"no task": plan(), "five tasks": plan(*[(f"t{i}", [f"f{i}"], []) for i in range(5)]),
+               "shared file": plan(("a", ["x/"], []), ("b", ["x/b.go"], [])), "outside": plan(("a", ["../x"], [])), "absolute": plan(("a", ["/etc/x"], [])),
+               "whole repository": plan(("a", ["**"], [])), "circle": plan(("a", ["x"], ["b"]), ("b", ["y"], ["a"])), "unknown": plan(("a", ["x"], ["z"])),
+               "no files": plan(("a", [], [])), "subject": plan(("a", ["x"], []), subject="Add a thing"), "reserved id": plan(("repair", ["x"], []))}
+        for name, p in bad.items():
+            with self.subTest(name):
+                self.assertTrue(f.check_plan(p))
+
+    def test_waves(self):
+        tasks = plan(("a", ["x"], []), ("b", ["y"], ["a"]), ("c", ["z"], []))["tasks"]
+        self.assertEqual([[t["id"] for t in w] for w in f.waves(tasks, [])], [["a", "c"], ["b"]])
+        self.assertEqual([[t["id"] for t in w] for w in f.waves(tasks, ["a"])], [["b", "c"]])
+
+    def test_only_independent_tickets_start(self):
+        s, done = f.parse_stories(STORIES), {"KR-006"}
+        self.assertEqual(f.why_not("KR-001", s, done, {"KR-002", "KR-003"}), [])
+        self.assertIn("depends on KR-001", f.why_not("KR-004", s, done, set()))
+        self.assertTrue(any("linked" in w for w in f.why_not("KR-001", s, done, {"KR-007"})))  # through KR-004
+        self.assertTrue(f.why_not("KR-006", s, done, set()))
+        self.assertTrue(f.why_not("KR-099", s, done, set()))
+        self.assertTrue(any("OA-9" in w for w in f.why_not("KR-005", s, done, set())))
+        self.assertEqual(f.why_not("KR-005", s, done | {"OA-9"}, set()), [])
+
+    def test_herdr_comes_before_tmux(self):
+        tmux = {"TMUX": "/tmp/t,1,0", "TMUX_PANE": "%3"}
+        self.assertEqual(f.find_channel({**tmux, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1"})["via"], "herdr")
+        self.assertEqual(f.find_channel(tmux), {"via": "tmux", "pane": "%3", "bin": "tmux"})
+        self.assertEqual(f.find_channel({})["via"], "none")
+
+    def test_tmux_gets_the_text_and_then_enter(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d, "tmux")
+            fake.write_text(f'#!/bin/sh\n[ "$1" = capture-pane ] && cat {d}/screen && exit\nprintf "%s|" "$@" >>{d}/log; echo >>{d}/log\n')
+            fake.chmod(0o755)
+            Path(d, "screen").write_text("Red or blue?\n1. Red\nEnter to select, Esc to cancel\n")
+            self.assertEqual(f.send_nudge({"via": "tmux", "pane": "%3", "bin": str(fake)}, "say"), (False, "the pane shows a question"))
+            self.assertFalse(Path(d, "log").exists(), "nothing may be typed into a question")
+            Path(d, "screen").write_text("> \n")
+            self.assertTrue(f.send_nudge({"via": "tmux", "pane": "%3", "bin": str(fake)}, "say; hello;")[0])
+            self.assertEqual(Path(d, "log").read_text(), "send-keys|-t|%3|-l|--|say; hello|\nsend-keys|-t|%3|Enter|\n")
+
+    def test_cut_off_last_line_is_ignored(self):
+        with tempfile.NamedTemporaryFile() as t:
+            t.write(b'{"a": 1}\n{"a": ')
+            t.flush()
+            self.assertEqual(f.read_events(Path(t.name)), ([{"a": 1}], 9))
+
+
+class RemoteBranch(unittest.TestCase):
+    def delete(self, branch, tip):
+        r, calls = f.Runner.__new__(f.Runner), []
+        r.state, r.emit = {"branch": branch}, lambda *a, **k: None
+        old, f.sh = f.sh, lambda *cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, tip, "")
+        try:
+            r.delete_remote_branch("a" * 40)
+        finally:
+            f.sh = old
+        return [c for c in calls if "DELETE" in c]
+
+    def test_only_the_merged_factory_branch_is_deleted(self):
+        self.assertEqual(len(self.delete("factory/KR-001-r2", "a" * 40 + "\tx")), 1)
+        self.assertEqual(self.delete("factory/KR-001", ""), [])  # already gone
+        for branch, tip in (("develop", "a" * 40), ("main", "a" * 40), ("factory/KR-001", "b" * 40)):
+            with self.subTest(branch), self.assertRaises(ValueError):
+                self.delete(branch, tip)
+
+
+class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.w = Path(tempfile.mkdtemp(prefix="factory-test-"))
+        repo, bin = self.w / "repo", self.w / "bin"
+        bin.mkdir()
+        for name in ("claude", "gh", "herdr"):
+            (bin / name).write_text(FAKE % {"python": sys.executable})
+            (bin / name).chmod(0o755)
+        for path, text in {"AGENTS.md": "rules\n", "CLAUDE.md": "@AGENTS.md\n", "CHANGELOG.md": "# Changelog\n\n", "doc/stories/phase-0.md": STORIES,
+                           "Makefile": "ci:\n\t@ls doc/*.md 2>/dev/null; echo checked\nfmt:\n\t@true\n", "dev/gate.env": "COVER_MIN=80\n",
+                           "dev/gates.sh": "echo 'gate: passed'\n", ".github/workflows/ci.yml": "name: CI\n"}.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text)
+        shutil.copytree(HERE.parents[2] / "dev/githooks", repo / "dev/githooks")
+        (repo / "dev/githooks/pre-commit").write_text("#!/bin/sh\n")
+        self.repo = repo
+        for args in (["init", "-q", "-b", "develop"], ["config", "user.name", "Test"], ["config", "user.email", "test@example.test"],
+                     ["add", "-A"], ["commit", "-qm", "docs: start"], ["clone", "-q", "--bare", str(repo), str(self.w / "origin.git")],
+                     ["remote", "add", "origin", str(self.w / "origin.git")], ["fetch", "-q"], ["config", "core.hooksPath", "dev/githooks"]):
+            subprocess.run(["git", *args], cwd=repo, check=True)
+        port = str(20000 + os.getpid() % 20000)
+        self.env = {**os.environ, "PATH": f"{bin}:{os.environ['PATH']}", "FAKE_WORLD": str(self.w), "FACTORY_REPO": str(repo), "FACTORY_HOME": str(self.w / "home"),
+                    "FACTORY_POLL": "0.2", "FACTORY_LINGER": "4", "FACTORY_PORT": port, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(bin / "herdr"), "CLAUDECODE": "1"}
+
+    def tearDown(self):
+        for t in ("KR-001", "KR-002", "KR-003"):
+            self.cli("stop", t)
+        time.sleep(0.3)
+        shutil.rmtree(self.w, ignore_errors=True)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(HERE / "factory.py"), *args], env=self.env, text=True, capture_output=True, timeout=60)
+
+    def state(self, run):
+        s = f.new_state()
+        for e in f.read_events(self.w / "home/runs" / run / "events.jsonl")[0]:
+            f.step(s, e)
+        return s
+
+    def until(self, what, seconds=40):
+        end = time.time() + seconds
+        while time.time() < end:
+            if got := what():
+                return got
+            time.sleep(0.1)
+        self.fail("timed out; " + "\n".join(p.read_text() for p in self.w.glob("home/runs/*/error.txt")) + self.cli("status").stdout)
+
+    def test_two_tickets_from_start_to_merge(self):
+        r = self.cli("start", "KR-001", "KR-004", "--no-browser")
+        self.assertIn("KR-004: depends on KR-001", r.stderr)
+        self.assertFalse((self.w / "home/runs").exists(), "a refused batch must start nothing")
+        r = self.cli("start", "KR-001", "KR-002", "--no-browser")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        urls = [line.split(": ", 1)[1] for line in r.stdout.splitlines()]
+        self.assertEqual(len(set(urls)), 2, "each ticket has its own port")
+
+        self.until(lambda: self.state("KR-002")["waiting"])
+        self.assertEqual(self.state("KR-002")["waiting"]["reason"], "The planner asks: Which colour?")
+        page = urllib.request.urlopen(urls[1]).read().decode()
+        self.assertNotIn("__TOKEN__", page)
+        for headers in ({}, {"X-Factory-Token": page.split('TOKEN = "')[1].split('"')[0], "Host": "evil.test"}):
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(urllib.request.Request(urls[1] + "api/decision", b'{"choice": "abort"}', headers))
+            refused.exception.close()
+        self.assertEqual(self.cli("decide", "KR-002", "retry", "--note", "blue it is").returncode, 0)
+
+        self.until(lambda: self.state("KR-001")["outcome"] and self.state("KR-002")["outcome"])
+        one, two = self.state("KR-001"), self.state("KR-002")
+        self.assertEqual((one["outcome"], two["outcome"]), ("merged", "merged"))
+        self.assertEqual(one["ladder"]["implementer"]["model"], "sonnet")  # its verifiers rejected twice
+        self.assertIn(("CI", False), [(v["judge"], v["approved"]) for v in two["verdicts"]])
+
+        show = lambda path: subprocess.run(["git", "show", f"develop:{path}"], cwd=self.w / "origin.git", text=True, capture_output=True).stdout
+        self.assertIn("KR-001 by sonnet", show("doc/kr-001.md"))
+        self.assertIn("KR-002", show("doc/kr-002.md"))
+        self.assertEqual(sorted(show("CHANGELOG.md").splitlines()[2:]), ["- KR-001", "- KR-002"])  # both sides of the conflict
+        self.assertEqual(list((self.w / "home/trees").iterdir()), [])
+        calls = (self.w / "calls.log").read_text()
+        self.assertIn("closed issue 1\n", calls)
+        self.assertNotIn("closed issue 2", calls)  # it was closed already
+        heads = subprocess.run(["git", "branch", "--format=%(refname:short)"], cwd=self.w / "origin.git", text=True, capture_output=True).stdout
+        self.assertEqual(heads.split(), ["develop"])
+        for expected in ("KR-001 explorer haiku", "KR-001 planner opus", "KR-001 reviewer opus", "KR-001 implementer haiku", "KR-001 verifier sonnet"):
+            self.assertIn(expected, calls)
+        nudges = self.until(lambda: (n := (self.w / "nudges.log").read_text()).count("MERGED") == 2 and n)
+        self.assertIn("DECISION NEEDED", nudges)
+        self.assertTrue(all(json.loads(line)[:3] == ["agent", "prompt", "w1:p1"] for line in nudges.splitlines()))
+        self.assertIn("already complete", self.cli("start", "KR-001").stderr)
+
+    def test_stop_and_resume(self):
+        self.assertEqual(self.cli("start", "KR-003", "--no-browser").returncode, 0)
+        self.until(lambda: any(a["role"] == "implementer" for a in self.state("KR-003")["agents"].values()))
+        self.assertIn("is running already", self.cli("start", "KR-003", "--no-browser").stderr)
+        self.assertEqual(self.cli("stop", "KR-003").returncode, 0)
+        self.until(lambda: "stopped" in self.cli("status").stdout)
+        self.assertEqual(self.cli("start", "KR-003", "--no-browser").returncode, 0)
+        s = self.until(lambda: (x := self.state("KR-003"))["outcome"] and x)
+        self.assertEqual((s["outcome"], sum(a["role"] == "planner" for a in s["agents"].values())), ("merged", 1))
+        self.assertEqual([a["state"] for a in s["agents"].values() if a["role"] == "implementer"], ["lost", "done", "done"])
+
+
+if __name__ == "__main__":
+    unittest.main()

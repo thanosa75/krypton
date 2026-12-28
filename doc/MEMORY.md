@@ -12,5 +12,6 @@ No rule exists yet, because the repository has no application code.
 
 Newest first, at most three lines for each session.
 
+- **2026-12-29.** Skill `dark-factory` added. It was tested with stand-ins for claude and gh in a temporary repository; no real story has been run.
 - **2026-12-29.** Push gate, CI, AGENTS.md and this file added. The repository had no Go module, so the gate was tested with a small module in a
   temporary clone. Open items: [REMAINING_WORK_2026-12-29.md](REMAINING_WORK_2026-12-29.md).
