@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow</title>
+<style>
+__CSS__
+.bar { display: flex; height: .55rem; border-radius: 99px; overflow: hidden; background: var(--line); margin: .7rem 0 1rem; }
+.bar i { background: var(--teal); } .bar i.running { background: color-mix(in srgb, var(--teal) 45%, transparent); } .bar i.you { background: var(--orange); }
+.phase-head { display: flex; justify-content: space-between; gap: 1rem; }
+.tickets { display: grid; grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr)); gap: .6rem; }
+.tickets li { border: 1px solid var(--line); border-radius: 8px; padding: .55rem .7rem; font-size: 13px; min-width: 0; }
+.tickets li.blocked, .tickets li.ready { border-style: dashed; }
+.tickets li.running { border-color: var(--teal); box-shadow: inset 3px 0 0 var(--teal); }
+.tickets li.done { background: var(--teal-soft); border-color: transparent; }
+.tickets li.you { border-color: var(--orange); box-shadow: inset 3px 0 0 var(--orange); }
+.tickets .top { display: flex; justify-content: space-between; gap: .5rem; }
+.tickets b { display: block; font-weight: 600; margin-block: .15rem; overflow-wrap: anywhere; }
+.tickets p { color: var(--quiet); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.you-list { border-color: var(--orange); }
+.you-list li { padding-block: .6rem; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.you-list ul { margin-top: .6rem; }
+</style>
+<p class="gone" id="gone" role="status" hidden>No answer from the flow. This is the last state it reported.</p>
+<div class="wrap">
+  <header id="head"></header>
+  <main>
+    <div>
+      <div id="you" aria-live="polite"></div>
+      <div id="phases"></div>
+    </div>
+    <div>
+      <section>
+        <h2>Orchestrator</h2>
+        <form class="send" id="send"><input id="text" maxlength="500" aria-label="Message to the orchestrator" placeholder="Message to the orchestrator"><button>Nudge</button></form>
+        <p class="quiet" id="sent" role="status"></p>
+        <ul class="nudges" id="nudges"></ul>
+      </section>
+      <section><h2>Event log</h2><ol class="log" id="log"></ol></section>
+    </div>
+  </main>
+</div>
+<script>
+__JS__
+const YOU = {decision: "Decision needed", manual: "Manual check", owner: "Owner action", aborted: "Aborted", stopped: "Stopped", failed: "Does not start"};
+const NAMES = {done: "Done", running: "Running", ready: "Ready", blocked: "Blocked", crashed: "Restarting", ...YOU};
+
+function render(s) {
+  const rows = Object.entries(s.rows).map(([id, r]) => ({id, ...r})), count = f => rows.filter(f).length;
+  const done = count(r => r.state === "done"), running = count(r => r.state === "running"), you = rows.filter(r => r.state in YOU), end = s.ended || s.now;
+  document.title = `${you.length ? `(${you.length}) ` : ""}${done} of ${rows.length} complete`;
+  const state = s.outcome || (s.halted ? "Stopped" : running ? "Running" : "Waiting"), cost = rows.reduce((sum, r) => sum + r.cost, 0);
+  draw("head", [s.targets, state, span(end - s.started), done, running, rows.length, cost, s.note], () => [
+    el("div", {}, el("h1", {}, `Flow: ${s.targets.join(", ")}`), el("p", {class: s.note ? "no" : "quiet"}, s.note || `${s.flow}. Tickets start as soon as what they depend on is complete, at most ${s.places} at once.`)),
+    el("dl", {}, ...[["State", state[0].toUpperCase() + state.slice(1)], ["Complete", `${done} of ${rows.length}`], ["Running", `${running} of ${s.places}`], ["Elapsed", span(end - s.started)], ["API price", `$${cost.toFixed(2)}`]]
+      .map(([k, v]) => el("div", {title: k === "API price" ? "As reported by claude; a subscription is not billed this way" : null}, el("dt", {}, k), el("dd", {}, v))))]);
+
+  const issue = r => r.issue && link(`${s.repo}/issues/${r.issue}`, `#${r.issue}`);
+  draw("you", you, () => you.length ? el("section", {class: "you-list"}, el("h2", {}, "Needs a person"), el("ul", {}, you.map(r => el("li", {},
+    el("b", {}, `${NAMES[r.state]}: ${r.id} ${r.title || ""} `), r.url ? link(r.url, "Open and answer") : issue(r), el("div", {class: "quiet"}, r.why))))) : null);
+
+  const phases = new Map();
+  for (const r of rows) phases.set(r.phase || "Tickets without a phase", [...(phases.get(r.phase || "Tickets without a phase") || []), r]);
+  draw("phases", rows, () => [...phases].map(([name, list]) => {
+    const n = f => list.filter(f).length, part = (cls, k) => k ? el("i", {class: cls, style: `flex: ${k}`}) : null;
+    const d = n(r => r.state === "done"), w = n(r => r.state === "running"), y = n(r => r.state in YOU);
+    return el("section", {}, el("div", {class: "phase-head"}, el("h2", {}, name), el("span", {class: "quiet num"}, `${d} of ${list.length} complete`)),
+      el("div", {class: "bar", role: "img", "aria-label": `${d} complete, ${w} running, ${y} need a person, of ${list.length}`}, part("", d), part("running", w), part("you", y), el("i", {style: `flex: ${list.length - d - w - y}; background: none`})),
+      el("ul", {class: "tickets"}, list.map(r => el("li", {class: r.state in YOU ? "you" : r.state},
+        el("div", {class: "top"}, el("span", {}, r.url ? link(r.url, r.id) : r.id), el("span", {class: r.state in YOU ? "no" : r.state === "running" || r.state === "done" ? "yes" : "quiet"}, r.state === "running" ? `Running, ${r.stage}` : NAMES[r.state])),
+        el("b", {}, r.title || ""), r.state !== "done" && r.why ? el("p", {title: r.why}, r.why) : null,
+        el("div", {class: "quiet"}, issue(r), r.pr && " ", r.pr && link(r.pr, "pull request"))))));
+  }));
+  drawNudges(s);
+  draw("log", s.log, () => s.log.slice().reverse().map(e => el("li", {class: ["told", "done", "flow.start"].includes(e.kind) ? "phase" : null}, el("time", {}, clock(e.t)), el("span", {}, e.text))));
+}
+</script>
+</html>

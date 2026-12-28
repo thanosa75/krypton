@@ -14,7 +14,7 @@ plan, 132 user stories, a press kit, a static landing page and the checks descri
 | `site/` | Landing page: static HTML and CSS, not published |
 | `press-kit/` | Logos, icons, colours and facts |
 | `dev/`, `Makefile` | Checks, used by the hooks and by CI |
-| `.claude/skills/dark-factory/` | Runs independent stories in parallel up to a merged pull request |
+| `.claude/skills/dark-factory/` | Runs stories or whole phases, in parallel, up to merged pull requests |
 
 Planned code, none of it present ([doc/README.md](doc/README.md), section 4):
 
@@ -60,8 +60,9 @@ What the push gate does:
 - `main` and `develop` accept changes only through pull requests on which the checks `lint`, `test`, `web` and `integration` pass, administrators
   included. A job that is renamed in `ci.yml` must also be renamed in the branch protection, or no pull request can be merged. (GitHub)
 - Commit subjects start with the kind of change, such as `docs:` or `fix:`, as in the existing history. (review)
-- Commit or push only when the owner asks, because the repository is public. A ticket that the owner starts in the dark factory is such a request, for that
-  ticket only. It includes closing the issue of the ticket and deleting its `factory/` branch after the merge. (review)
+- Commit or push only when the owner asks, because the repository is public. A ticket or phase that the owner starts in the dark factory is such a request, for
+  those tickets only. It includes setting their status on the project board, writing to and closing their issues, and deleting their `factory/` branches
+  after the merge. (review)
 - Never use `--no-verify` or change `core.hooksPath`, because both switch the checks off. (`dev/agent-guard.py` for Claude Code; review for others)
 
 ## 4. Code style

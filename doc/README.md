@@ -308,7 +308,7 @@ Cryptography, 2026-12-23, Go 1.27.1:
 - No plaintext appeared in packets forwarded by a DERP relay. This trial used QUIC, which the plan no longer contains.
 
 **Not tested:** two real computers, macOS, Windows and iOS, real routers and mobile networks, Tailscale's public relays, the contact address, and joining on a local network without a relay.
-Phase 0 covers these for Mac and Windows, except the contact address, which phase 2 covers.
+Phase 0, which is deferred (VD-44), covers these for Mac and Windows, except the contact address, which phase 2 covers.
 
 **Protected against:** recording traffic now and decrypting it later with a quantum computer, a hostile
 network, a stolen locked device (subject to master password strength), and a relay operator

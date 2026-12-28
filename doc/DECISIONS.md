@@ -7,13 +7,14 @@ In all documents, "v1" means the first release (Mac and Windows) and the second 
 
 ## 0. Settled by the owner
 
-VD-13, VD-16, VD-35 to VD-37, VD-39, VD-40, VD-42 and VD-43 were settled on 2026-12-28, as were VD-02 and VD-25. VD-31 to VD-34 were settled on 2026-12-27, the others on 2026-12-23.
+VD-13, VD-16, VD-35 to VD-37, VD-39, VD-40, VD-42 and VD-43 were settled on 2026-12-28, as were VD-02 and VD-25. VD-44 was settled on 2026-12-29. VD-31 to VD-34 were settled on 2026-12-27, the others on 2026-12-23.
 
 | ID | Decision |
 |---|---|
 | VD-01 | The vault gets its own, more granular sync (`peer`, `replica`). The other half of this decision, a library made from the transfer engine, belongs to esync. |
 | VD-13 | Krypton has its own public repository, `github.com/thanosa75/krypton`, and does not depend on esync. This replaces the earlier default of one repository for both. |
 | VD-43 | Devices connect through `tsnet`, the Go package of Tailscale, **without a Tailscale account**. The joining code, as a QR code or as text, carries what two devices need to pair. How this is done is proposed in README section 4: a control server inside the app, a relay region and a secret in the code. Consequence: Krypton must follow changes in `tsnet` (GAP-38, GAP-55). |
+| VD-44 | The trials of phase 0 (KR-001 to KR-009) are deferred, and later phases start without them. Consequence: what only a trial can show stays unverified: Wails, the system key stores, Touch ID, Windows Hello, the clipboard, local discovery, a session between a Mac and a PC, and the behaviour of Tailscale's public relays. Stories that depend on a trial use the working defaults and record the assumption. A trial that later fails can require changes to finished work. |
 | VD-04 | Sync works between different networks in v1, through a relay that cannot read the content, with direct connections where possible. |
 | VD-28 | A device can join from any network in v1. Joining is not limited to the local network. |
 | VD-20 | Sync is multi-way among 6 to 20 devices, which are not all connected to each other at all times. |

@@ -3,13 +3,15 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Dark factory: takes tickets from doc/stories to merged pull requests.
+"""Dark factory: takes tickets, or whole phases of them, from doc/stories to merged pull requests.
 
-Inputs:  tickets named on the command line; stories, issues and CI state of the repository;
+Inputs:  tickets and phases named on the command line; story texts from the reviewed branch; phase
+         (milestone), links "blocked by", state and board status of the issues on GitHub; CI state;
          decisions from the command line or the web page.
-Outputs: one web page per ticket on 127.0.0.1; one pull request per ticket; nudges to the
-         orchestrator's pane. All state is the event log <home>/runs/<run>/events.jsonl, and
-         the page is a pure function of it (see step()).
+Outputs: one web page per ticket and one per flow on 127.0.0.1; one pull request per ticket; the
+         status of each ticket on the project board; nudges to the orchestrator's pane. All state is
+         in the event logs <home>/runs/<run>/events.jsonl and <home>/flows/<flow>/events.jsonl, and
+         each page is a pure function of its log (see step() and flow_step()).
 Calls:   claude (headless, one process per agent), git, make, gh, herdr or tmux.
 """
 import argparse
@@ -39,7 +41,9 @@ LINGER = float(os.environ.get("FACTORY_LINGER", "900"))  # seconds the page stay
 FIRST_PORT = int(os.environ.get("FACTORY_PORT", "8741"))
 
 BASE = "develop"
-MAX_TICKETS = 5
+MAX_TICKETS = 5  # at work at once; a ticket that waits for a decision gives its place away
+MAX_WAITING = 5  # a flow starts nothing new while this many tickets wait for a decision
+MAX_LAUNCHES = 4  # of one ticket by one flow, when its runner dies
 LADDER = ["haiku", "sonnet", "opus"]
 # role: (first model, most agents at once)
 ROLES = {
@@ -53,6 +57,16 @@ PHASES = ["setup", "explore", "plan", "review", "implement", "gate", "verify", "
 AGENT_TIMEOUT = 45 * 60
 GATE_TIMEOUT = 60 * 60
 CHECKS_TIMEOUT = 60 * 60
+LIMIT_PATIENCE = 6 * 60 * 60  # at a usage limit whose end is not known
+LIMIT_TEXT = re.compile(r"hit your .{0,40}limit|usage limit|out of usage credits", re.I)
+# Status of a ticket on the project board. A column that the board lacks is replaced by In Progress.
+BOARD = {"setup": "Planning", "explore": "Planning", "plan": "Planning", "review": "Planning", "implement": "In Progress",
+         "gate": "In Progress", "verify": "Verifying", "publish": "Merging", "checks": "Merging"}
+COLUMNS = {"Todo": ("GREEN", "This item hasn't been started"), "Planning": ("BLUE", "The factory maps the code and plans the work"),
+           "In Progress": ("YELLOW", "This is actively being worked on"), "Verifying": ("ORANGE", "Two verifiers check the change against the plan"),
+           "Merging": ("PINK", "The pull request waits for its checks"), "Needs decision": ("RED", "The factory waits for an answer"),
+           "Manual check": ("GRAY", "Merged; a person must do the checks named in the issue and then close it"),
+           "Done": ("PURPLE", "This has been completed")}
 NEEDED_ON_BASE = ["AGENTS.md", "CLAUDE.md", "Makefile", "dev/gates.sh", "dev/githooks/pre-push", ".github/workflows/ci.yml"]
 # These switch the checks on or off, so a change to them must be named in the approved plan.
 PROTECTED = ["dev/", ".github/", ".claude/", "Makefile", ".golangci.yml", "AGENTS.md", "CLAUDE.md"]
@@ -80,7 +94,7 @@ SCHEMAS = {
     "explorer": obj(summary=STR, files=arr(obj(path=STR, why=STR)), constraints=arr(STR), risks=arr(STR)),
     "planner": obj(summary=STR, commit_subject=STR,
                    tasks=arr(obj(id=STR, title=STR, files=arr(STR), instructions=STR, depends_on=arr(STR))),
-                   criteria=arr(obj(criterion=STR, met_by=STR)), question=STR),
+                   criteria=arr(obj(criterion=STR, met_by=STR)), manual_checks=arr(STR), question=STR),
     "reviewer": obj(approved={"type": "boolean"}, summary=STR, findings=FINDINGS),
     "implementer": obj(summary=STR, tests_run=STR, problems=STR),
     "verifier": obj(approved={"type": "boolean"}, summary=STR, findings=FINDINGS),
@@ -96,7 +110,15 @@ class BadOutput(Exception):
 
 
 class AgentError(Exception):
-    """The claude process itself failed, for example at a usage limit."""
+    """The claude process itself failed."""
+
+
+class Limited(AgentError):
+    """The account is at a usage limit; until is the time of its reset, or None."""
+
+    def __init__(self, text, until):
+        super().__init__(text)
+        self.until = until
 
 
 def sh(*cmd, cwd=REPO, check=True, timeout=300, env=None):
@@ -104,6 +126,25 @@ def sh(*cmd, cwd=REPO, check=True, timeout=300, env=None):
     if check and p.returncode:
         raise RuntimeError(f"{' '.join(map(str, cmd))[:200]} failed ({p.returncode}): {(p.stderr or p.stdout).strip()[-1500:]}")
     return p
+
+
+TRIES = 1  # a detached process sets more, because it must outlive a short loss of the network
+
+
+def online(*cmd, **kw):
+    """sh() for reads over the network."""
+    for n in range(1, TRIES + 1):
+        try:
+            return sh(*cmd, **kw)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            if n == TRIES:
+                raise
+        time.sleep(min(POLL * n, 120))
+
+
+def graphql(query, **values):
+    args = [x for k, v in values.items() for x in ("-f", f"{k}={v}")]
+    return json.loads(online("gh", "api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f", f"query={query}", *args).stdout)["data"]
 
 
 def one_line(text, limit=300):
@@ -118,7 +159,7 @@ def new_state():
             "phase": "setup", "phases": {p: {"visits": 0, "seconds": 0, "since": None} for p in PHASES},
             "agents": {}, "ladder": {}, "maps": {}, "plan": None, "built": [], "findings": [], "verified": False,
             "verdicts": [], "notes": [], "pr": None, "waiting": None, "outcome": None, "status": "",
-            "nudges": {}, "cost": 0.0, "started": None, "ended": None, "log": []}
+            "nudges": {}, "cost": 0.0, "started": None, "ended": None, "log": [], "board": None, "paused": None, "halted": False}
 
 
 def role_of(lane):
@@ -134,6 +175,14 @@ def rung(state, lane):
     return state["ladder"].get(lane) or {"model": ROLES[role_of(lane)][0], "rejects": 0, "exhausted": False}
 
 
+def nudge_step(s, e):
+    if e["type"] == "nudge":
+        s["nudges"][str(e["id"])] = {"id": e["id"], "t": e["t"], "text": e["text"], "via": e["via"], "state": "waiting"}
+        return None
+    s["nudges"][str(e["id"])]["state"] = "delivered" if e["ok"] else "failed"
+    return f"Nudge {'delivered' if e['ok'] else 'not delivered'}: {e['detail']}"
+
+
 def step(s, e):
     """Applies one event. No clock, no input and no randomness: the same log gives the same page."""
     kind, t = e["type"], e["t"]
@@ -141,6 +190,7 @@ def step(s, e):
     if kind == "run.start":
         s.update({k: e[k] for k in ("run", "ticket", "title", "issue", "branch", "tree", "url", "pid")})
         s["started"] = s["started"] or t
+        s.update(board=None, paused=None, halted=False)
         s["phases"][s["phase"]]["since"] = None  # the time without a runner is not work
         for a in s["agents"].values():  # agents of a runner that died
             if a["state"] == "running":
@@ -160,7 +210,14 @@ def step(s, e):
     elif kind == "agent.start":
         s["agents"][e["id"]] = {"id": e["id"], "role": role_of(e["lane"]), "lane": e["lane"], "model": e["model"], "label": e["label"],
                                 "task": e.get("task"), "state": "running", "activity": "", "started": t, "ended": None, "pid": e["pid"]}
+        s["paused"] = None
         log = f"{e['lane']} started on {e['model']}: {e['label']}"
+    elif kind == "paused":
+        s["paused"] = {"until": e["until"], "reason": e["reason"]}
+        log = f"Paused: {e['reason']}"
+    elif kind == "board":
+        s["board"] = e["status"]
+        log = f"Board: {e['status']}"
     elif kind == "agent.activity":
         s["agents"][e["id"]]["activity"] = e["text"]
     elif kind == "agent.end":
@@ -206,11 +263,8 @@ def step(s, e):
     elif kind == "pr":
         s["pr"] = {"number": e["number"], "url": e["url"]}
         log = f"Pull request #{e['number']}"
-    elif kind == "nudge":
-        s["nudges"][str(e["id"])] = {"id": e["id"], "t": t, "text": e["text"], "via": e["via"], "state": "waiting"}
-    elif kind == "nudge.end":
-        s["nudges"][str(e["id"])]["state"] = "delivered" if e["ok"] else "failed"
-        log = f"Nudge {'delivered' if e['ok'] else 'not delivered'}: {e['detail']}"
+    elif kind in ("nudge", "nudge.end"):
+        log = nudge_step(s, e)
     elif kind == "wait":
         s["waiting"] = {"id": e["id"], "reason": e["reason"], "since": t}
         log = f"Waiting for a decision: {e['reason']}"
@@ -229,13 +283,14 @@ def step(s, e):
         if p["since"] is not None:
             p["seconds"] += t - p["since"]
             p["since"] = None
+        s["halted"] = True
         log = "Runner stopped; start the ticket again to resume"
     elif kind == "done":
         p = s["phases"][s["phase"]]
         if p["since"] is not None:
             p["seconds"] += t - p["since"]
             p["since"] = None
-        s.update(outcome=e["outcome"], ended=t, status="", waiting=None)
+        s.update(outcome=e["outcome"], ended=t, status="", waiting=None, paused=None)
         log = f"Run ended: {e['outcome']}"
     else:
         raise ValueError(f"unknown event {kind}")
@@ -276,34 +331,91 @@ def parse_stories(text):
         owner = re.search(r"^- Owner action needed: (.+)$", body, re.M)
         if not deps or not owner:
             raise RuntimeError(f"{m[1]}: the story has no 'Depends on' or 'Owner action needed' line")
-        out[m[1]] = {"id": m[1], "title": m[2].strip(), "text": m[0].strip(), "deps": re.findall(r"KR-\d+", deps[1]),
-                     "owner": "" if owner[1].strip() == "none" else owner[1].strip()}
+        out[m[1]] = {"id": m[1], "title": m[2].strip(), "text": m[0].strip(), "deps": re.findall(r"KR-\d+", deps[1]), "phase": "",
+                     "owner": "" if owner[1].strip() == "none" else owner[1].strip(), "owners": re.findall(r"OA-\d+", owner[1])}
     return out
 
 
 def read_stories():
     """Reads the stories from the reviewed branch. Issue texts are not used: anyone can write one in a public repository."""
     names = sh("git", "ls-tree", "--name-only", f"origin/{BASE}", "doc/stories/").stdout.split()
-    return parse_stories("\n".join(sh("git", "show", f"origin/{BASE}:{n}").stdout + "\n" for n in names if re.search(r"/phase-\d+\.md$", n)))
+    return without_deferred([parse(sh("git", "show", f"origin/{BASE}:{n}").stdout) for n in names if re.search(r"/phase-\d+\.md$", n)])
+
+
+def parse(text):
+    """The stories of one file, and whether the owner has deferred them all with a line that begins with **Deferred."""
+    return parse_stories(text), bool(re.search(r"^\*\*Deferred\b", text, re.M))
+
+
+def without_deferred(files):
+    """Leaves out deferred stories. A story that depends on one does not wait for it, but its agents are told."""
+    off = {t for stories, deferred in files if deferred for t in stories}
+    out = {t: s for stories, deferred in files if not deferred for t, s in stories.items()}
+    for s in out.values():
+        skip_deferred(s, off)
+    return out
+
+
+def skip_deferred(story, off):
+    story["deferred"] = sorted({d for d in story["deps"] if d in off} | set(story.get("deferred", [])))
+    story["deps"] = [d for d in story["deps"] if d not in off]
+
+
+ISSUES = """query($owner: String!, $repo: String!, $after: String) { repository(owner: $owner, name: $repo) {
+  issues(first: 100, after: $after, labels: ["krypton"]) { pageInfo { hasNextPage endCursor } nodes {
+    number title state stateReason milestone { title } blockedBy(first: 50) { nodes { number title state stateReason } }
+    projectItems(first: 10) { nodes { id project { id } fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } } }"""
+PROJECTS = """query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { projectsV2(first: 20) { nodes {
+  id title closed field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name color description } } } } } } }"""
+
+
+def read_board():
+    """The first open project of the repository that has a field Status, or None."""
+    for p in graphql(PROJECTS)["repository"]["projectsV2"]["nodes"]:
+        if not p["closed"] and p["field"]:
+            return {"project": p["id"], "title": p["title"], "field": p["field"]["id"], "options": p["field"]["options"]}
+    return None
 
 
 def read_github():
-    """Returns (issue number by ticket, tickets and owner actions that are complete)."""
-    issues = [json.loads(line) for line in sh(  # only people with write access can set the label
-        "gh", "api", "--paginate", "repos/{owner}/{repo}/issues?state=all&labels=krypton&per_page=100",
-        "--jq", ".[] | select(.pull_request == null) | {number, title, state_reason} | @json").stdout.splitlines()]
-    prs = json.loads(sh("gh", "pr", "list", "--state", "merged", "--base", BASE, "--limit", "1000",
-                        "--json", "headRefName,isCrossRepository").stdout)
-    number, done = {}, set()
-    for i in issues:
-        if m := re.match(r"((?:KR|OA)-\d+) ", i["title"]):
-            number[m[1]] = i["number"]
-            if i["state_reason"] == "completed":
-                done.add(m[1])
-    for p in prs:
+    """What GitHub holds about each ticket. Only people with write access can set the label krypton, a milestone or a link."""
+    def name(issue):
+        m = re.match(r"((?:KR|OA)-\d+) ", issue["title"])
+        return m[1] if m else f"#{issue['number']}"
+    g = {"number": {}, "phase": {}, "blockers": {}, "item": {}, "status": {}, "done": set(), "merged": set(), "board": read_board()}
+    after = {}
+    while True:
+        page = graphql(ISSUES, **after)["repository"]["issues"]
+        for i in page["nodes"]:
+            t = name(i)
+            g["number"][t] = i["number"]
+            g["phase"][t] = (i["milestone"] or {}).get("title", "")
+            g["blockers"][t] = [name(b) for b in i["blockedBy"]["nodes"]]
+            g["done"] |= {name(x) for x in (i, *i["blockedBy"]["nodes"]) if x["state"] == "CLOSED" and x["stateReason"] == "COMPLETED"}
+            for item in i["projectItems"]["nodes"]:
+                if g["board"] and item["project"]["id"] == g["board"]["project"]:
+                    g["item"][t], g["status"][t] = item["id"], (item["fieldValueByName"] or {}).get("name", "")
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        after = {"after": page["pageInfo"]["endCursor"]}
+    for p in json.loads(online("gh", "pr", "list", "--state", "merged", "--base", BASE, "--limit", "1000",
+                               "--json", "headRefName,isCrossRepository").stdout):
         if not p["isCrossRepository"] and (m := re.fullmatch(r"factory/(KR-\d+)(-r\d+)?", p["headRefName"])):
-            done.add(m[1])
-    return number, done
+            g["merged"].add(m[1])
+    return g
+
+
+def read_tickets():
+    """Returns (stories, state on GitHub). A dependency counts when the story or a link on GitHub names it. Whether an owner
+    action holds a ticket is decided by the links alone, because some stories name one only for a case that may not occur."""
+    fetch()
+    stories, g = read_stories(), read_github()
+    for t, s in stories.items():
+        if t in g["number"]:
+            links = [b for b in g["blockers"][t] if b not in s["deferred"]]
+            s.update(phase=g["phase"][t], deps=list(dict.fromkeys(s["deps"] + [b for b in links if b.startswith("KR-")])),
+                     owners=[b for b in links if not b.startswith("KR-")])
+    return stories, g
 
 
 def ancestors(ticket, stories):
@@ -317,23 +429,25 @@ def ancestors(ticket, stories):
 
 
 def owner_left(story, done):
-    return [a for a in re.findall(r"OA-\d+", story["owner"]) if a not in done]
+    return [a for a in story["owners"] if a not in done]
 
 
-def why_not(ticket, stories, done, busy, owner_done=False):
+def why_not(ticket, stories, done, busy, owner_done=False, merged=frozenset()):
     """Reasons that keep a ticket from starting; empty when it can start next to the tickets in busy."""
     if ticket not in stories:
         return [f"no story in doc/stories on origin/{BASE}"]
     out = []
     if ticket in done:
         out.append("already complete")
+    elif ticket in merged:
+        out.append("merged already, but its issue is open: do the manual check and close it, or pass --again with what failed")
     if missing := [d for d in stories[ticket]["deps"] if d not in done]:
         out.append("depends on " + ", ".join(missing))
     for other in sorted(busy - {ticket}):
         if other in stories and (other in ancestors(ticket, stories) or ticket in ancestors(other, stories)):
             out.append(f"linked by a dependency to {other}, which is in this batch or running")
     if not owner_done and (left := owner_left(stories[ticket], done)):
-        out.append(f"owner action {', '.join(left)} is open ({stories[ticket]['owner']}); pass --owner-done if it is not needed or done")
+        out.append(f"owner action {', '.join(left)} is open ({stories[ticket]['owner'] or 'linked on GitHub'}); pass --owner-done if it is not needed or done")
     return out
 
 
@@ -440,7 +554,7 @@ def try_lock(path, wait=False):
 def fetch():
     """Runners share one repository, and two fetches at once can fail on a ref lock."""
     with try_lock(HOME / "git.lock", wait=True):
-        sh("git", "fetch", "-q", "origin")
+        online("git", "fetch", "-q", "origin")
 
 
 def alive(run):
@@ -466,18 +580,17 @@ def latest_run(ticket):
 
 # ---------------------------------------------------------------- the runner of one ticket
 
-class Runner:
-    def __init__(self, run):
-        self.run, self.dir = run, HOME / "runs" / run
-        self.config = json.loads((self.dir / "config.json").read_text())
-        self.tree = HOME / "trees" / run
+class Journal:
+    """A folder with a configuration, an event log and the state computed from it."""
+
+    def __init__(self, folder, fold, state):
+        self.dir, self.fold, self.state = folder, fold, state
+        self.config = json.loads((folder / "config.json").read_text())
         self.lock = threading.RLock()
-        self.state, self.children = new_state(), {}
-        self.merge_turn, self.stopping, self.leftovers = None, False, []
-        path = self.dir / "events.jsonl"
+        path = folder / "events.jsonl"
         events, good = read_events(path)
         for e in events:
-            step(self.state, e)
+            fold(state, e)
         if path.exists():
             os.truncate(path, good)
         self.seq = len(events)
@@ -487,10 +600,79 @@ class Runner:
         with self.lock:
             self.seq += 1
             e = {"seq": self.seq, "t": round(time.time(), 1), "type": kind, **data}
-            step(self.state, e)
+            self.fold(self.state, e)
             self.log.write(json.dumps(e, ensure_ascii=False) + "\n")
             self.log.flush()
             return self.seq
+
+    def nudge(self, text):
+        text = one_line(f"[dark-factory {self.tag}] {text}", 1200)
+        channel = self.config["channel"]
+        with self.lock:
+            nid = self.emit("nudge", id=self.seq + 1, text=text, via=channel["via"])
+
+        def deliver():
+            for _ in range(30):  # the pane may be busy with a question for some minutes
+                ok, detail = send_nudge(channel, text)
+                if ok or channel["via"] == "none":
+                    break
+                time.sleep(min(POLL, 10))
+            self.emit("nudge.end", id=nid, ok=ok, detail=detail)
+        t = threading.Thread(target=deliver)
+        t.start()
+        return t
+
+
+class Runner(Journal):
+    page = "ui.html"
+
+    def __init__(self, run):
+        super().__init__(HOME / "runs" / run, step, new_state())
+        self.run, self.tag, self.tree = run, self.config["ticket"], HOME / "trees" / run
+        self.children = {}
+        self.merge_turn, self.place, self.stopping, self.leftovers = None, None, False, []
+        self.board_queue = ThreadPoolExecutor(1)  # one after the other, so that the last status wins
+
+    def snapshot(self):
+        with self.lock:
+            s = json.loads(json.dumps({k: v for k, v in self.state.items() if k != "maps"}))
+        return {**s, "order": PHASES, "ladder_order": LADDER, "limits": {r: n for r, (_, n) in ROLES.items()}, "flow": flow_url(),
+                "rungs": {r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r)] for r in ROLES}, "others": others(self.run)}
+
+    def board(self, status):
+        """Shows the status on the project board. The board never holds up the work."""
+        b = self.config.get("board")
+        if not b or self.state["board"] == status:
+            return
+        self.emit("board", status=status)
+
+        def send():
+            try:
+                set_status(b, status)
+            except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+                self.emit("status", text=f"The board was not updated: {one_line(e, 200)}")
+        self.board_queue.submit(send)
+
+    def enter(self, phase):
+        self.emit("phase", name=phase)
+        self.board(BOARD[phase])
+
+    def take_place(self):
+        said = False
+        while not self.place:
+            for n in range(MAX_TICKETS):
+                if hold := try_lock(HOME / "places" / str(n + 1)):
+                    self.place = hold
+                    return
+            if not said:
+                said = True
+                self.emit("status", text=f"Waiting for one of the {MAX_TICKETS} places")
+            time.sleep(min(POLL, 1))
+
+    def free_place(self):
+        if self.place:
+            self.place.close()
+            self.place = None
 
     def git(self, *args, **kw):
         return sh("git", *args, cwd=self.tree, **kw)
@@ -521,7 +703,7 @@ class Runner:
         late = threading.Event()
         timer = threading.Timer(AGENT_TIMEOUT, lambda: (late.set(), kill_group(p.pid)))
         timer.start()
-        result, last = None, ""
+        result, last, limit = None, "", {}
         try:
             with contextlib.suppress(BrokenPipeError):
                 p.stdin.write(prompt)
@@ -535,6 +717,8 @@ class Runner:
                         continue
                     if m.get("type") == "result":
                         result = m
+                    elif m.get("type") == "rate_limit_event":
+                        limit = m.get("rate_limit_info") or {}
                     elif m.get("type") == "assistant" and (text := activity(m, self.tree)) and text != last:
                         last = text
                         self.emit("agent.activity", id=aid, text=text)
@@ -558,18 +742,32 @@ class Runner:
         else:
             why, error = one_line((result or {}).get("result") or stderr or f"claude ended with status {p.returncode}"), AgentError
         self.emit("agent.end", id=aid, ok=False, cost=cost, summary=why)
+        if limit.get("status") == "rejected" or (error is AgentError and LIMIT_TEXT.search(why)):
+            raise Limited(why, limit.get("resetsAt") if limit.get("status") == "rejected" else None)
         raise error(why)
 
     def steady(self, *args, **kw):
-        """agent(), tried a second time when the process itself failed."""
-        try:
-            return self.agent(*args, **kw)
-        except AgentError:
-            time.sleep(min(POLL, 20))
-        try:
-            return self.agent(*args, **kw)
-        except AgentError as e:
-            raise Blocked(f"claude does not run: {e}") from e
+        """agent(), tried a second time when the process itself failed, and as often as needed around a usage limit."""
+        failed, since = 0, time.time()
+        while True:
+            try:
+                return self.agent(*args, **kw)
+            except Limited as e:
+                now = time.time()
+                known = e.until and e.until > now
+                if not known and now - since > LIMIT_PATIENCE:
+                    raise Blocked(f"claude is still at a usage limit after {LIMIT_PATIENCE // 3600} hours: {e}") from e
+                until = e.until if known else now + POLL * 40
+                self.emit("paused", until=round(until), reason=str(e))
+                while (left := until + POLL * 2 - time.time()) > 0:
+                    time.sleep(min(left, 60))  # in short pieces, because a sleeping computer stops the timer
+                if known:
+                    since = time.time()
+            except AgentError as e:
+                failed += 1
+                if failed == 2:
+                    raise Blocked(f"claude does not run: {e}") from e
+                time.sleep(min(POLL, 20))
 
     def ask(self, role, lane, label, prompt, valid=lambda out: True):
         """For explorers, the reviewer and verifiers: repeats, on higher models, until the result is usable."""
@@ -596,7 +794,7 @@ class Runner:
     def prompt(self, name, **values):
         s = self.state
         base = {"ticket": s["ticket"], "tree": self.tree, "story": self.config["story"],
-                "notes": "\n".join(f"- {n}" for n in s["notes"]) or "None.",
+                "notes": "\n".join(f"- {n}" for n in [*self.config.get("notes", []), *s["notes"]]) or "None.",
                 "plan": json.dumps(s["plan"], indent=1, ensure_ascii=False) if s["plan"] else "None.",
                 "maps": json.dumps(s["maps"], indent=1, ensure_ascii=False),
                 "findings": json.dumps(s["findings"], indent=1, ensure_ascii=False) if s["findings"] else "None."}
@@ -822,7 +1020,12 @@ class Runner:
         s, p = self.state, self.state["plan"]
         lines = [p["summary"].replace("@", "@\u200b"), "", f"Ticket: {s['ticket']} {s['title']}" + (f" (#{s['issue']})" if s["issue"] else ""), "", "| Criterion | Met by |", "|---|---|"]
         lines += [f"| {one_line(c['criterion'], 200)} | {one_line(c['met_by'], 200)} |".replace("@", "@\u200b") for c in p["criteria"]]
+        if p.get("manual_checks"):
+            lines += ["", "Left for a person after the merge; the issue stays open until then:", "", self.manual_checks()]
         return "\n".join(lines + ["", "`make ci` passed and two verifiers approved the change. The factory merges it when the required checks pass.", ""])
+
+    def manual_checks(self):
+        return "\n".join(f"- [ ] {one_line(c, 600)}".replace("@", "@\u200b") for c in (self.state["plan"] or {}).get("manual_checks") or [])
 
     def do_checks(self):
         s, n = self.state, str(self.state["pr"]["number"])
@@ -830,7 +1033,7 @@ class Runner:
         required = self.config["checks"]
         shown = None
         while time.time() < end:
-            pr = json.loads(sh("gh", "pr", "view", n, "--json", "state,headRefOid,statusCheckRollup").stdout)
+            pr = json.loads(online("gh", "pr", "view", n, "--json", "state,headRefOid,statusCheckRollup").stdout)
             if pr["state"] == "MERGED":
                 return self.finish(pr["headRefOid"])
             if pr["state"] == "CLOSED":
@@ -876,7 +1079,11 @@ class Runner:
 
     def close_issue(self):
         n = self.state["issue"]
-        if n and json.loads(sh("gh", "issue", "view", str(n), "--json", "state").stdout)["state"] == "OPEN":
+        if n and (left := self.manual_checks()):  # not complete before a person has checked it
+            sh("gh", "issue", "comment", str(n), "--body", f"Merged by pull request #{self.state['pr']['number']}. A person must still check:\n\n{left}\n\n"
+               "Close this issue as completed when all of them pass. Tickets that depend on it start after that.")
+            return self.emit("status", text=f"Left issue #{n} open for the manual check")
+        if n and json.loads(online("gh", "issue", "view", str(n), "--json", "state").stdout)["state"] == "OPEN":
             sh("gh", "issue", "close", str(n), "--reason", "completed", "--comment", f"Completed by pull request #{self.state['pr']['number']}.")
             self.emit("status", text=f"Closed issue #{n}")
 
@@ -899,25 +1106,10 @@ class Runner:
         found = self.state["findings"]
         return one_line(found[0]["problem"], 400) if found else "none"
 
-    def nudge(self, text):
-        text = one_line(f"[dark-factory {self.state['ticket']}] {text}", 1200)
-        channel = self.config["channel"]
-        with self.lock:
-            nid = self.emit("nudge", id=self.seq + 1, text=text, via=channel["via"])
-
-        def deliver():
-            for _ in range(30):  # the pane may be busy with a question for some minutes
-                ok, detail = send_nudge(channel, text)
-                if ok or channel["via"] == "none":
-                    break
-                time.sleep(min(POLL, 10))
-            self.emit("nudge.end", id=nid, ok=ok, detail=detail)
-        t = threading.Thread(target=deliver)
-        t.start()
-        return t
-
     def wait_for_decision(self, reason):
         self.end_turn()
+        self.free_place()
+        self.board("Needs decision")
         with self.lock:
             wid = self.emit("wait", id=self.seq + 1, reason=reason)
         self.nudge(f"DECISION NEEDED in phase {self.state['phase']}: {one_line(reason, 500)} | Page: {self.state['url']} | Files: {self.dir} | "
@@ -929,6 +1121,8 @@ class Runner:
                 path.unlink()
                 if d["wait"] == wid:
                     self.emit("decision", choice=d["choice"], note=one_line(d["note"], 2000))
+                    if d["choice"] != "abort":
+                        self.take_place()
                     return d["choice"]
             time.sleep(min(POLL, 1))
 
@@ -938,9 +1132,10 @@ class Runner:
             again = self.wait_for_decision(s["waiting"]["reason"])
             if again == "abort":
                 return "aborted"
-            self.emit("phase", name="plan" if again == "replan" and s["maps"] else s["phase"])
+            self.enter("plan" if again == "replan" and s["maps"] else s["phase"])
         else:
-            self.emit("phase", name=s["phase"])
+            self.take_place()
+            self.enter(s["phase"])
         while True:
             try:
                 after = getattr(self, f"do_{s['phase']}")()
@@ -956,7 +1151,7 @@ class Runner:
                 if choice == "abort":
                     return "aborted"
                 after = "plan" if choice == "replan" and s["maps"] else s["phase"]
-            self.emit("phase", name=after)
+            self.enter(after)
 
     def stop(self):
         with self.lock:
@@ -992,11 +1187,285 @@ def activity(message, tree):
     return ""
 
 
+# ---------------------------------------------------------------- flows: whole phases, for hours
+
+def resolve(targets, stories, needed=False):
+    """Tickets named by targets such as phase-2 or KR-026; with needed, also all tickets they depend on."""
+    out = []
+    for x in targets:
+        if m := re.fullmatch(r"(?:phase[- ]?)?(\d+)", x, re.I):
+            found = [t for t in stories if re.match(rf"Phase {int(m[1])}\b", stories[t]["phase"])]
+            if not found:
+                raise RuntimeError(f"{x}: no story belongs to an issue with that milestone")
+            out += found
+        elif x.upper() in stories:
+            out.append(x.upper())
+        else:
+            raise RuntimeError(f"{x}: neither a phase nor a story on origin/{BASE}")
+    if needed:
+        out += [d for t in list(out) for d in ancestors(t, stories) if d in stories]
+    return [t for t in stories if t in set(out)]
+
+
+def by_weight(tickets, stories):
+    """The ticket that most others wait for comes first, so that the flow does not run dry."""
+    above = {t: ancestors(t, stories) for t in stories}
+    order = list(stories)
+    return sorted(tickets, key=lambda t: (-sum(t in a for a in above.values()), order.index(t)))
+
+
+def survey(scope, stories, done, merged, runs, build_ahead=False):
+    """State of every ticket of a flow. runs holds the last run of each ticket, if it counts for this flow."""
+    built, rows = done | merged if build_ahead else done, {}
+    for t in scope:
+        run = runs.get(t)
+        missing = [d for d in stories[t]["deps"] if d not in built]
+        left = owner_left(stories[t], done)
+        if t in done:
+            state, why = "done", ""
+        elif run and run["state"] != "merged":
+            state, why = run["state"], run["why"]
+        elif t in merged:
+            state, why = "manual", "merged; waits for a check by a person, who then closes the issue"
+        elif missing:
+            state, why = "blocked", "waits for " + ", ".join(d if d in scope else f"{d} (not in this flow)" for d in missing)
+        elif left:
+            state, why = "owner", "waits for " + ", ".join(left)
+        else:
+            state, why = "ready", ""
+        rows[t] = {"state": state, "why": why, **{k: (run or {}).get(k, "") for k in ("stage", "url", "pr")}, "cost": (run or {}).get("cost", 0)}
+    return rows
+
+
+def forecast(scope, stories, done, merged):
+    """Rounds of tickets if each one completes, and the tickets that no round reaches."""
+    done, left, rounds = set(done), [t for t in scope if t not in done], []
+    while ready := [t for t, row in survey(left, stories, done, merged - done, {}).items() if row["state"] == "ready"]:
+        rounds.append(ready)
+        done |= set(ready)
+        left = [t for t in left if t not in done]
+    return rounds, {t: row["why"] for t, row in survey(left, stories, done, merged - done, {}).items()}
+
+
+def new_flow():
+    return {"flow": "", "targets": [], "build_ahead": False, "url": "", "pid": 0, "started": None, "resumed": None, "ended": None,
+            "outcome": None, "halted": False, "rows": {}, "launches": {}, "note": "", "told": [], "stall": "", "nudges": {}, "log": []}
+
+
+def flow_step(s, e):
+    """Applies one event of a flow; pure, like step()."""
+    kind, t, log = e["type"], e["t"], None
+    if kind == "flow.start":
+        log = "Flow resumed" if s["started"] else "Flow started: " + ", ".join(e["targets"])
+        s.update({k: e[k] for k in ("flow", "targets", "build_ahead", "url", "pid")})
+        s.update(started=s["started"] or t, resumed=t, halted=False, launches={}, stall="")
+    elif kind == "ticket":
+        old = s["rows"].get(e["ticket"])
+        moved = not old or (old["state"], old["stage"]) != (e["row"]["state"], e["row"]["stage"])
+        s["rows"][e["ticket"]] = {**e["row"], "since": t if moved else old["since"]}
+        if old and moved:
+            log = f"{e['ticket']} {e['row']['state']}" + (f", {e['row']['stage']}" if e["row"]["state"] == "running" else "") + (f": {e['row']['why']}" if e["row"]["why"] else "")
+    elif kind == "gone":  # the ticket left the phase on GitHub
+        s["rows"].pop(e["ticket"], None)
+        log = f"{e['ticket']} is no longer part of the flow"
+    elif kind == "launch":
+        s["launches"][e["ticket"]] = s["launches"].get(e["ticket"], 0) + 1
+        log = f"{e['ticket']} launched" + (f", attempt {s['launches'][e['ticket']]}" if s["launches"][e["ticket"]] > 1 else "")
+    elif kind == "note":
+        s["note"] = log = e["text"]
+    elif kind == "told":
+        s["told"].append(e["phase"])
+        log = f"Complete: {e['phase']}"
+    elif kind == "stall":
+        s["stall"] = e["key"]
+    elif kind in ("nudge", "nudge.end"):
+        log = nudge_step(s, e)
+    elif kind == "stopped":
+        s["halted"] = True
+        log = "Flow stopped; 'flow start' without a target resumes it"
+    elif kind == "done":
+        s.update(outcome=e["outcome"], ended=t, note="")
+        log = f"Flow ended: {e['outcome']}"
+    else:
+        raise ValueError(f"unknown event {kind}")
+    if log:
+        s["log"] = (s["log"] + [{"t": t, "kind": kind, "text": one_line(log, 400)}])[-1000:]
+    return s
+
+
+class Flow(Journal):
+    page, tag = "flow.html", "FLOW"
+
+    def __init__(self, name):
+        super().__init__(HOME / "flows" / name, flow_step, new_flow())
+        self.name, self.stories, self.github, self.scope = name, {}, None, []
+        self.next_look, self.seen, self.cache = 0, set(), {}
+
+    def snapshot(self):
+        with self.lock:
+            s = json.loads(json.dumps(self.state))
+            stories = self.stories
+            scope = list(self.scope)
+        for t in scope:
+            if t in s["rows"]:
+                s["rows"][t].update(title=stories[t]["title"], phase=stories[t]["phase"], issue=self.github["number"].get(t))
+        return {**s, "places": MAX_TICKETS, "repo": self.config["repo"]}
+
+    def look(self):
+        """Reads stories and issues again: when a run ended, and every few minutes, because people close issues too."""
+        if time.time() < self.next_look:
+            return
+        try:
+            stories, g = read_tickets()
+            scope = resolve(self.config["targets"], stories, self.config["needed"])
+        except (RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+            self.emit("note", text=f"GitHub was not read: {one_line(e, 200)}")
+            self.next_look = time.time() + POLL * 4
+            return
+        with self.lock:
+            self.stories, self.github, self.scope = stories, g, scope
+        if self.state["note"]:
+            self.emit("note", text="")
+        self.next_look = time.time() + POLL * 20
+
+    def load(self, run):
+        """load(), read again only when the log has grown."""
+        size = (HOME / "runs" / run / "events.jsonl").stat().st_size
+        if self.cache.get(run, (None,))[0] != size:
+            self.cache[run] = (size, load(run))
+        return self.cache[run][1]
+
+    def runs(self):
+        out, last = {}, {re.match(r"KR-\d+", r)[0]: r for r in all_runs()}
+        for t, run in last.items():
+            try:
+                s, live = self.load(run), alive(run)
+            except (OSError, KeyError):
+                continue
+            row = {"stage": s["phase"], "url": s["url"] if live else "", "pr": (s["pr"] or {}).get("url", ""), "cost": s["cost"], "why": ""}
+            if s["outcome"] == "aborted" or (s["halted"] and not live):
+                if (s["ended"] or (s["log"][-1]["t"] if s["log"] else 0)) < (self.state["resumed"] or 0):
+                    continue  # given up before this start of the flow, which takes it up again
+                row.update(state="aborted" if s["outcome"] else "stopped", why="'flow stop' and 'flow start' take it up again")
+            elif s["outcome"]:
+                row.update(state="merged")
+                if run not in self.seen:
+                    self.seen.add(run)
+                    self.next_look = 0
+            elif not live:
+                row.update(state="crashed", why="its runner died")
+            elif s["waiting"]:
+                row.update(state="decision", why=one_line(s["waiting"]["reason"], 400))
+            else:
+                row.update(state="running", why=f"usage limit, continues about {time.strftime('%H:%M', time.localtime(s['paused']['until']))}" if s["paused"] else "")
+            out[t] = row
+        return out
+
+    def tick(self):
+        """One round: look, compare, launch, report. Returns True when all tickets are complete."""
+        runs = self.runs()
+        self.look()
+        if not self.github:
+            return False
+        rows = survey(self.scope, self.stories, self.github["done"], self.github["merged"], runs, self.config["build_ahead"])
+        tries = self.state["launches"]
+        for t, row in rows.items():
+            if row["state"] in ("ready", "crashed") and tries.get(t, 0) >= MAX_LAUNCHES:
+                row.update(state="failed", why=f"did not keep running after {MAX_LAUNCHES} launches; see {HOME / 'runs' / t}")
+        count = lambda state: sum(x["state"] == state for x in runs.values())
+        free = MAX_TICKETS - count("running")
+        if count("decision") < MAX_WAITING:
+            queue = [t for t in self.scope if rows[t]["state"] == "crashed"] + by_weight([t for t in self.scope if rows[t]["state"] == "ready"], self.stories)
+            for t in queue[:max(free, 0)]:
+                self.emit("launch", ticket=t)
+                try:
+                    with try_lock(HOME / "start.lock", wait=True):
+                        url = launch(t, self.stories, self.github, self.config["channel"], self.config["checks"], flow=True, no_browser=True)
+                    rows[t].update(state="running", stage="setup", url=url, why="")
+                except (RuntimeError, OSError) as e:
+                    rows[t].update(why=one_line(e, 200))
+        for t, row in rows.items():
+            old = self.state["rows"].get(t)
+            if not old or {k: v for k, v in old.items() if k != "since"} != row:
+                self.emit("ticket", ticket=t, row=row)
+        for t in set(self.state["rows"]) - set(rows):
+            self.emit("gone", ticket=t)
+        self.report(rows)
+        return all(row["state"] == "done" for row in rows.values())
+
+    def report(self, rows):
+        phases = {}
+        for t in rows:
+            phases.setdefault(self.stories[t]["phase"] or "Tickets without a phase", []).append(t)
+        for phase, tickets in phases.items():
+            if phase not in self.state["told"] and all(rows[t]["state"] == "done" for t in tickets):
+                self.emit("told", phase=phase)
+                whole = resolve([m[1]], self.stories) if (m := re.match(r"Phase (\d+)", phase)) else []
+                if set(whole) <= set(tickets):
+                    self.nudge(f"PHASE COMPLETE: {phase}, {len(tickets)} tickets | A person must still do its exit check; it is at the top of doc/stories/phase-{m[1] if m else 'N'}.md")
+        idle = {t: row for t, row in rows.items() if row["state"] != "done"}
+        if not idle or any(row["state"] in ("running", "ready", "crashed", "decision") for row in idle.values()):
+            return
+        key = json.dumps(sorted((t, row["state"]) for t, row in idle.items()))
+        if key != self.state["stall"]:
+            self.emit("stall", key=key)
+            names = {"manual": "need a manual check", "owner": "wait for an owner action", "aborted": "were aborted", "stopped": "were stopped",
+                     "failed": "do not start", "blocked": "wait for other tickets"}
+            parts = [f"{', '.join(f'{t} ({row['why'].removeprefix('waits for ')})' if s in ('owner', 'blocked') and n < 6 else t for n, (t, row) in enumerate(i for i in idle.items() if i[1]['state'] == s))} {text}"
+                     for s, text in names.items() if any(row["state"] == s for row in idle.values())]
+            self.nudge(f"NOTHING CAN START: {len(rows) - len(idle)} of {len(rows)} tickets are complete | {'; '.join(parts)} | "
+                       f"The flow looks at GitHub every few minutes and goes on when an issue is closed | Page: {self.state['url']}")
+
+    def work(self):
+        self.seen = {r for r in all_runs() if self.load(r)["outcome"]} if all_runs() else set()
+        while True:
+            try:
+                if self.tick():
+                    return "finished"
+            except Exception as e:  # a flow must outlive one bad round
+                import traceback
+                (self.dir / "error.txt").write_text(traceback.format_exc())
+                text = f"A round failed: {type(e).__name__}: {one_line(e, 200)}"
+                if self.state["note"] != text:
+                    self.emit("note", text=text)
+            time.sleep(min(POLL, 3))
+
+
+def all_flows():
+    root = HOME / "flows"
+    return sorted((p.name for p in root.iterdir() if re.fullmatch(r"flow-\d+", p.name)), key=lambda n: int(n[5:])) if root.exists() else []
+
+
+def flow_alive(name):
+    if f := try_lock(HOME / "flows" / name / "lock"):
+        f.close()
+        return False
+    return True
+
+
+def flow_state(name):
+    s = new_flow()
+    for e in read_events(HOME / "flows" / name / "events.jsonl")[0]:
+        flow_step(s, e)
+    return s
+
+
+def flow_url():
+    """Address of the flow that is running, for the ticket pages."""
+    with contextlib.suppress(OSError, IndexError):
+        name = all_flows()[-1]
+        return (HOME / "flows" / name / "ready").read_text() if flow_alive(name) else ""
+    return ""
+
+
 # ---------------------------------------------------------------- web page
 
-def serve(runner):
+def serve(owner):
     token = secrets.token_urlsafe(24)
     font = REPO / "site/fonts/figtree-latin.woff2"
+    page = (HERE / owner.page).read_text()
+    for mark, value in (("__CSS__", (HERE / "page.css").read_text()), ("__JS__", (HERE / "page.js").read_text()), ("__TOKEN__", token)):
+        page = page.replace(mark, value)
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 15
@@ -1023,15 +1492,11 @@ def serve(runner):
             if not self.local():
                 return self.reply(403, {"error": "host"})
             if self.path == "/":
-                return self.reply(200, (HERE / "ui.html").read_text().replace("__TOKEN__", token), "text/html; charset=utf-8")
+                return self.reply(200, page, "text/html; charset=utf-8")
             if self.path == "/figtree.woff2" and font.exists():
                 return self.reply(200, font.read_bytes(), "font/woff2")
             if self.path == "/api/state":
-                with runner.lock:
-                    s = json.loads(json.dumps({k: v for k, v in runner.state.items() if k != "maps"}))
-                s.update(now=round(time.time(), 1), order=PHASES, ladder_order=LADDER, limits={r: n for r, (_, n) in ROLES.items()},
-                         rungs={r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r)] for r in ROLES}, others=others(runner.run))
-                return self.reply(200, s)
+                return self.reply(200, {**owner.snapshot(), "now": round(time.time(), 1)})
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):
@@ -1040,13 +1505,13 @@ def serve(runner):
                 return self.reply(403, {"error": "Refused. Reload the page and try again."})
             try:
                 data = json.loads(self.rfile.read(size))
-                if self.path == "/api/decision":
-                    write_decision(runner.run, runner.state, data["choice"], str(data.get("note", "")))
+                if self.path == "/api/decision" and isinstance(owner, Runner):
+                    write_decision(owner.run, owner.state, data["choice"], str(data.get("note", "")))
                 elif self.path == "/api/nudge":
                     text = one_line(data["text"], 500)
                     if not text:
                         raise ValueError("the nudge is empty")
-                    runner.nudge(f"MESSAGE FROM THE OWNER'S PAGE: {text}")
+                    owner.nudge(f"MESSAGE FROM THE OWNER'S PAGE: {text}")
                 else:
                     return self.reply(404, {"error": "not found"})
             except (ValueError, KeyError, TypeError) as e:
@@ -1091,14 +1556,10 @@ def write_decision(run, state, choice, note):
 
 def cmd_run(args):
     """Internal: the detached process of one run."""
-    run = args.run
+    global TRIES
+    TRIES, run = 8, args.run
     path = HOME / "runs" / run
-    for _ in range(30):  # a status command can hold the lock for a moment
-        if hold := try_lock(path / "lock"):
-            break
-        time.sleep(0.1)
-    else:
-        sys.exit(f"{run} is running already")
+    hold = hold_lock(path / "lock")
     r = Runner(run)
     finished = bool(r.state["outcome"])
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=r.stop if not finished else lambda: os._exit(0)).start())
@@ -1113,26 +1574,172 @@ def cmd_run(args):
     if not finished:
         outcome = r.work()
         r.end_turn()
+        r.free_place()
+        manual = outcome == "merged" and r.manual_checks()
+        r.board("Manual check" if manual else "Done" if outcome == "merged" else "Todo")
+        r.board_queue.shutdown()
         r.emit("done", outcome=outcome)
         finished = True
         hold.close()  # frees the place for another ticket; the page stays up for a while
         news = f"{outcome.upper()}"
         if outcome == "merged":
-            news += f" {r.state['pr']['url']} | Can start now: {', '.join(startable()) or 'none'}"
+            news += f" {r.state['pr']['url']}"
+            if manual:
+                news += f" | A PERSON MUST CHECK, then close issue #{r.state['issue']}: {one_line(manual, 600)}"
+            if not c["flow"]:
+                news += f" | Can start now: {', '.join(startable()) or 'none'}"
             if r.leftovers:
                 news += f" | Not tidied: {'; '.join(r.leftovers)}"
-        r.nudge(news).join()
+        if manual or r.leftovers or not c["flow"]:  # a flow reports the rest itself
+            r.nudge(news).join()
     else:
         hold.close()
     time.sleep(LINGER)
 
 
+def hold_lock(path):
+    for _ in range(30):  # a status command can hold the lock for a moment
+        if hold := try_lock(path):
+            return hold
+        time.sleep(0.1)
+    sys.exit(f"{path.parent.name} is running already")
+
+
+def cmd_flow_run(args):
+    """Internal: the detached process of one flow."""
+    global TRIES
+    TRIES = 8
+    path = HOME / "flows" / args.name
+    hold = hold_lock(path / "lock")
+    f = Flow(args.name)
+    ended = bool(f.state["outcome"])
+
+    def stop():
+        if not ended:
+            f.emit("stopped")
+        os._exit(0)
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=stop).start())
+    f.look()
+    if not f.github:
+        sys.exit(f.state["note"])
+    url = serve(f)
+    if not ended:
+        f.emit("flow.start", flow=args.name, targets=f.config["targets"], build_ahead=f.config["build_ahead"], url=url, pid=os.getpid())
+    (path / "ready").write_text(url)
+    if not args.no_browser:
+        webbrowser.open(url)
+    if not ended:
+        outcome = f.work()
+        f.emit("done", outcome=outcome)
+        ended = True
+        cost = sum(row["cost"] for row in f.state["rows"].values())
+        f.nudge(f"FINISHED: all {len(f.scope)} tickets are complete, ${cost:.2f} at API prices | Page: {url}").join()
+    hold.close()
+    time.sleep(LINGER)
+
+
+def cmd_flow_plan(args):
+    stories, g = read_tickets()
+    scope = resolve(args.targets, stories, args.needed)
+    rounds, stuck = forecast(scope, stories, g["done"], g["merged"])
+    print(f"{len(scope)} tickets, {len(set(scope) & g['done'])} complete. Order if every ticket completes, at most {MAX_TICKETS} at once:")
+    for n, tickets in enumerate(rounds, 1):
+        print(f"{n:3}. {', '.join(by_weight(tickets, stories))}")
+    if stuck:
+        print("Out of reach:")
+    for t, why in stuck.items():
+        print(f"  {t}  {why}")
+    people = [t for t in scope if t not in g["done"] and re.search(r"^\*\*Checked by:\*\*.*(person|manual|by hand)", stories[t]["text"], re.M | re.I)]
+    if people:
+        print(f"{len(people)} need a check by a person, and what depends on them waits for it:\n  {', '.join(people)}")
+
+
+def cmd_flow_start(args):
+    name = (all_flows() or [None])[-1]
+    if name and flow_alive(name) and not flow_state(name)["outcome"]:
+        sys.exit(f"{name} is running: {flow_state(name)['url']}")
+    channel = find_channel()
+    problems, checks = preflight(channel, args.no_nudge)
+    if problems:
+        sys.exit("Cannot start:\n" + "\n".join(f"- {p}" for p in problems))
+    if args.targets:
+        config = {"targets": args.targets, "needed": args.needed, "build_ahead": args.build_ahead}
+        resolve(args.targets, read_tickets()[0])  # refuses a wrong name before anything starts
+        name = f"flow-{int(name[5:]) + 1 if name else 1}"
+    elif name and not flow_state(name)["outcome"]:
+        config = json.loads((HOME / "flows" / name / "config.json").read_text())
+    else:
+        sys.exit("No flow to resume. Name phases or tickets, such as: flow start phase-2")
+    path = HOME / "flows" / name
+    path.mkdir(parents=True, exist_ok=True)
+    repo = json.loads(sh("gh", "repo", "view", "--json", "url").stdout)["url"]
+    (path / "config.json").write_text(json.dumps({**config, "channel": channel, "checks": checks, "repo": repo}, indent=1))
+    print(f"{name}: {spawn(path, ['_flow', name], args.no_browser)}")
+
+
+def last_flow():
+    return (all_flows() or [None])[-1] or sys.exit("no flow")
+
+
+def cmd_flow_status(args):
+    name = last_flow()
+    s = flow_state(name)
+    rows, live = s["rows"], flow_alive(name)
+    print(f"{name}  {', '.join(s['targets'])}  {s['outcome'] or ('running' if live else 'stopped')}  {sum(x['state'] == 'done' for x in rows.values())} of {len(rows)} complete  {s['url'] if live else ''}")
+    for state in ("decision", "running", "ready", "crashed", "failed", "manual", "owner", "aborted", "stopped", "blocked"):
+        for t, x in rows.items():
+            if x["state"] == state:
+                print(f"  {t}  {state}  {x['stage'] if state == 'running' else ''} {one_line(x['why'], 160)}")
+
+
+def cmd_flow_stop(args):
+    name = last_flow()
+    if flow_alive(name):
+        os.kill(flow_state(name)["pid"], signal.SIGTERM)
+        print(f"{name}: stopped; it launches nothing more. 'flow start' resumes it")
+    for r in all_runs():
+        if alive(r) and not (s := load(r))["outcome"] and json.loads((HOME / "runs" / r / "config.json").read_text()).get("flow"):
+            if args.all:
+                os.kill(s["pid"], signal.SIGTERM)
+            print(f"{r}: {'stopped' if args.all else 'goes on to its end; --all stops it too'}")
+
+
+def cmd_flow_view(args):
+    name = last_flow()
+    if flow_alive(name):
+        print(flow_state(name)["url"])
+    elif flow_state(name)["outcome"]:
+        print(spawn(HOME / "flows" / name, ["_flow", name], args.no_browser))
+    else:
+        sys.exit(f"{name} is stopped; 'flow start' resumes it")
+
+
+def cmd_board(args):
+    g = read_github()
+    b = g["board"] or sys.exit("The repository has no open project with a field Status")
+    have = {o["name"]: o for o in b["options"]}
+    if missing := [c for c in COLUMNS if c not in have]:
+        if args.add:
+            # GitHub replaces the whole list; only options sent with their id keep the status of their tickets.
+            order = [c for c in COLUMNS if c != "Done"] + [c for c in have if c not in COLUMNS] + ["Done"]
+            options = [have.get(c) or dict(zip(("name", "color", "description"), (c, *COLUMNS[c]))) for c in order]
+            text = ", ".join("{" + ", ".join(f"{k}: {v if k == 'color' else json.dumps(v)}" for k, v in o.items()) + "}" for o in options)
+            graphql(f"mutation($field: ID!) {{ updateProjectV2Field(input: {{fieldId: $field, singleSelectOptions: [{text}]}}) {{ clientMutationId }} }}", field=b["field"])
+            after = read_github()
+            lost = [t for t, status in g["status"].items() if after["status"].get(t) != status]
+            print(f"Added to {b['title']}: {', '.join(missing)}. " + (f"STATUS CHANGED for {', '.join(lost)}" if lost else f"The status of all {len(g['status'])} tickets is as before."))
+            g = after
+        else:
+            print(f"{b['title']} lacks: {', '.join(missing)}. In Progress is used instead; 'board --add' adds them")
+    for c in [o["name"] for o in g["board"]["options"]]:
+        print(f"{sum(v == c for v in g['status'].values()):4}  {c}")
+
+
 def startable():
     try:
-        fetch()
-        stories, (_, done) = read_stories(), read_github()
+        stories, g = read_tickets()
         busy = {load(r)["ticket"] for r in all_runs() if alive(r)}
-        return [t for t in stories if t not in busy and not why_not(t, stories, done, busy)]
+        return [t for t in stories if t not in busy and not why_not(t, stories, g["done"], busy, merged=g["merged"])]
     except Exception as e:
         return [f"not known ({one_line(e, 100)})"]
 
@@ -1164,37 +1771,59 @@ def cmd_start(args):
     problems, checks = preflight(channel, args.no_nudge)
     if problems:
         sys.exit("Cannot start:\n" + "\n".join(f"- {p}" for p in problems))
-    stories, (number, done) = read_stories(), read_github()
-    busy = {load(r)["ticket"] for r in all_runs() if alive(r) and not load(r)["outcome"]}
-    problems = [f"{t}: is running already" for t in tickets if t in busy]
-    if len(busy | set(tickets)) > MAX_TICKETS:
-        problems.append(f"{len(busy)} running and {len(tickets)} new tickets exceed the limit of {MAX_TICKETS}")
+    stories, g = read_tickets()
+    live = {s["ticket"]: s for r in all_runs() if alive(r) and not (s := load(r))["outcome"]}
+    working = {t for t, s in live.items() if not s["waiting"]}
+    problems = [f"{t}: is running already" for t in tickets if t in live]
+    if len(working | set(tickets)) > MAX_TICKETS:
+        problems.append(f"{len(working)} working and {len(tickets)} new tickets exceed the limit of {MAX_TICKETS}")
+    if args.again and len(tickets) != 1:
+        problems.append("--again takes one ticket")
     for t in tickets:
-        problems += [f"{t}: {w}" for w in why_not(t, stories, done, busy | set(tickets), args.owner_done)]
+        problems += [f"{t}: {w}" for w in why_not(t, stories, g["done"], set(live) | set(tickets), args.owner_done, set() if args.again else g["merged"])]
     if problems:
         sys.exit("Nothing was started:\n" + "\n".join(f"- {p}" for p in problems))
     for t in tickets:
-        run = latest_run(t)
-        if run is None:
-            run = t
-        elif load(run)["outcome"]:  # an aborted run keeps its branch and files
-            m = re.search(r"-r(\d+)$", run)
-            run = f"{t}-r{int(m[1]) + 1 if m else 2}"
-        path = HOME / "runs" / run
-        path.mkdir(parents=True, exist_ok=True)
-        old = json.loads((path / "config.json").read_text()) if (path / "config.json").exists() else {}
-        config = {"ticket": t, "title": stories[t]["title"], "story": stories[t]["text"], "issue": number.get(t), "branch": f"factory/{run}",
-                  **old, "channel": channel, "checks": checks}
-        (path / "config.json").write_text(json.dumps(config, indent=1))
-        print(f"{t}: {spawn(run, args.no_browser)}")
+        print(f"{t}: {launch(t, stories, g, channel, checks, note=args.again, no_browser=args.no_browser)}")
     turn.close()
 
 
-def spawn(run, no_browser):
+def launch(t, stories, g, channel, checks, flow=False, note="", no_browser=False):
+    """Starts or resumes the run of a ticket and returns the address of its page."""
+    run = latest_run(t)
+    if run is None:
+        run = t
+    elif load(run)["outcome"]:  # an aborted run keeps its branch and files
+        m = re.search(r"-r(\d+)$", run)
+        run = f"{t}-r{int(m[1]) + 1 if m else 2}"
     path = HOME / "runs" / run
+    path.mkdir(parents=True, exist_ok=True)
+    old = json.loads((path / "config.json").read_text()) if (path / "config.json").exists() else {}
+    board = {"project": g["board"]["project"], "field": g["board"]["field"], "item": g["item"][t],
+             "options": {o["name"]: o["id"] for o in g["board"]["options"]}} if g["board"] and t in g["item"] else None
+    config = {"ticket": t, "title": stories[t]["title"], "story": stories[t]["text"], "issue": g["number"].get(t), "branch": f"factory/{run}",
+              "notes": [f"This ticket was merged before, and the check by a person failed: {note}"] * bool(note) + [
+                  f"The owner deferred the trials {', '.join(stories[t]['deferred'])}, so they have no results. Do not wait for them and do not run them here. "
+                  "Use the working defaults of the documents, keep a choice that a trial could overturn behind a small interface or a setting, and write it down "
+                  "as an assumption that is not verified, with the number of the trial."] * bool(stories[t]["deferred"]),
+              **old, "channel": channel, "checks": checks, "board": board, "flow": flow}
+    (path / "config.json").write_text(json.dumps(config, indent=1))
+    return spawn(path, ["_run", run], no_browser)
+
+
+def set_status(board, status):
+    option = board["options"].get(status) or board["options"].get("In Progress")
+    if option:
+        graphql("""mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: {
+          projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}) { clientMutationId } }""",
+                project=board["project"], item=board["item"], field=board["field"], option=option)
+
+
+def spawn(path, command, no_browser):
+    """Starts a detached process of this program and waits for its page."""
     (path / "ready").unlink(missing_ok=True)
     with open(path / "runner.log", "a") as log:
-        p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_run", run, *(["--no-browser"] if no_browser else [])],
+        p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *command, *(["--no-browser"] if no_browser else [])],
                              cwd=REPO, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     for _ in range(200):
         if (path / "ready").exists():
@@ -1202,17 +1831,17 @@ def spawn(run, no_browser):
         if p.poll() is not None:
             break
         time.sleep(0.1)
-    sys.exit(f"{run} did not start; see {path / 'runner.log'}")
+    raise RuntimeError(f"{path.name} did not start; see {path / 'runner.log'}")
 
 
 def cmd_tickets(args):
-    fetch()
-    stories, (_, done) = read_stories(), read_github()
+    stories, g = read_tickets()
+    done = g["done"]
     busy = {load(r)["ticket"] for r in all_runs() if alive(r)}
-    ready = [t for t in stories if t not in done and t not in busy and not why_not(t, stories, done, busy, owner_done=True)]
+    ready = [t for t in stories if t not in done and t not in busy and not why_not(t, stories, done, busy, True, g["merged"])]
     print(f"{len(done & set(stories))} of {len(stories)} stories complete, {len(busy)} running. Dependencies met:")
     for t in ready:
-        print(f"{t}  {stories[t]['title']}" + (f"  [owner: {stories[t]['owner']}]" if owner_left(stories[t], done) else ""))
+        print(f"{t}  {stories[t]['title']}" + (f"  [waits for {', '.join(owner_left(stories[t], done))}: {stories[t]['owner']}]" if owner_left(stories[t], done) else ""))
 
 
 def cmd_status(args):
@@ -1249,7 +1878,7 @@ def cmd_view(args):
     if alive(run):
         print(load(run)["url"])
     elif load(run)["outcome"]:
-        print(spawn(run, args.no_browser))
+        print(spawn(HOME / "runs" / run, ["_run", run], args.no_browser))
     else:
         sys.exit(f"{run} is stopped before its end; 'start {args.ticket.upper()}' resumes it")
 
@@ -1268,6 +1897,7 @@ def main():
     p = add("start", cmd_start, "start or resume up to 5 independent tickets")
     p.add_argument("tickets", nargs="+")
     p.add_argument("--owner-done", action="store_true", help="the owner actions named in the stories are done")
+    p.add_argument("--again", metavar="NOTE", default="", help="redo one merged ticket whose manual check failed; NOTE says what failed")
     p.add_argument("--no-nudge", action="store_true", help="run without herdr or tmux")
     p.add_argument("--no-browser", action="store_true")
     add("status", cmd_status, "one line per run")
@@ -1276,6 +1906,25 @@ def main():
     p.add_argument("--note", default="", help="guidance passed to the agents")
     add("stop", cmd_stop, "stop a run; 'start' resumes it", "ticket")
     add("view", cmd_view, "show the page of a run, also after its end", "ticket").add_argument("--no-browser", action="store_true")
+    add("board", cmd_board, "count the tickets in each status of the project board").add_argument("--add", action="store_true", help="add the columns that the factory uses")
+    flow = sub.add_parser("flow", help="run whole phases").add_subparsers(required=True)
+
+    def add_flow(name, fn, help, targets=None):
+        p = flow.add_parser(name, help=help)
+        p.set_defaults(fn=fn)
+        if targets:
+            p.add_argument("targets", nargs=targets, metavar="TARGET", help="a phase such as phase-2, or a ticket")
+            p.add_argument("--needed", action="store_true", help="include the tickets of other phases that these depend on")
+        return p
+    add_flow("plan", cmd_flow_plan, "show the order and what would hold it up; starts nothing", "+")
+    p = add_flow("start", cmd_flow_start, "start a flow, or resume the last one when no target is given", "*")
+    p.add_argument("--build-ahead", action="store_true", help="start tickets on top of merged ones whose manual check is still open")
+    p.add_argument("--no-nudge", action="store_true", help="run without herdr or tmux")
+    p.add_argument("--no-browser", action="store_true")
+    add_flow("status", cmd_flow_status, "one line per open ticket")
+    add_flow("stop", cmd_flow_stop, "launch nothing more; running tickets go on").add_argument("--all", action="store_true", help="stop the running tickets too")
+    add_flow("view", cmd_flow_view, "show the page of the last flow").add_argument("--no-browser", action="store_true")
+    add("_flow", cmd_flow_run, argparse.SUPPRESS, "name").add_argument("--no-browser", action="store_true")
     add("_run", cmd_run, argparse.SUPPRESS, "run").add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
     try:
