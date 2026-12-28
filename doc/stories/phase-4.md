@@ -4,9 +4,9 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 
 **Exit check** (README.md of the plan, section 6): A shared vault with three people and at least five devices (Macs and PCs, some simulated) handles a three-way conflict, relayed edits and member removal. One-time codes match the RFC 6238 test vectors. With two groups on one device, tests confirm that no record or key of one group reaches a device that is only in the other.
 
-### KR-065 Create the vault module with a core that does not import Wails
+### KR-065 Create the app module with a core that does not import Wails
 
-**As** the vault developer, **I want** a nested module apps/vault with a Wails shell and a separate core package, **so that** the vault logic can be built and tested without a desktop.
+**As** the vault developer, **I want** a module app/ with a Wails shell and a separate core package, **so that** the vault logic can be built and tested without a desktop.
 
 - Kind: technical
 - Phase: 4. Systems: Mac, Windows, Linux CI
@@ -16,10 +16,10 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-01
 
 **Accepted when**
-1. Given Linux without a display or a web view library, when `go test` runs for the packages under apps/vault/core, then it passes.
+1. Given Linux without a display or a web view library, when `go test` runs for the packages under app/core, then it passes.
 2. A CI check lists the imports of the core and fails when any core package imports a Wails package, directly or indirectly.
 3. Given a Mac and a Windows PC, when the app is started, then it shows its version, which it gets by a call to the core.
-4. The root go.mod still lists only golang.org/x/text as a dependency. Wails and SQLite appear only in apps/vault/go.mod.
+4. The app has the module path github.com/thanosa75/krypton/app. Wails and SQLite appear only in app/go.mod, and sync/go.mod is unchanged.
 5. The product name is defined in one constant or build file (working default VD-16 is Krypton). Changing it changes the window title, menus and package name, and a search finds no second definition in the code.
 6. The interface is written in TypeScript with Svelte (working default VD-14), and one make target builds it.
 
@@ -39,11 +39,11 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-13
 
 **Accepted when**
-1. Given a pull request that touches apps/vault or the packages `peer` or `replica`, when CI runs, then jobs run on macos-15 (arm64), windows-2025 (amd64) and windows-11-arm (arm64).
+1. Given a pull request that touches app/ or the packages `peer` or `replica`, when CI runs, then jobs run on macos-15 (arm64), windows-2025 (amd64) and windows-11-arm (arm64).
 2. Each job runs the core tests, with the race detector where Go supports it on that system, and builds the app.
 3. Given a core test that is made to fail on purpose, or a compile error on one system, when CI runs, then the check of the pull request fails.
 4. The built apps are kept as workflow artefacts named unsigned-test. They are not added to a GitHub release.
-5. The `make ci` job on Linux continues to run for the root module.
+5. The `make ci` job on Linux continues to run for the module sync/.
 
 **Checked by:** One passing run on all three machines, and one run with a planted failure on each system.
 
@@ -373,7 +373,7 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 
 **Checked by:** Core tests with several devices in one process, and a manual test between a Mac and a PC on one network and through the relay.
 
-**Not included:** Sync while the app is not running; direct connections (phase 7).
+**Not included:** Sync while the app is not running.
 
 ### KR-081 Enter a joining code on the new device
 
@@ -459,9 +459,9 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 
 **Accepted when**
 1. Given screen 3.2 (who the device is for), when the user chooses Me, then screen 3.3 shows a QR code and the same code as text. It says that the code works once and for the next 10 minutes (proposed).
-2. Given the shown QR code, when an independent reader reads it, then it gives exactly the text shown, and that text is a valid esync pairing code (working default VD-23).
+2. Given the shown QR code, when an independent reader reads it, then it gives exactly the text shown, and that text is a valid joining code (working default VD-23).
 3. Given screen 3.3, when the user chooses Copy Code, then the text is put on the clipboard with the protection of a secret (KR-082, KR-083) and is cleared after 1 minute.
-4. Given a shown code, when 10 minutes pass or the user chooses Cancel, then the code no longer works and the device stops listening at the temporary relay address (the address both devices derive from the code).
+4. Given a shown code, when 10 minutes pass or the user chooses Cancel, then the code no longer works and the device stops listening at the temporary joining address (the address both devices derive from the code).
 5. Given a code that was already used, when a second device uses it, then it is refused.
 6. Neither the QR code nor the text contains the group key, and the code is not written to a log.
 7. Given no network at all, when screen 3.3 opens, then it says that no device can connect now, and Cancel is available.
@@ -973,7 +973,7 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 
 **Accepted when**
 1. Given a device with the group Home, when the user chooses Add Group, New group, the name Office and a master password of at least 12 characters (proposed), then a group with this person, this device and a Personal vault exists beside Home.
-2. Given the two groups, when their data is compared, then the identifiers, device key pairs, group keys, group signing keys, recovery keys, vault keys and relay addresses all differ.
+2. Given the two groups, when their data is compared, then the identifiers, device key pairs, group keys, group signing keys, recovery keys, vault keys, network keys and contact addresses all differ.
 3. Given screen 5.3, when the user reads it, then it says that the password opens only this group on this device, that it should differ from the others, and that the same password for all lets one password open every group; the app does not compare the passwords.
 4. Given a name that another group on this device has, when the user enters it, then Continue is not available.
 5. Given the steps for a new group, when the user cancels or the app is closed before the last step, then Home is unchanged and no partial group remains.
@@ -997,7 +997,7 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 
 **Accepted when**
 1. Given a device with one group, when the user pastes a joining code on screen 5.4, then the number comparison, the new master password and the receiving of entries follow, and both groups are listed afterwards.
-2. Given the joined group, when its keys and addresses are compared with those of the first group, then the device uses new key pairs, a different device identifier and a different relay address.
+2. Given the joined group, when its keys and addresses are compared with those of the first group, then the device uses new key pairs, a different device identifier and a different network key.
 3. Given the join, when all data sent to the new group is compared with the data of the first group, then it contains no name, identifier or number of the first group.
 4. Given a code of a group that this device already belongs to, when the user pastes it, then the app refuses it with a message and nothing changes.
 5. Given a join that is stopped or fails, when the user returns to the app, then the first group is unchanged and still open.
@@ -1541,7 +1541,7 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 1. Given a test with known values for the master password, a password, a setup key, a code, a joining code, a kit code and all keys, when it runs every core operation, then none of these values appears in any log, error text or panic report.
 2. Given an open entry, when a crash of the core or of the interface is forced, then the reports written by the app contain none of these values.
 3. Given any screen, when the window title and the taskbar or Dock text are read, then they show only the app name.
-4. Given a new type of secret that does not use a redacting type (a type that prints a placeholder instead of its value, as `internal/obs` does for the pairing code), when CI runs, then a check or the test of criterion 1 fails.
+4. Given a new type of secret that does not use a redacting type (a type that prints a placeholder instead of its value), when CI runs, then a check or the test of criterion 1 fails.
 5. Given that the app cannot prevent a memory dump by the system, when the user opens Settings, then it says that other software on this computer can read passwords while a group is open, and that Krypton cannot protect against this.
 6. Given logs written by the app, when the network traffic is observed, then the logs stay on the device and the app sends no report by itself.
 

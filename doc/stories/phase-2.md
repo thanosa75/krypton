@@ -1,8 +1,8 @@
 # Phase 2: Identity, sessions and relays (peer)
 
-Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner actions (OA numbers) are explained in [README.md](README.md).
+Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q numbers) and the owner actions (OA numbers) are explained in [README.md](README.md).
 
-**Exit check** (README.md of the plan, section 6): A device joins locally and through the relay. Devices of a group still meet when their first region is unreachable. Tests refuse a wrong device, a wrong group key, a reused or expired code, an unapproved join and tampering. After recovery, changes signed by the lost administering device are refused.
+**Exit check** (README.md of the plan, section 6): A device joins locally and through the relay, without a Tailscale account. Devices of a group still meet when their first region is unreachable. Tests refuse a wrong device, a wrong group key, a reused or expired code, an unapproved join and tampering. After recovery, changes signed by the lost administering device are refused.
 
 ### KR-022 Specify identities, sessions and keys of `peer`
 
@@ -22,7 +22,6 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 4. Given the refusal rules, when they are read, then each has an error code: peer with classical algorithms only, unknown version, wrong device key, wrong group key, message longer than its limit, message out of order.
 5. Given test vectors with fixed inputs for every derivation and message, when a small generator in the repository runs, then it reproduces the file, and a changed input byte changes the result.
 6. Given the choices VD-08 and VD-09 and the limits of GAP-16 and GAP-17, when the document is read, then they are stated together with what is not protected.
-7. Given doc/INITIAL_REQS.md and doc/ARCHITECTURE.md, when the work is done, then they mark NG-01, NG-02, NG-04, CON-02, CON-03 and CON-05 as applying to the esync command only (DECISIONS.md, section 4).
 
 **Checked by:** CI runs the generator and compares its output with the vectors; the reviewer of KR-025 reads the document.
 
@@ -42,7 +41,7 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 **Accepted when**
 1. Given doc/PEER_GROUPS_SPEC.md, when it is read, then it gives formats and state diagrams for use of the code, proof of its secret, commitment and six-digit number, approval, key delivery, member list, further device, removal, key change, handover and recovery.
 2. Given the member list, when its rules are applied, then it is a base signed by the group signing key plus additions signed by a member's own device, one order rule gives one result for any order of arrival, and an addition that a device signed after its removal is void.
-3. Given a key change, when a remaining device still has the old group key, then it can connect only to receive the member list and its new wrapped key, and a removed device receives only the signed removal. Old session keys and relay addresses are erased when all remaining devices have confirmed (Q-24).
+3. Given a key change, when a remaining device still has the old group key, then it can connect only to receive the member list and its new wrapped key, and a removed device receives only the signed removal. Old session keys, network keys and contact addresses are erased when all remaining devices have confirmed (Q-24).
 4. Given a recovery, when the rules are applied, then the higher recovery number always wins, the lower SHA-256 of the signed change decides between two recoveries with the same number (Q-26), and the list names both public keys (group signing and recovery).
 5. Given a removal or a role change, when it is written, then it names for each affected device the last record number that is accepted (Q-27).
 6. Given each message, when the connection ends before or after it, then the text states what happens, so that no step leaves half a member; it also states that one new key wrapped for 25 devices takes 29,200 bytes.
@@ -58,23 +57,23 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 
 - Kind: technical
 - Phase: 2. Systems: Documents
-- Covers: NET-05, NET-06, NET-08, NET-10, NET-11, NET-12, NET-13, NET-14. Screens: none. Gaps: GAP-11, GAP-12, GAP-37, GAP-40
+- Covers: NET-05, NET-06, NET-08, NET-10, NET-11, NET-12, NET-13, NET-14, NET-15, NET-16. Screens: none. Gaps: GAP-11, GAP-12, GAP-37, GAP-40, GAP-55, GAP-56, GAP-57
 - Depends on: KR-022, KR-008, KR-006
 - Owner action needed: none
 - Assumes: Q-20, Q-29
 
 **Accepted when**
-1. Given doc/PEER_NETWORK_SPEC.md, when it is read, then it derives, with test vectors, the relay address of a device from the session part of the group key and the device identifier, the temporary joining address, the ranking of relay regions from the code secret and the replacement regions from the group key.
-2. Given a relay address, when the text describes it, then it shows that the address differs from the device identifier, differs for each group and changes with the group key.
+1. Given doc/PEER_NETWORK_SPEC.md, when it is read, then it gives, with test vectors, the format of the joining code (version, relay region, 128-bit secret, checksum), the temporary joining address and the keys derived from the secret, the encrypted device record, the contact address derived from the session part of the group key and the device identifier, the address of each device inside the network of the group, and the replacement regions from the group key.
+2. Given the network key and the contact address of a device, when the text describes them, then it shows that both differ from the device identifier, differ for each group and change with the group key.
 3. Given the announcement on the local network, when its format is read, then the service type and fields are exact and no device identifier, group name or person's name appears in clear text.
-4. Given the paths, when the document describes them, then the order, the time between attempts, the time after which a path counts as lost and the time to try earlier regions again each have a value that a test can change.
-5. Given relay use, when it is described, then it states the app name that is sent, the traffic limit and a waiting time after a refusal that doubles from 1 second to 5 minutes with random variation (proposed); the values agree with the recorded result of KR-008.
+4. Given the paths, when the document describes them, then it separates what `tsnet` decides from what `peer` decides and lists every request that the control server inside the app answers; the time between attempts, the time after which a path counts as lost and the time to try earlier regions again each have a value that a test can change.
+5. Given relay use, when it is described, then it states whether an app name is sent, the traffic limit, how `peer` stops `tsnet` from using a relay for a time, and a waiting time after a refusal that doubles from 1 second to 5 minutes with random variation (proposed); the values agree with the recorded result of KR-008.
 6. Given that KR-008 recorded that relays refuse the app, when the specification is written, then it names the relay list used instead, and the default stays configurable.
 7. Given two devices whose relay lists differ by one region, when the worked examples are read, then one shows that they still meet and one shows a case where they do not.
 
 **Checked by:** CI compares the vectors; the reviewer of KR-025 reads the document.
 
-**Not included:** Direct connections by STUN and hole punching, which open a direct path between two networks (phase 7).
+**Not included:** The methods with which `tsnet` opens direct paths, which its own source describes.
 
 ### KR-025 Have the `peer` specifications reviewed by someone else
 
@@ -101,25 +100,25 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 
 ### KR-026 Create the module for `peer` and `replica`
 
-**As** a developer of the `peer` and `replica` packages, **I want** a second Go module with its own checks in this repository, **so that** the relay and QUIC packages do not reach users of `transfer`.
+**As** a developer of the `peer` and `replica` packages, **I want** a Go module with its own checks in this repository, **so that** other programs can use the packages without the app, and every change is tested.
 
 - Kind: technical
 - Phase: 2. Systems: Linux CI
 - Covers: LIB-01, LIB-07. Screens: none. Gaps: GAP-38
-- Depends on: KR-011
+- Depends on: none
 - Owner action needed: none
 - Assumes: Q-01, Q-21
 
 **Accepted when**
-1. Given the repository, when the change is done, then the directory sync/ holds the module github.com/thanosa75/esync/sync with the packages `peer` and `replica`; its go directive is 1.27.4 or later and the root module stays at 1.27.1.
-2. Given both modules, when `make ci` runs, then it runs tidy, format, vet, goroutine check, race tests and the 80% coverage limit in each, and a failing test in sync/ makes CI red.
-3. Given the new module, when its tests run, then a test imports each of internal/paircode, internal/obs and internal/fault of this project.
-4. Given a forbidden dependency, when `make ci` runs, then it fails if sync/ depends on Wails, a database or cgo (C code), or if the root module depends on quic-go or tailscale.com.
-5. Given the new module, when `go vet` runs with CGO_ENABLED=0 for darwin/arm64, windows/amd64 and windows/arm64, then it passes.
+1. Given the repository, when the change is done, then the directory sync/ holds the module github.com/thanosa75/krypton/sync with the packages `peer` and `replica`, and its go directive is 1.27.4 or later.
+2. Given the module, when `make ci` runs, then it checks tidy, format and vet and runs the tests with the race detector and a coverage limit of 80% (proposed). A GitHub workflow runs it for every pull request, and a failing test makes CI red.
+3. Given a program outside the repository, when it imports `peer` by its module path, then it builds.
+4. Given a forbidden dependency, when `make ci` runs, then it fails if sync/ depends on Wails, a database or esync, or if a package other than `peer` imports tailscale.com.
+5. Given the module, when it is built with CGO_ENABLED=0 (without C code) for darwin/arm64, windows/amd64 and windows/arm64, then it passes.
 6. Given the go.mod of sync/, when it is inspected, then every dependency is pinned to an exact version.
-7. Given doc/ARCHITECTURE.md, section 17, and AGENTS.md, when the change is done, then they describe the second module and state that the single-dependency rule applies to the root module only.
+7. Given README.md of the repository, when it is read, then it describes the module and the command that runs its checks.
 
-**Checked by:** A CI run of both modules; trial branches with a forbidden import and a failing test.
+**Checked by:** A CI run; trial branches with a forbidden import and a failing test.
 
 **Not included:** Any protocol code; publishing the module (KR-064).
 
@@ -135,9 +134,9 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-03, Q-30
 
 **Accepted when**
-1. Given a new identity, when it is created, then it has two ML-DSA-65 pairs (transport and record signing) and two hybrid X25519 + ML-KEM-768 pairs for receiving keys (one usable while locked, one only while open), and the device identifier matches the vector of the specification.
+1. Given a new identity, when it is created, then it has two ML-DSA-65 pairs (transport and record signing) and two hybrid X25519 + ML-KEM-768 pairs for receiving keys (one usable while locked, one only while open), and the device identifier matches the vector of the specification. The network key of `tsnet` is created for each group as well.
 2. Given two groups on one device, when both identities are created, then no key pair and no identifier is the same.
-3. Given the small storage interface of the caller, when secrets are stored, then the transport pair, the first receiving pair and the session part of the group key are marked "available while locked", and the record signing pair and second receiving pair "only while open"; `peer` contains no key store of an operating system.
+3. Given the small storage interface of the caller, when secrets are stored, then the transport pair, the network key, the first receiving pair and the session part of the group key are marked "available while locked", and the record signing pair and second receiving pair "only while open"; `peer` contains no key store of an operating system.
 4. Given that the caller reports "locked", when a record is to be signed, then an error with a code is returned, and opening a session still works.
 5. Given a store that fails or lacks a key, when it is read, then an error with a code is returned and no new identity is created silently.
 6. Given a marker value used as a secret, when logs, error texts and %v output are searched, then it does not appear; secret buffers under the control of the package are overwritten after use.
@@ -146,6 +145,30 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 **Checked by:** Automated tests with a store in memory and the test vectors.
 
 **Not included:** The key stores of macOS and Windows and Argon2id, the password key derivation (phase 4).
+
+### KR-143 Run a network node for each group without a Tailscale account
+
+**As** a developer of the vault core, **I want** `peer` to run a `tsnet` node for each group and to tell it who the other devices are, **so that** devices connect without an account or a server of our own.
+
+- Kind: technical
+- Phase: 2. Systems: Linux CI, Mac, Windows
+- Covers: NET-15, NET-11, LIB-02, LIB-03, LIB-04. Screens: none. Gaps: GAP-12, GAP-38, GAP-55, GAP-57
+- Depends on: KR-027
+- Owner action needed: none
+- Assumes: Q-01
+
+**Accepted when**
+1. Given two nodes of one group, when the control server inside each app gives its node the other device, then they connect, and neither an account nor a control server outside the app is used.
+2. Given a device that belongs to two groups, when its nodes run, then they have separate keys, folders and addresses, and a device of one group cannot reach the node of the other.
+3. Given a device that is taken off the list, when the node learns of it, then open connections to it end within 10 seconds (proposed) and new ones are refused.
+4. Given a test that records every connection to the ordinary network, when nodes start, connect and stop, then only relays of the test list and addresses of group devices appear; a control or log server of Tailscale is refused with an error.
+5. Given a device that is not loaded yet, when it is dialled, then the call waits until it is loaded or the context ends, and the address is never tried on the ordinary network.
+6. Given a cancelled context, when the node stops, then its sockets and goroutines close within 5 seconds (proposed); its messages go only to the logger of the caller and contain no private key.
+7. Given a proposed new version of tailscale.com, when CI runs, then real nodes pair and exchange data, and a failure blocks the update.
+
+**Checked by:** Automated tests with real `tsnet` nodes and a relay server in the same process.
+
+**Not included:** The session inside the connection (KR-028); public relays; exchange of device records (KR-035, KR-047, KR-144).
 
 ### KR-028 Open an encrypted session to a known device
 
@@ -159,12 +182,12 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-05
 
 **Accepted when**
-1. Given two nodes on loopback, when they connect with QUIC and TLS 1.3, only X25519MLKEM768 and both certificates pinned, then each sees the device identifier of the other and 1 MiB arrives unchanged.
+1. Given two devices with a TCP connection on loopback, when they open TLS 1.3 over it with only X25519MLKEM768 and both certificates pinned, then each sees the device identifier of the other and 1 MiB arrives unchanged.
 2. Given a peer with another valid ML-DSA-65 key, when it dials or is dialled, then it is refused before any application data and the error has a code.
 3. Given a peer that offers only X25519, or a TLS version below 1.3, when it connects, then it is refused.
 4. Given a peer with an unknown algorithm version, when it connects, then it is refused with an error that names both versions.
-5. Given a packet stream that is changed or cut, when data is sent, then changed data is never delivered; the session ends with an error or recovers by QUIC retransmission.
-6. Given any net.PacketConn (the Go interface for packet transport) from the caller, such as one in memory, when a session is opened over it, then the same session code works.
+5. Given a byte stream that is changed or cut, when data is sent, then changed data is never delivered and the session ends with an error.
+6. Given any net.Conn (the Go interface for a connection) from the caller, such as one in memory or one from a `tsnet` node, when a session is opened over it, then the same session code works.
 7. Given an open or opening session, when the context is cancelled, then sockets and goroutines close within 1 second; a connection without a completed handshake is dropped after 10 seconds.
 
 **Checked by:** Automated tests on Linux and the same tests on hosted macOS and Windows runners.
@@ -230,7 +253,7 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-06
 
 **Accepted when**
-1. Given a member list in the specified format, when it is read, then it holds people, their devices (identifier, public keys, relay address, last known addresses), roles, the administering device, relay regions, the public signing and recovery keys, the recovery number and the version.
+1. Given a member list in the specified format, when it is read, then it holds people, their devices (identifier, public keys, network key, address inside the network of the group, last known addresses), roles, the administering device, relay regions, the public signing and recovery keys, the recovery number and the version.
 2. Given a person or a removal that the group signing key did not sign, when it arrives, then it is refused; a further device is accepted if a valid device of the same person signed it.
 3. Given a further device that a member signed for another person, when it arrives, then it is refused.
 4. Given the same set of valid changes, when they arrive in at least 1,000 random orders, then every order gives the same list.
@@ -257,10 +280,10 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 1. Given two devices that passed the proofs, when a session starts, then they compare and exchange changes of the member list, and the caller can send data only after both have applied them; a test records the message order.
 2. Given that device A pairs device C while device B is offline, when B later meets A and then C connects to B, then B accepts C without a code.
 3. Given that device A is switched off, when device B meets device C, which holds a list that names device D, then B learns of D through C.
-4. Given an acceptor that does not know the connecting device, when that device holds a newer list, then the specified first step carries the signed addition and it is accepted only if the signature is valid; otherwise the session ends.
+4. Given a device that does not know the connecting device, when a session is tried, then it is refused before any data, and the connecting side gets an error that lets it introduce itself (KR-144).
 5. Given several devices, when the caller asks, then it gets for each the list version that the device last confirmed.
 6. Given a connection lost in the middle of the exchange, when the device is inspected, then it holds the previous or the new list, never a mixture.
-7. Given a change of a device's addresses, when another device receives it, then it is applied only if the device itself signed it.
+7. Given a change of a device's network key, relay region or addresses, when another device receives it, then it is applied only if the device itself signed it.
 
 **Checked by:** Automated tests with four simulated devices.
 
@@ -301,8 +324,8 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-08
 
 **Accepted when**
-1. Given a new invitation, when its code is made, then it has the existing pairing-code format with a new random 128-bit secret and the local addresses (47 characters for one IPv4 address), and the same text is the content of a QR code.
-2. Given a code with one changed character, when it is entered, then the existing checksum refuses it before any connection.
+1. Given a new invitation, when its code is made, then it holds the version, the number of a relay region, a new random 128-bit secret and a checksum, as in the test vectors. It has at most 30 characters, contains no address or key of the device, and the same text is the content of a QR code.
+2. Given a code with one changed character, or two neighbouring characters exchanged, when 10,000 such codes are entered, then the checksum refuses at least 9,990 of them before any connection, and none of the others leads to a join.
 3. Given a code that was used for one successful join, when a second device uses it, then it is refused.
 4. Given a simulated clock, when 10 minutes (proposed) have passed, then the code is refused and the listener is closed; a join that proved the secret before that moment may finish.
 5. Given an open invitation, when 5 proofs have failed, then the invitation ends and the caller is told.
@@ -320,13 +343,13 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Kind: technical
 - Phase: 2. Systems: Linux CI, Mac, Windows
 - Covers: SEC-V01, SEC-V06, SEC-V16, SYN-10, NET-10. Screens: none. Gaps: GAP-10, GAP-30, GAP-35
-- Depends on: KR-034, KR-032
+- Depends on: KR-034, KR-032, KR-143
 - Owner action needed: none
 - Assumes: Q-08
 
 **Accepted when**
-1. Given a new device on the same network, when it enters the code, both sides prove the secret bound to this session and the administrator approves, then it holds the group key, the member list and the keys of the vaults chosen for this person, and it can open a normal session with a third device (WALKTHROUGH.md, section 3).
-2. Given a device that is not yet approved, when all messages are inspected, then it has received neither the group key, the member list nor the name of any person of the group.
+1. Given a new device on the same network, when it enters the code, both sides exchange their device records encrypted with keys from the secret, connect through `tsnet`, prove the secret bound to this session, and the administrator approves, then it holds the group key, the member list and the keys of the vaults chosen for this person, and it can open a normal session with a third device (WALKTHROUGH.md, section 3).
+2. Given a device that is not yet approved, when all messages are inspected, then it can reach only the joining service, and it has received neither the group key, the member list nor the name of any person of the group.
 3. Given a rejection, or no answer until the invitation of 10 minutes (proposed) ends, when the join ends, then the member list is unchanged and the new device gets the reason.
 4. Given a device that cannot prove the secret, when it tries to join, then it is refused before the approval step.
 5. Given an approval, when the group key is sent, then it is additionally encrypted with a key from the code secret, as specified, and the code itself does not contain the group key.
@@ -424,7 +447,7 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 3. Given the removed device, when the test uses all that it stored and received, then it holds no wrapped key for itself and cannot derive the new group key.
 4. Given a device that was offline during two key changes, when it connects with its old key, then it receives only the list and its newest wrapped keys and then opens a normal session; if its group is locked, it uses the new session part at once, and the new group key and vault keys stay wrapped until the group is opened.
 5. Given a device that applied the change, when it writes, then it uses only the new keys and a call with the old key number is refused; older keys stay available to read old entries.
-6. Given the new group key, when it takes effect, then the relay address of every device changes, and the former address is given up when all remaining devices have confirmed.
+6. Given the new group key, when it takes effect, then every device announces a new network key, signed with its device key, and its contact address changes. The former ones are given up when all remaining devices have confirmed.
 7. Given a crash while the change is stored, when the app starts again, then it holds the old or the new state, and repeating the change has no effect.
 
 **Checked by:** Automated tests with 25 simulated devices, two of them offline.
@@ -509,26 +532,26 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Kind: technical
 - Phase: 2. Systems: Linux CI, Mac, Windows
 - Covers: NET-02, NET-03, NET-06, NET-08, NET-11, NET-14. Screens: none. Gaps: GAP-12, GAP-37, GAP-38
-- Depends on: KR-030
+- Depends on: KR-030, KR-143
 - Owner action needed: none
 - Assumes: none
 
 **Accepted when**
-1. Given two nodes that can reach only a local test server of DERP (the relay protocol of Tailscale), when they open the normal session through it, then 1 MiB arrives unchanged; DERP sits behind a small packet interface of `peer`, and no other package imports tailscale.com.
+1. Given two nodes that can reach only a local test server of DERP (the relay protocol of Tailscale), when they open the normal session through it, then 1 MiB arrives unchanged.
 2. Given a test server that records all forwarded packets, when a marker text is sent in the session, then the text does not appear in them.
 3. Given a server that changes, repeats or drops packets, when data is sent, then the result is an error, a retry or a delay, never changed data.
-4. Given packets from a relay address that is neither in the member list nor in an open invitation, when they arrive, then they are discarded without reply and counted.
-5. Given a relay address, when it is computed, then it matches the test vectors, differs from the device identifier, differs for two groups on one device and is new after a key change.
+4. Given packets from a network key that is neither in the member list nor in an open invitation, when they arrive through the relay, then no connection opens and the caller gets no data.
+5. Given the network key of a device, which is its address at the relay, when it is compared, then it differs from the device identifier, differs for two groups on one device and is new after a key change.
 6. Given a wrong device or a wrong group key, when it connects through the relay, then it is refused as on a local path.
 7. Given the automated tests, when a test dialler is given any address except loopback, then it refuses it, and a test proves this, so tests cannot reach other relays.
 
 **Checked by:** Automated tests with a DERP server in the same process.
 
-**Not included:** Choice of relay (KR-046); joining (KR-047); direct connections (phase 7).
+**Not included:** Choice of relay (KR-046); joining (KR-047); the contact address (KR-144).
 
 ### KR-044 Limit what the app asks of a relay
 
-**As** an operator of a relay, **I want** the app to name itself, limit its traffic and wait after a refusal, **so that** it does not burden a service that others run.
+**As** an operator of a relay, **I want** the app to name itself where possible, limit its traffic and wait after a refusal, **so that** it does not burden a service that others run.
 
 - Kind: technical
 - Phase: 2. Systems: Linux CI, Mac, Windows
@@ -538,11 +561,11 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-20, Q-29
 
 **Accepted when**
-1. Given a relay connection, when it opens, then it carries the app name Krypton in the field found in KR-008, or uses the recorded alternative if the protocol has no such field.
+1. Given a relay connection, when it opens, then it carries the app name Krypton if the version of `tsnet` in use has a setting for it. Otherwise the app uses the alternative recorded in KR-008, or none.
 2. Given traffic of one group, when it is averaged over 10 seconds, then it stays at or below 256 KiB per second (proposed); 5 MiB sent at once are delayed, not lost.
 3. Given a refusal or a rate message, when the app retries, then it waits 1, 2, 4 seconds and so on up to 5 minutes, each varied at random by up to 20%, and a simulated clock shows at most 20 attempts in the first hour.
 4. Given a connection that lasted at least 1 minute, when it ends and fails again, then the waiting time starts at 1 second again.
-5. Given a restart of the app, when it connects, then no waiting time is shorter than 1 second and each group makes only one connection.
+5. Given a restart of the app, when it connects, then no waiting time is shorter than 1 second and each group keeps at most one connection to a region for its node and one for its contact address.
 6. Given any state of the connection, when the caller asks, then it gets connected, waiting until a time, or refused with a reason.
 
 **Checked by:** Automated tests with a local server that refuses and limits, and a simulated clock.
@@ -585,7 +608,7 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 
 **Accepted when**
 1. Given three local relay servers with fixed delays, when the first device measures each region of the list once, then it stores the three fastest in order in the signed member list.
-2. Given that the first region cannot be reached, when two devices of the group connect, then they meet in the second region within 60 seconds.
+2. Given that the first region cannot be reached, when `peer` gives the nodes the next one and two devices of the group connect, then they meet in the second region within 60 seconds.
 3. Given that the first region is available again, when the interval of the specification has passed, then both devices return to it without losing data.
 4. Given that one device sees the first region and the other does not, when they try to meet, then they meet by the rule of the specification.
 5. Given a region missing from the refreshed list, when a device chooses, then it skips it; if all three are gone, both devices calculate the same replacement from the group key, as in the test vectors.
@@ -608,10 +631,10 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-07, Q-08
 
 **Accepted when**
-1. Given a new device that reaches the inviting one only through a local relay server, when both derive a temporary address and region from the code, the numbers are compared and the administrator approves, then the device is a full member.
+1. Given a new device that reaches the inviting one only through a local relay server, when it goes to the temporary address derived from the secret in the region named by the code, the numbers are compared and the administrator approves, then the device is a full member.
 2. Given both local addresses and a relay, when a join starts, then both are tried at the same time and exactly one join takes place.
-3. Given a code made for this join, when it is compared with a local joining code, then format and length are the same and it names no region.
-4. Given that the first region of the ranking cannot be reached, when the devices join, then both use the second; with lists that differ in one region the join succeeds as in the worked example of the specification.
+3. Given a code, when the new device has only this code and the default relay list, then it needs no further information to join.
+4. Given that the region in the code cannot be reached by the new device, when it tries to join, then it gets an error that names this cause, and a new code with another region works. With lists that differ in other regions the join succeeds.
 5. Given use, expiry after 10 minutes (proposed), rejection or cancelling, when the invitation ends, then the inviting device leaves the temporary address within 5 seconds, and packets sent there later get no answer.
 6. Given a stranger who knows the temporary address but not the secret, when it connects, then it is refused and learns no group data.
 7. Given a relay lost during the join, when the new device is told, then the same code can be used again until it expires, unless approval had already been given.
@@ -643,26 +666,50 @@ Stories KR-022 to KR-049. The form, the assumptions (Q numbers) and the owner ac
 
 **Not included:** The text that explains the permission (phase 4); iOS.
 
+### KR-144 Introduce a new device to one that has not heard of it
+
+**As** a new member of a group, **I want** my device to be accepted by a device that was switched off when I joined, **so that** I do not have to wait until the inviting device meets it.
+
+- Kind: technical
+- Phase: 2. Systems: Linux CI, Mac, Windows
+- Covers: NET-16, NET-06, NET-08, SYN-10, SYN-11. Screens: none. Gaps: GAP-56, GAP-30, GAP-37
+- Depends on: KR-039, KR-043, KR-048
+- Owner action needed: none
+- Assumes: Q-24
+
+**Accepted when**
+1. Given that device C joined through device A while device B was off, when A is off and C meets B through the relay, then C leaves the signed addition and its device record at the contact address of B. B checks the signature, adds C, and a normal session opens without a code.
+2. Given the same devices on one local network without a relay, when C has found the address of B, then the introduction works in the same way.
+3. Given a message that is damaged, too long, sealed with another group key or not signed as the member list requires, when it arrives, then it is discarded without reply and the member list is unchanged.
+4. Given a stranger who knows the contact address but not the group key, when it sends 1,000 messages, then none is accepted, and an open session of B continues.
+5. Given a removed device, when it introduces itself to a device that knows the removal, then it receives only the signed removal.
+6. Given a device that changed its network key or relay region, when it uses the contact address of a device that has the old values, then these are replaced only if the device itself signed the change.
+7. Given a new group key, when it takes effect, then the contact address matches the test vectors for that key, and the former address stays in use until all remaining devices have confirmed.
+
+**Checked by:** Automated tests with four simulated devices and a relay server in the same process.
+
+**Not included:** Records left for devices that are switched off (VD-27); screens.
+
 ### KR-049 Use another path when one fails
 
 **As** a member of a group, **I want** a lost connection to be replaced by another one, **so that** a change of network does not stop sync.
 
 - Kind: technical
 - Phase: 2. Systems: Linux CI, Mac, Windows
-- Covers: NET-05, NET-07, NET-02. Screens: none. Gaps: GAP-11, GAP-12
-- Depends on: KR-046, KR-048
+- Covers: NET-02, NET-04, NET-05, NET-07. Screens: none. Gaps: GAP-11, GAP-12, GAP-39
+- Depends on: KR-046, KR-048, KR-144
 - Owner action needed: none
 - Assumes: Q-20
 
 **Accepted when**
-1. Given a device to dial, when a connection is opened, then discovered, last known, manually entered and relay addresses are tried at the same time, and the local one is used if it answers within the time given in the specification.
-2. Given a session on a local path, when that path is cut, then a new session through the relay is open within 60 seconds and the caller is told to continue there.
-3. Given a relayed session and a local path, when the relay is cut, then the session moves to the local path in the same way.
-4. Given a relayed session, when the devices come to the same network, then a local session opens and the relayed one is closed after that.
+1. Given a device to dial, when a connection is opened, then `tsnet` gets its discovered, last known and manually entered addresses and its relay region, and a direct path is used if one answers within the time given in the specification.
+2. Given a session on a direct path, when that path is cut, then data flows through the relay within 60 seconds, in the same session or in a new one that the caller is told of.
+3. Given a relayed session and a possible direct path, when the relay is cut, then the session moves to the direct path in the same way.
+4. Given a relayed session, when a direct path becomes possible, then data uses it without a new session, and the caller can ask which kind of path is in use.
 5. Given a manual address with a wrong device behind it, when it is tried, then it is refused and the other paths are still tried.
 6. Given no working path, when the caller asks, then it gets "not reachable" with the time of last contact, and retries wait 1 second doubling up to 5 minutes with random variation (proposed) until the context is cancelled.
 7. Given a successful connection, when it ends, then the address used has been stored as the last known address of that device.
 
 **Checked by:** Automated tests that switch simulated paths on and off.
 
-**Not included:** Opening direct paths by hole punching and router ports (phase 7).
+**Not included:** Tests with real home routers and mobile networks, which KR-008 begins and the manual checks of phase 5 repeat.

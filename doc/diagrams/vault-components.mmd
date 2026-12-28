@@ -1,9 +1,9 @@
 flowchart TD
-  UI["Wails shell: iOS, macOS, Windows"] --> Core["vault core: entries, merge, encryption"]
+  UI["Wails shell: macOS, Windows, later iOS"] --> Core["app core: entries, merge, encryption"]
   Core --> Replica["replica: signed record sync"]
   Core --> Store["local record store"]
-  Replica --> Peer["peer: identity and PQ sessions"]
-  Peer --> Pair["internal/paircode"]
-  CLI["esync CLI"] --> Transfer["transfer"]
-  Transfer --> Engine["internal sender and receiver"]
-  Engine --> Pair
+  Core --> Peer["peer: identity, joining and PQ sessions"]
+  Replica -->|"uses sessions of"| Peer
+  Peer --> Control["control server inside the app: gives the node its peers"]
+  Peer --> Node["tsnet node, one for each group"]
+  Node -->|"asks, in memory"| Control

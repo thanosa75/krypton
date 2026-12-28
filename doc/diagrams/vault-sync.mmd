@@ -1,6 +1,10 @@
 sequenceDiagram
   participant P as Device A
   participant H as Device B
+  opt B does not know device A yet
+    P->>H: Leave the signed addition to the member list at the contact address
+    H->>H: Check the signature and add device A
+  end
   P->>H: Open a session (local, direct or relayed)
   P->>H: Prove device key and group key
   H->>P: Prove device key and group key

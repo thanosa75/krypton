@@ -1,18 +1,17 @@
 # User stories for Krypton
 
-Status: **draft for owner review**, 2026-12-28. 142 stories for the Mac and Windows release: 48 user stories and 94 technical stories. No code exists yet.
+Status: **draft for owner review**, 2026-12-28. 132 stories for the Mac and Windows release: 48 user stories and 84 technical stories. No code exists yet.
 The approved screen design is the canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea) (VD-42), which is private to its owner. Its Checklist page lists all 54 screens.
-They follow the plan in [../README.md](../README.md), version 0.14, and the rules in [../USER-STORIES-PROMPT.md](../USER-STORIES-PROMPT.md).
+They follow the plan in [../README.md](../README.md), version 0.15, and the rules in [../USER-STORIES-PROMPT.md](../USER-STORIES-PROMPT.md).
 
 | Phase | Stories | Count | File |
 |---|---|---|---|
 | 0. Desktop trials | KR-001 to KR-009 | 9 | [phase-0.md](phase-0.md) |
-| 1. Library groundwork | KR-010 to KR-021 | 12 | [phase-1.md](phase-1.md) |
-| 2. Identity, sessions and relays (peer) | KR-022 to KR-049 | 28 | [phase-2.md](phase-2.md) |
+| 2. Identity, sessions and relays (peer) | KR-022 to KR-049, KR-143 and KR-144 | 30 | [phase-2.md](phase-2.md) |
 | 3. Record sync (replica) | KR-050 to KR-064 | 15 | [phase-3.md](phase-3.md) |
 | 4. Vault core, Mac app and Windows app | KR-065 to KR-131 | 67 | [phase-4.md](phase-4.md) |
 | 5. Desktop release gate | KR-132 to KR-142 | 11 | [phase-5.md](phase-5.md) |
-| 6 to 8 | Themes only | 11 | [later.md](later.md) |
+| 6 and 8 | Themes only | 10 | [later.md](later.md) |
 
 ## 1. How to read a story
 
@@ -28,18 +27,17 @@ They follow the plan in [../README.md](../README.md), version 0.14, and the rule
 
 | Principle | Where it applies |
 |---|---|
-| Single responsibility | `transfer` copies trees, `peer` handles identity and sessions, `replica` handles records, the vault core handles entries, and the app handles screens. Each story changes one of them |
-| Open for extension | A new path (relay, local, later direct) or a new system (later iOS) is added as a further implementation, without changes to its callers |
-| Substitution | Every implementation of a store, key store, clipboard or relay transport passes the same tests as the simulated one |
-| Small interfaces | Key store, biometrics, clipboard, record store and relay transport each have their own narrow interface |
-| Dependencies point inwards | `replica` receives storage and policy from its caller. The vault core does not import Wails. DERP stays behind an interface of `peer` |
+| Single responsibility | `peer` handles identity, joining and sessions, `replica` handles records, the vault core handles entries, and the app handles screens. Each story changes one of them |
+| Open for extension | A new system (later iOS) or another way to find devices is added as a further implementation, without changes to its callers |
+| Substitution | Every implementation of a store, key store, clipboard or device search passes the same tests as the simulated one |
+| Small interfaces | Key store, biometrics, clipboard, record store and device search each have their own narrow interface |
+| Dependencies point inwards | `replica` receives storage and policy from its caller. The vault core does not import Wails. Only `peer` imports `tsnet` |
 
 ## 2. Roadmap
 
 ```mermaid
 flowchart LR
   P0[Phase 0: trials] --> P2[Phase 2: peer]
-  P1[Phase 1: library] --> P2
   P2 --> P3[Phase 3: replica]
   P0 --> P4
   P3 --> P4[Phase 4: core and apps]
@@ -47,26 +45,26 @@ flowchart LR
   P5 --> R1([Release: Mac and Windows])
   R1 --> P6[Phase 6: iPhone and iPad]
   P6 --> R2([Release: iPhone and iPad])
-  R2 --> P7[Phase 7: direct connections]
-  P7 --> P8[Phase 8: later]
+  R2 --> P8[Phase 8: later]
 ```
 
-*Figure 1. Order of the phases. A phase ends with its exit check. Stories of the next phase may start earlier when their own dependencies are complete.*
+*Figure 1. Order of the phases. Phases 1 and 7 no longer exist (plan, section 6). A phase ends with its exit check. Stories of the next phase may start earlier when their own dependencies are complete.*
 
 **Longest chain** (29 stories, counted by number and not by time): KR-001 → KR-002 → KR-022 → KR-023 → KR-025 → KR-027 → KR-029 → KR-031 → KR-032 → KR-038 → KR-039 → KR-042 → KR-076 → KR-077 → KR-078 → KR-084 → KR-085 → KR-086 → KR-098 → KR-099 → KR-100 → KR-102 → KR-103 → KR-129 → KR-132 → KR-133 → KR-134 → KR-141 → KR-142.
 
-**Can start now** (no dependency on another story): KR-001, KR-007, KR-009, KR-010. Of these, the ones that name OA-2 also need the test machines.
+**Can start now** (no dependency on another story): KR-001, KR-007, KR-009, KR-026. Of these, the ones that name OA-2 also need the test machines.
 
 **What the technology requires of the order**
 
 | Constraint | Effect on the order |
 |---|---|
-| Tailscale v1.106.8 needs Go 1.27.4; the repository uses 1.27.1 | `peer` and `replica` form their own module with its own Go version (KR-026). The library module is not affected |
-| Another program can import the packages only under a path that can be fetched | The module path (KR-011) changes before any public package or further module |
-| Wails builds need a machine with the target system | macOS and Windows machines in CI (KR-066) come directly after the vault module (KR-065) |
+| `tsnet` needs a control server | The node with a control server inside the app (KR-143) comes before every story that connects two devices |
+| `tsnet` ignores devices that it has not learned of | The introduction at the contact address (KR-144) comes before the choice between paths (KR-049) |
+| Another program can import the packages only under a path that can be fetched | The module for `peer` and `replica` (KR-026) comes before any code in it |
+| Wails builds need a machine with the target system | macOS and Windows machines in CI (KR-066) come directly after the module of the app (KR-065) |
 | Go packages for `ios/arm64` need cgo and Apple's tools; the check fails on Linux (tried on 2026-12-28) | The iOS compile check (KR-067) runs on a macOS machine in CI |
 | Behaviour of key store, Touch ID, Windows Hello and clipboard is not verified | Trials KR-002, KR-003 and KR-004 come before the stories that use them |
-| Automated tests must not load the public relays (NET-14) | Tests use a local DERP server from KR-043 onwards. Only the trial KR-008 and manual checks use public relays |
+| Automated tests must not load the public relays (NET-14) | Tests use a relay server in the same process from KR-143 onwards. Only the trial KR-008 and manual checks use public relays |
 | Message formats and keys are hard to change after use | Specifications and their reviews (KR-025, KR-051) come before the code |
 | Signing needs an Apple membership and a Windows signing service | OA-4 comes before KR-138 and KR-139, and possibly before phase 4 (Q-37) |
 
@@ -82,26 +80,9 @@ flowchart LR
 | KR-004 | Copy text that expires and stays off other devices | technical | KR-001 | OA-2 |
 | KR-005 | Show the same Mac layout on macOS 13 and 26 | technical | KR-001 | OA-2 |
 | KR-006 | Find the other computer on the local network | technical | KR-001 | OA-2 |
-| KR-007 | Open a post-quantum session between a Mac and a PC | technical | none | OA-2 |
+| KR-007 | Pair a Mac and a PC with one code through `tsnet` | technical | none | OA-2 |
 | KR-008 | Try the session through Tailscale's public relays | technical | KR-007 | OA-2 |
 | KR-009 | Check SQLite after a crash on Mac and Windows | technical | none | none |
-
-### Phase 1: Library groundwork
-
-| Story | Title | Kind | Depends on | Owner action |
-|---|---|---|---|---|
-| KR-010 | Run all checks before a build is published | technical | none | none |
-| KR-011 | Give the module a path that others can fetch | technical | KR-010 | none |
-| KR-012 | Stop a transfer when the caller cancels | technical | KR-010 | none |
-| KR-013 | Give each operation its own log and counters | technical | KR-010 | none |
-| KR-014 | Return a panic as the error of its own operation | technical | KR-013 | none |
-| KR-015 | Move signals, printing and exit into the command | technical | KR-012, KR-013 | none |
-| KR-016 | Return the cause of a failure as an error | technical | KR-015, KR-014 | none |
-| KR-017 | Offer send and receive as a public package | technical | KR-011, KR-016 | none |
-| KR-018 | Run the esync command on the public package | technical | KR-017 | none |
-| KR-019 | Keep heavy dependencies out of the library | technical | KR-017 | none |
-| KR-020 | Send, receive and cancel from a separate program | technical | KR-017 | none |
-| KR-021 | Publish numbered versions | technical | KR-018, KR-020, KR-019 | none |
 
 ### Phase 2: Identity, sessions and relays (peer)
 
@@ -111,8 +92,9 @@ flowchart LR
 | KR-023 | Specify joining, membership, removal and recovery | technical | KR-022 | none |
 | KR-024 | Specify how devices find and reach each other | technical | KR-022, KR-008, KR-006 | none |
 | KR-025 | Have the `peer` specifications reviewed by someone else | technical | KR-023, KR-024 | none |
-| KR-026 | Create the module for `peer` and `replica` | technical | KR-011 | none |
+| KR-026 | Create the module for `peer` and `replica` | technical | none | none |
 | KR-027 | Create the keys that identify a device in a group | technical | KR-025, KR-026 | none |
+| KR-143 | Run a network node for each group without a Tailscale account | technical | KR-027 | none |
 | KR-028 | Open an encrypted session to a known device | technical | KR-027 | none |
 | KR-029 | Create a group with its shared secrets | technical | KR-027 | none |
 | KR-030 | Accept a session only with the group key | technical | KR-028, KR-029 | none |
@@ -120,7 +102,7 @@ flowchart LR
 | KR-032 | Exchange the member list first in every session | technical | KR-031, KR-030 | none |
 | KR-033 | Compare clocks when two devices meet | technical | KR-030 | none |
 | KR-034 | Create a joining code that works once and expires | technical | KR-025, KR-026 | none |
-| KR-035 | Let a new person's device join after approval | technical | KR-034, KR-032 | none |
+| KR-035 | Let a new person's device join after approval | technical | KR-034, KR-032, KR-143 | none |
 | KR-036 | Compare a six-digit number before approval | technical | KR-035 | none |
 | KR-037 | Add another device of the same person | technical | KR-035 | none |
 | KR-038 | Remove a person or a device from the group | technical | KR-032 | none |
@@ -128,13 +110,14 @@ flowchart LR
 | KR-040 | Hand administration to another device | technical | KR-032 | none |
 | KR-041 | Let a recovery overrule the lost device | technical | KR-032 | none |
 | KR-042 | Take over the group with the recovery kit | technical | KR-039, KR-041 | none |
-| KR-043 | Carry a session through a relay | technical | KR-030 | none |
+| KR-043 | Carry a session through a relay | technical | KR-030, KR-143 | none |
 | KR-044 | Limit what the app asks of a relay | technical | KR-043 | none |
 | KR-045 | Load and refresh the list of relays | technical | KR-025, KR-026 | none |
 | KR-046 | Meet in the same relay region | technical | KR-043, KR-045, KR-031 | none |
 | KR-047 | Join a group from another network | technical | KR-036, KR-043, KR-045 | none |
 | KR-048 | Find group devices on the local network | technical | KR-030, KR-031 | OA-2 |
-| KR-049 | Use another path when one fails | technical | KR-046, KR-048 | none |
+| KR-144 | Introduce a new device to one that has not heard of it | technical | KR-039, KR-043, KR-048 | none |
+| KR-049 | Use another path when one fails | technical | KR-046, KR-048, KR-144 | none |
 
 ### Phase 3: Record sync (replica)
 
@@ -154,13 +137,13 @@ flowchart LR
 | KR-061 | Keep the records of two groups apart | technical | KR-054, KR-043 | none |
 | KR-062 | Prove that 25 devices always agree | technical | KR-056, KR-055, KR-057, KR-060 | none |
 | KR-063 | Measure size and time at the capacity target | technical | KR-054 | none |
-| KR-064 | Publish the module with `peer` and `replica` | technical | KR-062, KR-061, KR-021 | none |
+| KR-064 | Publish the module with `peer` and `replica` | technical | KR-062, KR-061 | none |
 
 ### Phase 4: Vault core, Mac app and Windows app
 
 | Story | Title | Kind | Depends on | Owner action |
 |---|---|---|---|---|
-| KR-065 | Create the vault module with a core that does not import Wails | technical | KR-001, KR-026 | none |
+| KR-065 | Create the app module with a core that does not import Wails | technical | KR-001, KR-026 | none |
 | KR-066 | Build and test the vault on macOS and Windows machines in CI | technical | KR-065 | none |
 | KR-067 | Compile the vault core for iOS in CI | technical | KR-065 | none |
 | KR-068 | Allow no remote content in the app window | technical | KR-065 | none |
@@ -261,7 +244,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 
 | No. | Question | Assumption | Stories |
 |---|---|---|---|
-| Q-01 | What is the module path, given that VD-16 says module names do not change? | `github.com/thanosa75/esync` (VD-02). VD-16 only says that the app name does not rename modules. | KR-011, KR-026, KR-065, KR-142 |
+| Q-01 | What are the module paths? | `github.com/thanosa75/krypton/sync` for `peer` and `replica`, `github.com/thanosa75/krypton/app` for the app (VD-02). | KR-026, KR-143, KR-065, KR-142 |
 | Q-02 | Does the recovery kit hold a secret or a key pair? | The kit holds the secret. Every device knows only the public half derived from it. | KR-023, KR-029, KR-040, KR-042, KR-076, KR-111, KR-112, KR-121 |
 | Q-03 | What stays usable while a group is locked? | The transport key and the session part of the group key, from the system key store. The entry part does not (SEC-V15). | KR-022, KR-027, KR-030, KR-071, KR-072, KR-073, KR-080, KR-086, KR-107 |
 | Q-04 | Which keys change after a removal? | Removing a person or device from the group: vault keys and group key. Removing a person from one shared vault: only the key of that vault (SEC-V07). | KR-023, KR-038, KR-039, KR-079, KR-098, KR-101, KR-102 |
@@ -280,11 +263,11 @@ No settled decision contradicts another one. The stories use these assumptions u
 | Q-17 | Screens 1.11 and 4.6 cite the decision VD-07. Which requirements apply? | SEC-V19 and VLT-09 for 1.11, SEC-V16 for 4.6. | KR-040, KR-042 |
 | Q-18 | When is SQLite checked on macOS and Windows? | In phase 0 (VD-10), although README section 6 does not list it. | KR-009, KR-070 |
 | Q-19 | Which parts of PLT-06 belong to the first release? | Keyboard and screen reader. Touch and phone screens belong to phase 6. | KR-069, KR-131 |
-| Q-20 | How long does the app wait after a relay refuses it? | 1 second, doubled after each refusal up to 5 minutes, with random variation. | KR-024, KR-044, KR-049, KR-080, KR-115, KR-129, KR-130 |
-| Q-21 | Where do `peer` and `replica` live? | In the folder `sync/`, module `github.com/thanosa75/esync/sync`, tags `sync/v0.x.y`. | KR-026, KR-064 |
+| Q-20 | How long does the app wait after a relay refuses it? | 1 second, doubled after each refusal up to 5 minutes, with random variation. The app keeps `tsnet` from using the relay during this time. | KR-024, KR-044, KR-049, KR-080, KR-115, KR-129, KR-130 |
+| Q-21 | Where do `peer` and `replica` live? | In the folder `sync/`, as one module with tags `sync/v0.x.y`. | KR-026, KR-064 |
 | Q-22 | Is the optional new scan after a removal (VD-19) in the first release? | No. New keys arrive automatically. | KR-023, KR-039 |
 | Q-23 | When does leaving a group take effect? | Data on the device is deleted at once. The member list and keys change when the administering device signs the removal. | KR-023, KR-038 |
-| Q-24 | How does a device that was offline receive new keys? | The old group key and relay address stay until all remaining devices have confirmed the new key. A session under the old key carries only the member list and wrapped keys. A removed device receives only the notice of its removal. | KR-023, KR-039, KR-059 |
+| Q-24 | How does a device that was offline receive new keys? | The old group key, network keys and contact addresses stay until all remaining devices have confirmed the new key. A session under the old key carries only the member list and wrapped keys. A removed device receives only the notice of its removal. | KR-023, KR-039, KR-144, KR-059 |
 | Q-25 | Can a device outside the group use the recovery kit? | Only together with the backup file. | KR-023, KR-042 |
 | Q-26 | What if the recovery kit is used twice at the same time? | The change with the lower SHA-256 hash wins. The other device is told. | KR-023, KR-041 |
 | Q-27 | Which records of a removed device remain valid? | Those up to the last record number named in the signed removal. The same rule applies when an editor becomes a reader. | KR-023, KR-038, KR-050, KR-058, KR-059 |
@@ -315,10 +298,6 @@ No settled decision contradicts another one. The stories use these assumptions u
 | 0 | Discovery and local network permission on both systems | KR-006 |
 | 0 | Post-quantum session between a Mac and a PC on the same network | KR-007 |
 | 0 | A post-quantum session through a relay from Tailscale's list from two different networks; the result records whether the relays accept the app and at what rate | KR-008 |
-| 1 | CI running make ci; existing tests pass | KR-010 |
-| 1 | Module path | KR-011 |
-| 1 | CLI moved onto `transfer`; `main` imports only `transfer` for file copying; existing tests pass | KR-018 |
-| 1 | An external sample program sends and receives a tree, and cancels cleanly | KR-020 |
 | 2 | Tests refuse a wrong device and tampering | KR-028 |
 | 2 | Tests refuse a wrong group key | KR-030 |
 | 2 | Tests refuse a reused or expired code | KR-034 |
@@ -344,14 +323,13 @@ No settled decision contradicts another one. The stories use these assumptions u
 
 | Requirement | Stories |
 |---|---|
-| LIB-01 | KR-011, KR-017, KR-020, KR-021, KR-026, KR-064 |
-| LIB-02 | KR-013, KR-014, KR-015, KR-017, KR-027, KR-028, KR-064 |
-| LIB-03 | KR-012, KR-017, KR-020, KR-028 |
-| LIB-04 | KR-013, KR-014, KR-017 |
-| LIB-05 | KR-014, KR-016, KR-017, KR-028 |
-| LIB-06 | KR-018 |
-| LIB-07 | KR-019, KR-026, KR-053 |
-| LIB-08 | KR-021, KR-064 |
+| LIB-01 | KR-026, KR-064 |
+| LIB-02 | KR-027, KR-143, KR-028, KR-064 |
+| LIB-03 | KR-143, KR-028 |
+| LIB-04 | KR-143 |
+| LIB-05 | KR-028 |
+| LIB-07 | KR-026, KR-053 |
+| LIB-08 | KR-064 |
 | VLT-01 | KR-075, KR-077, KR-087, KR-088, KR-090, KR-091 |
 | VLT-02 | KR-089 |
 | VLT-03 | KR-098, KR-099, KR-100, KR-102, KR-126, KR-129 |
@@ -380,25 +358,27 @@ No settled decision contradicts another one. The stories use these assumptions u
 | SYN-07 | KR-054, KR-056, KR-098, KR-125 |
 | SYN-08 | KR-054, KR-072, KR-073, KR-080, KR-107, later (phase 6) |
 | SYN-09 | KR-054, KR-059, KR-062, KR-080, KR-129 |
-| SYN-10 | KR-023, KR-031, KR-032, KR-035, KR-037, KR-079, KR-086 |
-| SYN-11 | KR-023, KR-031, KR-032, KR-037, KR-054, KR-060, KR-062, KR-080, KR-129 |
+| SYN-10 | KR-023, KR-031, KR-032, KR-035, KR-037, KR-144, KR-079, KR-086 |
+| SYN-11 | KR-023, KR-031, KR-032, KR-037, KR-144, KR-054, KR-060, KR-062, KR-080, KR-129 |
 | SYN-12 | KR-050, KR-055, KR-063, KR-096, later (phase 6) |
 | SYN-13 | KR-022, KR-033, KR-125 |
 | SYN-14 | KR-050, KR-052, KR-057, KR-062, KR-096, KR-097, KR-129 |
 | NET-01 | KR-027, KR-028, KR-032, KR-048, KR-080 |
 | NET-02 | KR-043, KR-049, KR-080, later (phase 6) |
 | NET-03 | KR-043 |
-| NET-04 | later (phase 7) |
-| NET-05 | KR-024, KR-046, KR-049, KR-055, KR-080, KR-125, later (phase 6, 7) |
-| NET-06 | KR-024, KR-043, KR-047 |
+| NET-04 | KR-049 |
+| NET-05 | KR-024, KR-046, KR-049, KR-055, KR-080, KR-125, later (phase 6) |
+| NET-06 | KR-024, KR-043, KR-047, KR-144 |
 | NET-07 | KR-045, KR-048, KR-049, KR-115, KR-136 |
-| NET-08 | KR-024, KR-039, KR-043 |
+| NET-08 | KR-024, KR-039, KR-043, KR-144 |
 | NET-09 | KR-047, KR-081, KR-100, later (phase 6) |
 | NET-10 | KR-023, KR-024, KR-034, KR-035, KR-047, KR-084 |
-| NET-11 | KR-024, KR-043, KR-045, KR-061, KR-105, KR-106, KR-115, KR-130 |
+| NET-11 | KR-024, KR-143, KR-043, KR-045, KR-061, KR-105, KR-106, KR-115, KR-130 |
 | NET-12 | KR-024, KR-045, KR-115, KR-136 |
 | NET-13 | KR-024, KR-046, KR-115 |
 | NET-14 | KR-024, KR-043, KR-044, KR-060, KR-115, KR-136 |
+| NET-15 | KR-024, KR-143 |
+| NET-16 | KR-024, KR-144 |
 | SEC-V01 | KR-022, KR-028, KR-035, KR-039, KR-079, KR-112 |
 | SEC-V02 | KR-022, KR-027, KR-031, KR-050, KR-052, KR-058, KR-071 |
 | SEC-V03 | KR-070, KR-074 |
@@ -431,18 +411,10 @@ No settled decision contradicts another one. The stories use these assumptions u
 
 | Gap | State | Stories |
 |---|---|---|
-| GAP-01 | Rule fixed, work planned | KR-011, KR-017, KR-020, KR-064 |
-| GAP-02 | Closed | no work: closed |
-| GAP-03 | Rule fixed, work planned | KR-012 |
-| GAP-04 | Rule fixed, work planned | KR-015 |
-| GAP-05 | Rule fixed, work planned | KR-016 |
-| GAP-06 | Rule fixed, work planned | KR-013, KR-014 |
-| GAP-07 | Rule fixed, work planned | KR-010, KR-021 |
-| GAP-08 | Accepted limit | no work: accepted limit (VD-11) |
 | GAP-09 | Rule fixed, work planned | KR-050, KR-051, KR-052, KR-053, KR-054, KR-055, KR-056, KR-058, KR-059, KR-062, KR-129 |
 | GAP-10 | Rule fixed, work planned | KR-022, KR-027, KR-028, KR-035 |
 | GAP-11 | Rule fixed, work planned | KR-024, KR-048, KR-049 |
-| GAP-12 | Rule fixed, work planned | KR-024, KR-043, KR-046, KR-049, later (phase 7) |
+| GAP-12 | Rule fixed, work planned | KR-024, KR-143, KR-043, KR-046, KR-049 |
 | GAP-13 | Rule fixed, work planned | KR-050, KR-063, later (phase 6) |
 | GAP-14 | Rule fixed, work planned | KR-023, KR-029, KR-031, KR-040, KR-042 |
 | GAP-15 | Rule fixed, work planned | KR-022, KR-028 |
@@ -460,16 +432,16 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-27 | Rule fixed, work planned | later (phase 6) |
 | GAP-28 | Rule fixed, work planned | KR-004, KR-082, KR-083, later (phase 6) |
 | GAP-29 | Rule fixed, work planned | KR-066 |
-| GAP-30 | Rule fixed, work planned | KR-023, KR-031, KR-032, KR-035, KR-037, KR-129 |
+| GAP-30 | Rule fixed, work planned | KR-023, KR-031, KR-032, KR-035, KR-037, KR-144, KR-129 |
 | GAP-31 | Rule fixed, work planned | KR-023, KR-032, KR-038, KR-039, KR-059, KR-102 |
 | GAP-32 | Rule fixed, work planned | KR-060, KR-062, KR-080 |
 | GAP-33 | Rule fixed, work planned | KR-033, KR-050, KR-052, KR-057 |
 | GAP-34 | Rule fixed, work planned | KR-022, KR-025, KR-030 |
 | GAP-35 | Rule fixed, work planned | KR-023, KR-034, KR-035, KR-047, KR-084, later (phase 6) |
 | GAP-36 | Needs an owner action | KR-008, KR-044, KR-045, KR-115, KR-136, KR-142 |
-| GAP-37 | Rule fixed, work planned | KR-024, KR-043 |
-| GAP-38 | Rule fixed, work planned | KR-008, KR-026, KR-043, KR-064 |
-| GAP-39 | Rule fixed, work planned | later (phase 7) |
+| GAP-37 | Rule fixed, work planned | KR-024, KR-043, KR-144 |
+| GAP-38 | Rule fixed, work planned | KR-007, KR-008, KR-026, KR-143, KR-043, KR-064 |
+| GAP-39 | Rule fixed, work planned | KR-049, later (phase 6) |
 | GAP-40 | Rule fixed, work planned | KR-024, KR-047 |
 | GAP-41 | Rule fixed, work planned | KR-023, KR-025, KR-029, KR-041, KR-042, KR-121, KR-141 |
 | GAP-42 | Rule fixed, work planned | KR-005, KR-069 |
@@ -485,6 +457,9 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-52 | Needs an owner action | KR-065, KR-135, KR-142 |
 | GAP-53 | Accepted limit | KR-076, KR-086, KR-105, KR-116, KR-117, KR-118 |
 | GAP-54 | Rule fixed, work planned | KR-122, KR-141 |
+| GAP-55 | Rule fixed, work planned | KR-007, KR-024, KR-143 |
+| GAP-56 | Rule fixed, work planned | KR-024, KR-144 |
+| GAP-57 | Rule fixed, work planned | KR-024, KR-143 |
 
 Where accepted limits are told to the user: GAP-17 in KR-128, GAP-44 in KR-094, GAP-48 in KR-109, GAP-49 in KR-115, GAP-51 in KR-102, KR-103 and KR-126, GAP-53 in KR-076, KR-086, KR-105 and KR-118.
 

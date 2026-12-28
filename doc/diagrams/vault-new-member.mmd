@@ -5,13 +5,16 @@ sequenceDiagram
   participant P as New device
   actor N as New member
   A->>M: Invite a person
-  M->>M: Create a single-use 128-bit secret
-  M->>R: Connect at a temporary address in the region given by the code
+  M->>M: Create a single-use 128-bit secret and choose a relay region
+  M->>R: Wait at a temporary address derived from the secret
   M-->>A: Show the QR code and text code
   A->>N: Pass on the code (scan, telephone or message)
   P->>P: Create its own key pairs
   N->>P: Scan or type the code
-  P->>M: Connect locally or through the relay (post-quantum session)
+  P->>R: Go to the same address, in the region named by the code
+  P->>M: Send network key and addresses, encrypted with a key from the secret
+  M->>P: Send network key and addresses, encrypted in the same way
+  P->>M: Connect with tsnet, directly or through the relay (post-quantum session)
   M->>P: Prove knowledge of the secret
   P->>M: Prove knowledge of the secret
   M-->>A: Show a six-digit number

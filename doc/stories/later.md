@@ -1,4 +1,6 @@
-# Phases 6 to 8: later themes
+# Phases 6 and 8: later themes
+
+Phase 7, direct connections, no longer exists as a phase. `tsnet` provides them from phase 2 (VD-26).
 
 These themes follow the Mac and Windows release. They are not stories yet, because results of phases 0 to 5 will change them.
 
@@ -14,7 +16,7 @@ The core uses a shared app-group container from the first iOS build, so that Aut
 
 ### Local network and suspended apps
 
-The iPhone finds devices through the system Bonjour interface, with a declared service type and reason, and not with a Go multicast library. It connects outwards when the app is opened, because iOS suspends it otherwise. Sync resumes after suspension and on mobile data. (NET-02, NET-05, SYN-05, SYN-08, GAP-23, GAP-24)
+The iPhone finds devices through the system Bonjour interface, with a declared service type and reason, and not with a Go multicast library. It connects outwards when the app is opened, because iOS suspends it otherwise. The behaviour of `tsnet` on iOS is checked here, including its search for routers by UPnP, which is switched off if it needs an entitlement. Sync resumes after suspension and on mobile data. (NET-02, NET-05, SYN-05, SYN-08, GAP-23, GAP-24, GAP-39)
 
 ### Camera for joining codes and code setup
 
@@ -31,12 +33,6 @@ The history measured in phase 3 and in real use is compared with the storage of 
 ### Second release: iPhone and iPad
 
 The phase 4 scenario is repeated with at least two iPhones or iPads, after suspension and on mobile data. Review, signing and recovery drill of phase 5 are repeated for iOS. TestFlight is used for testing; the App Store is decided here (VD-15). (PLT-01, PLT-05, SEC-V13, GAP-19, GAP-20, GAP-22)
-
-## Phase 7: Direct connections
-
-### Direct connections between networks
-
-Devices learn their public address by STUN, exchange it through the relay and open a direct path by hole punching. On Mac and PC the router may be asked to open a port by UPnP, NAT-PMP or PCP; on iOS it is not. The exit check is a direct path between two home networks and an automatic return to the relay when it is blocked. (NET-04, NET-05, GAP-12, GAP-39)
 
 ## Phase 8: Later
 
