@@ -1,0 +1,35 @@
+#!/bin/sh
+# Runs dev/gates.sh on a clean checkout of every commit being pushed, so
+# uncommitted files cannot make a broken commit pass. Fails closed.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+root=$PWD
+refs=""
+[ -t 0 ] || refs=$(cat)
+[ -n "$refs" ] || refs="HEAD $(git rev-parse HEAD) manual 0000000000000000000000000000000000000000"
+# git exports these to hooks; they would redirect git calls in the temporary tree.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR
+
+tmp=$(mktemp -d)
+cleanup() {
+    git -C "$root" worktree remove --force "$tmp/tree" >/dev/null 2>&1 || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+printf '%s\n' "$refs" >"$tmp/refs"
+done_shas=" "
+while read -r _ sha _ remote_sha; do
+    case $sha in *[!0]*) ;; *) continue ;; esac # branch deletion
+    sha=$(git rev-parse "$sha^{commit}")
+    case $done_shas in *" $sha "*) continue ;; esac
+    done_shas="$done_shas$sha "
+    git worktree add -q --detach "$tmp/tree" "$sha"
+    (cd "$tmp/tree" && sh dev/gates.sh "$remote_sha" </dev/null) || {
+        echo "pre-push: gate failed for $sha; nothing was pushed." >&2
+        exit 1
+    }
+    git worktree remove --force "$tmp/tree"
+done <"$tmp/refs"
