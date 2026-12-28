@@ -6,7 +6,7 @@ They follow the plan in [../README.md](../README.md), version 0.15, and the rule
 
 | Phase | Stories | Count | File |
 |---|---|---|---|
-| 0. Desktop trials | KR-001 to KR-009 | 9 | [phase-0.md](phase-0.md) |
+| 0. Desktop trials, deferred (VD-44) | KR-001 to KR-009 | 9 | [phase-0.md](phase-0.md) |
 | 2. Identity, sessions and relays (peer) | KR-022 to KR-049, KR-143 and KR-144 | 30 | [phase-2.md](phase-2.md) |
 | 3. Record sync (replica) | KR-050 to KR-064 | 15 | [phase-3.md](phase-3.md) |
 | 4. Vault core, Mac app and Windows app | KR-065 to KR-131 | 67 | [phase-4.md](phase-4.md) |
@@ -52,7 +52,7 @@ flowchart LR
 
 **Longest chain** (29 stories, counted by number and not by time): KR-001 → KR-002 → KR-022 → KR-023 → KR-025 → KR-027 → KR-029 → KR-031 → KR-032 → KR-038 → KR-039 → KR-042 → KR-076 → KR-077 → KR-078 → KR-084 → KR-085 → KR-086 → KR-098 → KR-099 → KR-100 → KR-102 → KR-103 → KR-129 → KR-132 → KR-133 → KR-134 → KR-141 → KR-142.
 
-**Can start now** (no dependency on another story): KR-001, KR-007, KR-009, KR-026. Of these, the ones that name OA-2 also need the test machines.
+**Can start now:** KR-022 and KR-026. The trials KR-001 to KR-009 are deferred (VD-44), and no story waits for them. The chain above and the column of dependencies still name them.
 
 **What the technology requires of the order**
 

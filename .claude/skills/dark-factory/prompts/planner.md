@@ -11,8 +11,12 @@ Write the plan that the implementers will follow. Read the files you need; chang
 - `criteria`: one entry for each "Accepted when" item, with the task and the test or check that proves it.
 - `commit_subject`: becomes the commit subject and the title of the pull request, such as `feat: add the sync module`.
 - `make ci` must pass with the finished change.
-- `question`: leave it empty when documents or working defaults answer everything. Fill it only when the owner must decide, or when a criterion
-  needs a machine, an account or a person that neither this computer nor CI provides. The run then stops until it is answered.
+- `manual_checks`: what a person must still do after the merge, because it needs a machine, an account or eyes that neither this computer nor
+  CI provides, such as a run on a Mac and a Windows PC. One entry for each check: the criterion, the machine, the exact commands or steps, and the
+  expected result. Plan everything else, so that the person only runs it. Never plan to claim such a result. Leave the list empty when the tests
+  prove all criteria. CI may have hosted macOS and Windows machines; what they can prove is not a manual check.
+- `question`: leave it empty when documents or working defaults answer everything. Fill it only when the work cannot be written before the owner
+  decides something. The run then stops until it is answered.
 - The worktree can hold work of an earlier attempt. Build on it where it is right.
 
 ### Reports of the explorers

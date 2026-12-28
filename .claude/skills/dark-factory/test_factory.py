@@ -50,8 +50,9 @@ elif me == "claude":
         out = {"summary": f"Plan for {ticket}", "commit_subject": f"docs: add the page of {low}", "question": "Which colour?" if ticket == "KR-002" and n == 1 else "",
                "tasks": [{"id": "one", "title": "Write the page", "files": [f"doc/{low}.md"], "instructions": "x", "depends_on": []},
                          {"id": "two", "title": "Write the changelog", "files": ["CHANGELOG.md"], "instructions": "x", "depends_on": ["one"]}],
-               "criteria": [{"criterion": "The page exists", "met_by": "make ci"}]}
+               "manual_checks": ["Run it on a Mac, @someone"] if ticket == "KR-008" else [], "criteria": [{"criterion": "The page exists", "met_by": "make ci"}]}
         if ticket == "KR-002" and n > 1: assert "blue it is" in text
+        assert ("deferred the trials KR-010" in text) == (ticket == "KR-004")
     elif role == "reviewer": out = {"approved": True, "summary": "sound", "findings": []}
     elif role == "implementer":
         task = json.loads(re.search(r"### Your task\n\n(.*?)\n\n### Findings", text, re.S)[1])["id"]
@@ -62,20 +63,35 @@ elif me == "claude":
     elif role == "verifier":
         ok = ticket != "KR-001" or n > 4
         out = {"approved": ok, "summary": "checked", "findings": [] if ok else no}
+    if ticket == "KR-004" and role == "explorer" and n == 1:
+        print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": time.time() + 1}}))
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit"})); sys.exit(1)
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.5, "structured_output": out}))
 elif me == "gh":
     with open(W / "gh.lock", "a") as l:
         fcntl.flock(l, fcntl.LOCK_EX)
+        wf = W / "world.json"; world = json.loads(wf.read_text()) if wf.exists() else {"closed": ["2", "6"], "status": {}}
         db = W / "prs.json"; prs = json.loads(db.read_text()) if db.exists() else []
         origin = W / "origin.git"; tip = lambda b: subprocess.run(["git", "-C", origin, "rev-parse", b], text=True, capture_output=True, check=True).stdout.strip()
         opt = lambda k: a[a.index(k) + 1]
         if a[:3] == ["api", "-X", "DELETE"]:
             branch = a[3].split("/git/refs/heads/")[1]; assert any(p["head"] == branch and p["state"] == "MERGED" for p in prs)
             subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/heads/" + branch], check=True)
-        elif a[:2] == ["issue", "view"]: print(json.dumps({"state": "CLOSED" if a[2] == "2" else "OPEN"}))
-        elif a[:2] == ["issue", "close"]: assert opt("--reason") == "completed"; note(f"closed issue {a[2]}")
-        elif a[0] == "api" and "issues" in " ".join(a):
-            for n in range(1, 8): print(json.dumps({"number": n, "title": f"KR-00{n} Story", "state_reason": "completed" if n == 6 else None}))
+        elif a[:2] == ["issue", "view"]: print(json.dumps({"state": "CLOSED" if a[2] in world["closed"] else "OPEN"}))
+        elif a[:2] == ["issue", "close"]: assert opt("--reason") == "completed"; world["closed"].append(a[2]); note(f"closed issue {a[2]}")
+        elif a[:2] == ["issue", "comment"]: note(f"comment on {a[2]}: {opt('--body')!r}")
+        elif a[:2] == ["repo", "view"]: print(json.dumps({"url": "https://example.test"}))
+        elif a[:2] == ["api", "graphql"]:
+            q = next(x for x in a if x.startswith("query=")); v = dict(x.split("=", 1) for x in a[3:] if "=" in x)
+            if "projectsV2(" in q:
+                data = {"repository": {"projectsV2": {"nodes": [{"id": "P", "title": "Board", "closed": False, "field": {"id": "F", "options": [{"id": o, "name": o, "color": "GRAY", "description": ""} for o in ("Todo", "In Progress", "Needs decision", "Done")]}}]}}}
+            elif "updateProjectV2ItemFieldValue" in q: world["status"][v["item"]] = v["option"]; note(f"board {v['item']} {v['option']}"); data = {}
+            else:
+                issue = lambda n: {"number": n, "title": f"KR-{n:03} Story", "state": "CLOSED" if str(n) in world["closed"] else "OPEN", "stateReason": None if str(n) not in world["closed"] else "NOT_PLANNED" if n == 2 else "COMPLETED"}
+                nodes = [{**issue(n), "milestone": {"title": "Phase 1: Pages" if n in (1, 4, 7, 8, 9) else "Phase 0: Start"}, "blockedBy": {"nodes": [issue(8)] if n == 9 else []},
+                          "projectItems": {"nodes": [{"id": f"I{n}", "project": {"id": "P"}, "fieldValueByName": {"name": world["status"].get(f"I{n}", "Todo")}}]}} for n in range(1, 11)]
+                data = {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}
+            print(json.dumps({"data": data}))
         elif a[0] == "api": print(json.dumps({"protection": {"required_status_checks": {"contexts": ["lint", "test"]}}}))
         elif a[:2] == ["run", "view"]: print("the log of the failed job")
         elif a[:2] == ["pr", "list"] and opt("--state") == "merged":
@@ -94,15 +110,16 @@ elif me == "gh":
             subprocess.run(["git", "-C", origin, "update-ref", "refs/heads/develop", tip(p["head"])], check=True)
             p["state"] = "MERGED"; note(f"merged {p['head']}")
         else: sys.exit("unexpected gh " + " ".join(a))
-        db.write_text(json.dumps(prs))
+        db.write_text(json.dumps(prs)); wf.write_text(json.dumps(world))
 '''
 
 
 def story(n, deps="none", owner="none"):
-    return f"### KR-00{n} Story {n}\n\n**As** a tester, **I want** a page.\n\n- Depends on: {deps}\n- Owner action needed: {owner}\n\n**Accepted when**\n1. The page exists.\n\n"
+    return f"### KR-{n:03} Story {n}\n\n**As** a tester, **I want** a page.\n\n- Depends on: {deps}\n- Owner action needed: {owner}\n\n**Accepted when**\n1. The page exists.\n\n"
 
 
-STORIES = ("# Phase 0\n\n" + story(1) + story(2) + story(3) + story(4, "KR-001") + story(5, "KR-006", "OA-9: a machine") + story(6) + story(7, "KR-004"))
+STORIES = ("# Phase 0\n\n" + story(1) + story(2) + story(3) + story(4, "KR-001, KR-010") + story(5, "KR-006", "OA-9: a machine") + story(6) + story(7, "KR-004") + story(8) + story(9))
+TRIALS = "# Phase 3\n\n**Deferred** by the owner.\n\n" + story(10)
 
 
 def events(*items):
@@ -165,7 +182,7 @@ class Rules(unittest.TestCase):
         self.assertEqual([[t["id"] for t in w] for w in f.waves(tasks, ["a"])], [["b", "c"]])
 
     def test_only_independent_tickets_start(self):
-        s, done = f.parse_stories(STORIES), {"KR-006"}
+        s, done = f.without_deferred([f.parse(STORIES), f.parse(TRIALS)]), {"KR-006"}
         self.assertEqual(f.why_not("KR-001", s, done, {"KR-002", "KR-003"}), [])
         self.assertIn("depends on KR-001", f.why_not("KR-004", s, done, set()))
         self.assertTrue(any("linked" in w for w in f.why_not("KR-001", s, done, {"KR-007"})))  # through KR-004
@@ -173,6 +190,34 @@ class Rules(unittest.TestCase):
         self.assertTrue(f.why_not("KR-099", s, done, set()))
         self.assertTrue(any("OA-9" in w for w in f.why_not("KR-005", s, done, set())))
         self.assertEqual(f.why_not("KR-005", s, done | {"OA-9"}, set()), [])
+
+    def test_deferred_stories_hold_nothing(self):
+        s = f.without_deferred([f.parse(STORIES), f.parse(TRIALS)])
+        self.assertNotIn("KR-010", s)
+        self.assertEqual((s["KR-004"]["deps"], s["KR-004"]["deferred"], s["KR-001"]["deferred"]), (["KR-001"], ["KR-010"], []))
+
+    def test_survey_of_a_flow(self):
+        s = f.without_deferred([f.parse(STORIES), f.parse(TRIALS)])
+        scope, run = list(s), {"stage": "plan", "url": "u", "pr": "", "cost": 1, "why": ""}
+        rows = f.survey(scope, s, {"KR-006"}, {"KR-001"}, {"KR-002": {**run, "state": "decision"}, "KR-001": {**run, "state": "merged"}})
+        self.assertEqual({t: r["state"] for t, r in rows.items()}, {"KR-001": "manual", "KR-002": "decision", "KR-003": "ready", "KR-004": "blocked", "KR-005": "owner",
+                                                                 "KR-006": "done", "KR-007": "blocked", "KR-008": "ready", "KR-009": "ready"})
+        self.assertEqual(f.survey(scope, s, {"KR-006"}, {"KR-001"}, {}, build_ahead=True)["KR-004"]["state"], "ready")
+        self.assertEqual(f.by_weight(["KR-003", "KR-004", "KR-001"], s), ["KR-001", "KR-004", "KR-003"])
+        rounds, stuck = f.forecast(["KR-001", "KR-004", "KR-005", "KR-007"], s, {"KR-006"}, set())
+        self.assertEqual((rounds, stuck), ([["KR-001"], ["KR-004"], ["KR-007"]], {"KR-005": "waits for OA-9"}))
+
+    def test_every_phase_has_a_status_on_the_board(self):
+        self.assertEqual(set(f.BOARD), set(f.PHASES))
+        self.assertLessEqual(set(f.BOARD.values()) | {"Todo", "Needs decision", "Manual check", "Done"}, set(f.COLUMNS))
+        sent, old = [], f.graphql
+        f.graphql = lambda q, **v: sent.append(v["option"])
+        try:
+            for status in ("Verifying", "Done"):
+                f.set_status({"project": "P", "field": "F", "item": "I", "options": {"In Progress": "a", "Done": "b"}}, status)
+        finally:
+            f.graphql = old
+        self.assertEqual(sent, ["a", "b"])
 
     def test_herdr_comes_before_tmux(self):
         tmux = {"TMUX": "/tmp/t,1,0", "TMUX_PANE": "%3"}
@@ -226,7 +271,7 @@ class EndToEnd(unittest.TestCase):
         for name in ("claude", "gh", "herdr"):
             (bin / name).write_text(FAKE % {"python": sys.executable})
             (bin / name).chmod(0o755)
-        for path, text in {"AGENTS.md": "rules\n", "CLAUDE.md": "@AGENTS.md\n", "CHANGELOG.md": "# Changelog\n\n", "doc/stories/phase-0.md": STORIES,
+        for path, text in {"AGENTS.md": "rules\n", "CLAUDE.md": "@AGENTS.md\n", "CHANGELOG.md": "# Changelog\n\n", "doc/stories/phase-0.md": STORIES, "doc/stories/phase-3.md": TRIALS,
                            "Makefile": "ci:\n\t@ls doc/*.md 2>/dev/null; echo checked\nfmt:\n\t@true\n", "dev/gate.env": "COVER_MIN=80\n",
                            "dev/gates.sh": "echo 'gate: passed'\n", ".github/workflows/ci.yml": "name: CI\n"}.items():
             (repo / path).parent.mkdir(parents=True, exist_ok=True)
@@ -243,6 +288,7 @@ class EndToEnd(unittest.TestCase):
                     "FACTORY_POLL": "0.2", "FACTORY_LINGER": "4", "FACTORY_PORT": port, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(bin / "herdr"), "CLAUDECODE": "1"}
 
     def tearDown(self):
+        self.cli("flow", "stop", "--all")
         for t in ("KR-001", "KR-002", "KR-003"):
             self.cli("stop", t)
         time.sleep(0.3)
@@ -306,6 +352,42 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("DECISION NEEDED", nudges)
         self.assertTrue(all(json.loads(line)[:3] == ["agent", "prompt", "w1:p1"] for line in nudges.splitlines()))
         self.assertIn("already complete", self.cli("start", "KR-001").stderr)
+
+    def flow(self):
+        s = f.new_flow()
+        for e in f.read_events(self.w / "home/flows/flow-1/events.jsonl")[0]:
+            f.flow_step(s, e)
+        return s
+
+    def test_a_flow_runs_a_phase_to_its_end(self):
+        self.assertIn("KR-001, KR-008", self.cli("flow", "plan", "phase-1").stdout)
+        self.assertIn("neither a phase", self.cli("flow", "start", "KR-010").stderr)
+        r = self.cli("flow", "start", "phase-1", "--no-browser")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("is running", self.cli("flow", "start", "phase-1", "--no-browser").stderr)
+        page = urllib.request.urlopen(r.stdout.split(": ", 1)[1].strip()).read().decode()
+        self.assertNotRegex(page, "__(TOKEN|CSS|JS)__")
+        self.until(lambda: self.flow()["rows"].get("KR-004", {}).get("state") == "running")
+        self.assertEqual(self.cli("flow", "stop").returncode, 0)  # the running tickets go on
+        self.until(lambda: "stopped" in self.cli("flow", "status").stdout.splitlines()[0])
+        self.assertEqual(self.cli("flow", "start", "--no-browser").returncode, 0)
+
+        s = self.until(lambda: (x := self.flow())["stall"] and x)
+        self.assertEqual({t: r["state"] for t, r in s["rows"].items()}, {"KR-001": "done", "KR-004": "done", "KR-007": "done", "KR-008": "manual", "KR-009": "blocked"})
+        nudges = self.until(lambda: (n := (self.w / "nudges.log").read_text()).count("NOTHING CAN START") and n)
+        self.assertEqual(nudges.count("MERGED"), 1, "only the ticket that a person must check")
+        calls = (self.w / "calls.log").read_text()
+        self.assertIn("comment on 8:", calls)
+        self.assertNotIn("Mac, @someone", calls)
+        self.assertNotIn("closed issue 8", calls)
+        self.assertLess(calls.index("board I1 In Progress"), calls.index("board I1 Done"))
+        self.assertTrue(any(e["type"] == "paused" for e in f.read_events(self.w / "home/runs/KR-004/events.jsonl")[0]))
+
+        self.assertEqual(subprocess.run([str(self.w / "bin/gh"), "issue", "close", "8", "--reason", "completed"], env=self.env).returncode, 0)
+        s = self.until(lambda: (x := self.flow())["outcome"] and x)
+        self.assertEqual({r["state"] for r in s["rows"].values()}, {"done"})
+        nudges = self.until(lambda: "FINISHED" in (n := (self.w / "nudges.log").read_text()) and n)
+        self.assertIn("PHASE COMPLETE: Phase 1: Pages, 5 tickets", nudges)
 
     def test_stop_and_resume(self):
         self.assertEqual(self.cli("start", "KR-003", "--no-browser").returncode, 0)

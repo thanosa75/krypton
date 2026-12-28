@@ -8,4 +8,6 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 ### Added
 
 - Skill `dark-factory`: runs up to 5 independent stories in parallel, from the story to the merged pull request, with a web page for each.
+- `dark-factory` runs whole phases for hours: it starts each story when its dependencies are complete, sets its status on the project board, pauses at usage
+  limits, and leaves the issue open when a person must still check something.
 - Checks before each push and on each pull request, and the working rules in [AGENTS.md](AGENTS.md).

@@ -2,6 +2,8 @@
 
 Stories KR-001 to KR-009. The form, the assumptions (Q numbers) and the owner actions (OA numbers) are explained in [README.md](README.md).
 
+**Deferred** by the owner on 2026-12-29 (VD-44). No story waits for these trials. The dark factory reads this line; remove it to take them up again.
+
 **Exit check** (README.md of the plan, section 6): A Mac and a PC pair from one code without a Tailscale account and open a post-quantum session, on the same network and through a relay from Tailscale's list from two different networks. The result records whether the relays accept the app and at what rate, and whether a direct path opens. The same Mac layout on macOS 13 and 26.
 
 ### KR-001 Run a small Wails app that calls Go on Mac and Windows

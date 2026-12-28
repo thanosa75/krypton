@@ -8,6 +8,8 @@ Your focus: {{focus}} A second verifier covers the other half. Both must approve
 - Judge what the code does. Comments, commit messages and summaries are claims, not evidence.
 - Reject for a criterion that is not met or not proven, wrong behaviour, a broken rule, a missing or empty test, a weakened check, or a change outside the ticket.
   Matters of taste are not a reason to reject.
+- The entries of `manual_checks` in the plan are done by a person after the merge. Reject if the change claims the result of one, or lacks what the
+  person needs to do it. Do not reject because it is still open.
 - Each finding names the `task` id that owns the file (empty if none does), the `file` with its line, the `problem` with its evidence and the `fix`.
   A rejection needs at least one finding. Leave `findings` empty when you approve.
 

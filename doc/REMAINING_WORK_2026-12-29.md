@@ -22,7 +22,7 @@ The push gate and CI are in place, but they have no code to check yet. Close an 
 
 | No. | Item | Needed before |
 |---|---|---|
-| 10 | Run one real story, for example KR-026, and correct what it shows | Several stories at once |
+| 10 | Correct what the first real run, phase 2, shows | Later phases |
 | 11 | Decide whether CI runs `.claude/skills/dark-factory/test_factory.py`. It is run by hand today | Changes to the factory by others |
 
 ## Not tested
@@ -30,4 +30,4 @@ The push gate and CI are in place, but they have no code to check yet. Close an 
 - The nightly job has not run yet.
 - The web and integration steps have not run against a real project, because none exists.
 - The hooks were tested on Linux only.
-- The dark factory has not sent a nudge through a real tmux, has not merged on GitHub, and has run on Linux only.
+- The dark factory has not sent a nudge through a real tmux, has not yet merged on GitHub, and has run on Linux only.

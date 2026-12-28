@@ -4,42 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Factory</title>
 <style>
-@font-face { font-family: Figtree; src: url(/figtree.woff2) format("woff2"); font-weight: 400 700; }
-:root {
-  color-scheme: light dark;
-  --ground: light-dark(#E9F0F0, #101216);
-  --panel: light-dark(#FFFFFF, #181B21);
-  --ink: light-dark(#16181D, #E7ECEC);
-  --quiet: light-dark(#565A63, #98A1A8);
-  --line: light-dark(#CFD8D8, #2B3038);
-  --teal: light-dark(#00797C, #4FC3C1);
-  --teal-soft: light-dark(#D3E8E8, #17363A);
-  --orange: #FF3600;
-  --bad: light-dark(#B42600, #FF8A66);
-  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", monospace;
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.45 Figtree, system-ui, sans-serif; }
-a { color: var(--teal); text-underline-offset: .18em; }
-:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
-h1, h2, h3, p, ol, ul { margin: 0; padding: 0; }
-ol, ul { list-style: none; }
-.wrap { width: min(100% - 2.5rem, 96rem); margin-inline: auto; }
-.quiet { color: var(--quiet); }
-.num { font-variant-numeric: tabular-nums; }
-
-nav { border-bottom: 1px solid var(--line); font-size: 13px; }
-nav .wrap { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; padding-block: .6rem; }
-nav a, nav b { white-space: nowrap; }
-
-header { display: flex; flex-wrap: wrap; gap: 1rem 3rem; align-items: end; justify-content: space-between; padding-block: 1.75rem 1.5rem; }
-header > div { flex: 1 1 30rem; }
-h1 { font-size: clamp(1.5rem, 2.6vw, 2.15rem); line-height: 1.12; letter-spacing: -.02em; font-weight: 650; text-wrap: balance; }
-header p { margin-top: .4rem; font-size: 13px; overflow-wrap: anywhere; }
-dl { display: flex; flex-wrap: wrap; gap: .5rem 2.25rem; margin: 0; }
-dt { font-size: 13px; color: var(--quiet); }
-dd { margin: 0; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-
+__CSS__
 /* The line: one station per phase, in the order of the engine. */
 .line { display: grid; grid-template-columns: repeat(9, minmax(6.2rem, 1fr)); overflow-x: auto; padding: .25rem 0 1rem; }
 .line li { position: relative; padding: 1.35rem .75rem 0 0; }
@@ -59,15 +24,8 @@ dd { margin: 0; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabu
 .ask label { display: block; font-size: 13px; font-weight: 600; margin-bottom: .25rem; }
 .ask textarea { width: 100%; max-width: 60rem; min-height: 4rem; border: 1px solid #16181D; border-radius: 6px; padding: .5rem .6rem; background: #fff; color: #16181D; font: inherit; }
 .ask div { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
-button { font: inherit; font-weight: 600; padding: .5rem .95rem; border-radius: 6px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
 .ask button:first-child { background: #16181D; color: #fff; border-color: #16181D; }
 .ask :focus-visible { outline-color: #16181D; }
-button:disabled { opacity: .5; cursor: default; }
-
-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem); gap: 1.25rem; align-items: start; padding-bottom: 3rem; }
-@media (max-width: 62rem) { main { grid-template-columns: minmax(0, 1fr); } }
-section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.1rem 1.25rem; margin-bottom: 1.25rem; }
-h2 { font-size: 1rem; font-weight: 650; }
 
 .role { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: .5rem 1.25rem; padding-block: .9rem; border-top: 1px solid var(--line); }
 .role:first-of-type { border-top: 0; }
@@ -91,20 +49,8 @@ h2 { font-size: 1rem; font-weight: 650; }
 .tasks, .verdicts { margin-top: .7rem; }
 .tasks b, .verdicts b { font-weight: 600; }
 .files { font: 12px/1.5 var(--mono); color: var(--quiet); overflow-wrap: anywhere; }
-.yes { color: var(--teal); } .no { color: var(--bad); }
 .verdicts ul { margin-top: .25rem; font-size: 13px; }
 .verdicts ul li { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9rem; overflow-y: auto; margin-top: .3rem; }
-
-.log { margin-top: .7rem; max-height: 46rem; overflow-y: auto; font-size: 13px; }
-.log li { display: grid; grid-template-columns: 4.3rem minmax(0, 1fr); gap: .5rem; padding-block: .32rem; overflow-wrap: anywhere; }
-.log time { color: var(--quiet); font-variant-numeric: tabular-nums; }
-.log .phase { font-weight: 600; }
-.send { display: flex; gap: .5rem; margin-top: .6rem; }
-.send input { flex: 1; min-width: 0; font: inherit; padding: .45rem .6rem; border-radius: 6px; border: 1px solid var(--line); background: var(--ground); color: inherit; }
-.nudges { margin-top: .6rem; font-size: 13px; }
-.nudges li { padding-block: .35rem; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-.gone { background: var(--ink); color: var(--ground); padding: .5rem 1.25rem; font-size: 13px; }
-[hidden] { display: none !important; }
 </style>
 <p class="gone" id="gone" role="status" hidden>No answer from the factory. This is the last state it reported.</p>
 <nav aria-label="Tickets running now"><div class="wrap" id="nav"></div></nav>
@@ -130,42 +76,19 @@ h2 { font-size: 1rem; font-weight: 650; }
   </main>
 </div>
 <script>
-"use strict";
-// Every part is drawn from /api/state alone, which the engine computes from its event log.
-const TOKEN = "__TOKEN__", $ = id => document.getElementById(id), drawn = {};
-
-function el(tag, attrs, ...kids) {
-  const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) if (v != null && v !== false) n.setAttribute(k, v === true ? "" : v);
-  n.append(...kids.flat().filter(k => k != null && k !== false).map(k => k.nodeType ? k : String(k)));
-  return n;
-}
-function link(url, text) { return /^https?:\/\//.test(url) ? el("a", {href: url, target: "_blank", rel: "noopener"}, text) : el("span", {}, text); }
-function span(s) {
-  s = Math.max(0, Math.floor(s));
-  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, two = x => String(x).padStart(2, "0");
-  return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
-}
-function clock(t) { return new Date(t * 1000).toLocaleTimeString("en-GB"); }
-function draw(id, data, make) {  // touches the page only when its data changed, so selections and input survive
-  const key = JSON.stringify(data);
-  if (drawn[id] === key) return;
-  drawn[id] = key;
-  $(id).replaceChildren(...[make()].flat().filter(Boolean));
-}
-
+__JS__
 function render(s) {
   const agents = Object.values(s.agents), end = s.ended || s.now, running = agents.filter(a => a.state === "running").length;
   document.title = `${s.waiting ? "Decision needed: " : ""}${s.ticket} ${s.outcome || s.phase}`;
 
-  draw("nav", [s.others, s.ticket], () => [el("b", {}, s.ticket),
+  draw("nav", [s.others, s.ticket, s.flow], () => [s.flow && el("a", {href: s.flow}, "Flow"), el("b", {}, s.ticket),
     ...s.others.map(o => el("a", {href: o.url}, `${o.ticket}, ${o.waiting ? "decision needed" : o.phase}`)),
     s.others.length ? null : el("span", {class: "quiet"}, "No other ticket is running")]);
 
   const state = s.outcome || (s.waiting ? "Waiting" : "Running");
-  draw("head", [s.title, state, span(end - s.started), running, agents.length, s.cost, s.pr, s.status], () => [
+  draw("head", [s.title, state, span(end - s.started), running, agents.length, s.cost, s.pr, s.status, s.board, s.paused], () => [
     el("div", {}, el("h1", {}, `${s.ticket} ${s.title}`),
-      el("p", {class: "quiet"}, s.branch, s.pr && ", ", s.pr && link(s.pr.url, `pull request #${s.pr.number}`), s.status && `. ${s.status}`)),
+      el("p", {class: "quiet"}, s.branch, s.pr && ", ", s.pr && link(s.pr.url, `pull request #${s.pr.number}`), s.board && `. Board: ${s.board}`, s.status && `. ${s.status}`, s.paused && `. Paused until ${clock(s.paused.until)}: ${s.paused.reason}`)),
     el("dl", {}, ...[["State", state[0].toUpperCase() + state.slice(1)], ["Elapsed", span(end - s.started)], ["Agents", `${running} of ${agents.length}`], ["API price", `$${s.cost.toFixed(2)}`]]
       .map(([k, v]) => el("div", {title: k === "Agents" ? "Running now, of all started" : k === "API price" ? "As reported by claude; a subscription is not billed this way" : null}, el("dt", {}, k), el("dd", {}, v))))]);
 
@@ -205,8 +128,7 @@ function render(s) {
     el("b", {}, v.judge), " ", el("span", {class: v.approved ? "yes" : "no"}, v.approved ? "approved" : "rejected"), ` ${v.lane} `, el("span", {class: "quiet num"}, clock(v.t)),
     v.findings.length ? el("ul", {}, v.findings.map(f => el("li", {}, (f.file ? f.file + ": " : "") + f.problem))) : null))) : el("p", {class: "quiet"}, "No verdict yet.")]);
 
-  const nudges = Object.values(s.nudges).reverse();
-  draw("nudges", nudges, () => nudges.map(n => el("li", {}, el("span", {class: n.state === "failed" ? "no" : n.state === "delivered" ? "yes" : "quiet"}, `${clock(n.t)} ${n.state} (${n.via})`), el("div", {}, n.text))));
+  drawNudges(s);
   draw("log", s.log, () => s.log.slice().reverse().map(e => el("li", {class: e.kind === "phase" ? "phase" : null}, el("time", {}, clock(e.t)), el("span", {}, e.text))));
 }
 
@@ -223,29 +145,5 @@ function ask(w) {
   });
   return el("div", {class: "ask"}, el("h2", {}, "Decision needed"), el("p", {}, w.reason), el("label", {for: "note"}, "Guidance for the agents (optional)"), note, el("div", {}, buttons), say);
 }
-
-async function post(path, body) {
-  try {
-    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Factory-Token": TOKEN}, body: JSON.stringify(body)});
-    return r.ok ? "" : (await r.json()).error;
-  } catch { return "The factory did not answer."; }
-}
-$("send").onsubmit = async e => {
-  e.preventDefault();
-  const error = await post("/api/nudge", {text: $("text").value});
-  $("sent").textContent = error;
-  if (!error) $("text").value = "";
-};
-
-async function tick() {
-  try {
-    const r = await fetch("/api/state");
-    if (!r.ok) throw new Error(r.status);
-    render(await r.json());
-    $("gone").hidden = true;
-  } catch (e) { $("gone").hidden = false; console.error(e); }
-  setTimeout(tick, 1000);
-}
-tick();
 </script>
 </html>
