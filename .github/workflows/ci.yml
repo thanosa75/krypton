@@ -1,0 +1,107 @@
+# Calls the same Make targets as dev/gates.sh, so local and CI checks cannot drift.
+# Every job runs on every pull request, documentation included: a required check
+# that is filtered out by path would block the merge.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: go
+        run: echo "version=$(sh dev/go-version.sh print)" >>"$GITHUB_OUTPUT"
+      - if: steps.go.outputs.version != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: "${{ steps.go.outputs.version }}", cache-dependency-path: "**/go.sum"}
+      - run: make projects go-version
+      - run: make fmt-check vet lint vuln
+
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: go
+        run: echo "version=$(sh dev/go-version.sh print)" >>"$GITHUB_OUTPUT"
+      - if: steps.go.outputs.version != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: "${{ steps.go.outputs.version }}", cache-dependency-path: "**/go.sum"}
+      - run: make cover-check RACE=-race
+
+  web:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: "lts/*", package-manager-cache: false}
+      - run: make web-check web-audit
+
+  integration:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - id: go
+        run: echo "version=$(sh dev/go-version.sh print)" >>"$GITHUB_OUTPUT"
+      - if: steps.go.outputs.version != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: "${{ steps.go.outputs.version }}", cache-dependency-path: "**/go.sum"}
+      - name: Integration tests, when the change touches INTEGRATION_RE
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          . dev/gate.env
+          [ -n "$INTEGRATION_RE" ] || { echo "INTEGRATION_RE is empty: no integration tests"; exit 0; }
+          # An unknown base (new branch, manual run) means run them.
+          if changed=$(git diff --name-only "$BASE" HEAD 2>/dev/null) && ! printf '%s\n' "$changed" | grep -qE "$INTEGRATION_RE"; then
+            echo "no change under INTEGRATION_RE"; exit 0
+          fi
+          make test-integration
+
+  # GitHub starts scheduled runs only from the default branch (main), so this job
+  # names the branches it checks. New advisories appear without any code change.
+  nightly:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [main, develop]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: "${{ matrix.branch }}"}
+      - id: go
+        run: echo "version=$(sh dev/go-version.sh print)" >>"$GITHUB_OUTPUT"
+      - if: steps.go.outputs.version != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: "${{ steps.go.outputs.version }}", cache-dependency-path: "**/go.sum"}
+      - run: make vuln
+      - if: always()
+        run: |
+          . dev/gate.env
+          [ -z "$INTEGRATION_RE" ] || make test-integration

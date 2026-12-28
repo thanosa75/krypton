@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fast checks only. The full gate, govulncheck included, runs in pre-push.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+make -s fmt-check || { echo "pre-commit: run 'make fmt'" >&2; exit 1; }

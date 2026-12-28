@@ -1,0 +1,13 @@
+# The enabled linters are listed here so that a golangci-lint upgrade does not change the rules.
+version: "2"
+linters:
+  default: none
+  enable:
+    - errcheck
+    - errorlint # errors are wrapped with %w and compared with errors.Is / errors.As
+    - forbidigo # no fmt.Print*, print or println; log with log/slog
+    - gosec
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
