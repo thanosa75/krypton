@@ -22,7 +22,7 @@ Stories KR-050 to KR-064. The form, the assumptions (Q numbers) and the owner ac
 4. Each of these refusals has its own error code: bad signature, unknown author, author without the right to write, wrong group or vault, reused number with other content, and record after the last accepted number of a removed device.
 5. The specification holds a written argument that any two devices with the same records show the same current values, whatever the order in which the records arrived.
 6. The specification lists the metadata that stays visible and states that `replica` never reads the payload. It states that the full history is kept (working default VD-18).
-7. The specification has test vectors for valid records and for each refusal, and the entry DEF-01 in doc/ARCHITECTURE.md points to it (DECISIONS.md, section 4).
+7. The specification has test vectors for valid records and for each refusal.
 
 **Checked by:** A comparison of the test vectors in CI, and reading by the reviewer in KR-051.
 
@@ -276,7 +276,7 @@ Stories KR-050 to KR-064. The form, the assumptions (Q numbers) and the owner ac
 1. Given one device in the groups Home and Office, each with its own replica, store area, identity and settings, when edits are made in both, then each edit spreads only within its group.
 2. Given a session that belongs to one group, when a record with another group identifier arrives, then it is refused with an error code, the session ends and nothing is stored.
 3. Given a device that is only in Office, when all sync has finished, then a test that searches all bytes it received and stored for marker texts finds no record, key, identifier or name of Home.
-4. Given the device that is in both groups, when its identities are compared, then its device identifier and its relay address differ between the two groups.
+4. Given the device that is in both groups, when its identities are compared, then its device identifier and its network key differ between the two groups.
 5. Given two groups, when one is stopped or deleted, then the records, sessions and settings of the other are unchanged.
 6. Given the same vault identifier or item identifier in both groups, when both sync, then nothing is mixed.
 
@@ -333,20 +333,20 @@ Stories KR-050 to KR-064. The form, the assumptions (Q numbers) and the owner ac
 
 ### KR-064 Publish the module with `peer` and `replica`
 
-**As** a developer of another Go program, **I want** numbered versions of the second module, **so that** I can use enrolment and sync in my own program.
+**As** a developer of another Go program, **I want** numbered versions of this module, **so that** I can use enrolment and sync in my own program.
 
 - Kind: technical
 - Phase: 3. Systems: Linux CI
-- Covers: LIB-01, LIB-02, LIB-08. Screens: none. Gaps: GAP-38, GAP-01
-- Depends on: KR-062, KR-061, KR-021
+- Covers: LIB-01, LIB-02, LIB-08. Screens: none. Gaps: GAP-38
+- Depends on: KR-062, KR-061
 - Owner action needed: none
 - Assumes: Q-21
 
 **Accepted when**
-1. Given a tag sync/vX.Y.Z, when it is pushed, then `make ci` runs and a release note is created, and no esync binary changes. A failing check, an invalid version, or version 1 or higher is refused.
-2. The published go.mod of the module names a published version of the root module and contains no replace line.
+1. Given a tag sync/vX.Y.Z, when it is pushed, then `make ci` runs and a release note is created, and no release of the app is made. A failing check, an invalid version, or version 1 or higher is refused.
+2. The published go.mod of the module names only published versions of its dependencies and contains no replace line.
 3. Given the first published tag, when a sample program outside the repository gets the module with `go get`, then it creates a group on two nodes over loopback, joins with a code and syncs 10 records.
-4. Given a wrong code, when the sample tries to join, then it ends with an error that carries an E code (LIB-05), and the library writes nothing to stdout or stderr.
+4. Given a wrong code, when the sample tries to join, then it ends with a typed error that carries its code (LIB-05), and the library writes nothing to stdout or stderr.
 5. Each exported name has a documentation comment. The package text and README.md state that the module is at v0 and has not been reviewed externally.
 6. The dependency versions that the sample gets are those pinned in the module.
 

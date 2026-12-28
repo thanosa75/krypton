@@ -17,7 +17,7 @@ Stories KR-132 to KR-142. The form, the assumptions (Q numbers) and the owner ac
 
 **Accepted when**
 1. Given a tagged commit and a clean machine of each system, when the documented commands are run, then the app builds.
-2. Given the review package, when the reviewer opens it, then it names the documents for key handling, sessions, records, backup and update, and lists what is protected and what is not (krypton/doc/README.md, section 5).
+2. Given the review package, when the reviewer opens it, then it names the documents for key handling, sessions, records, backup and update, and lists what is protected and what is not (doc/README.md, section 5).
 3. Given the package, when its questions are read, then they ask explicitly about the group key mixed in above TLS and HPKE (GAP-34), the rule for the recovery key (VD-41), ML-DSA-65 without a second signature (working default VD-09) and the session ciphers (GAP-16).
 4. Given GAPS.md, when the package is compared with it, then all known weaknesses and accepted limits are listed, and every open defect with a security effect is stated.
 5. Given all files of the package, when they are searched, then they contain no real password, key or personal data.
@@ -131,7 +131,7 @@ Stories KR-132 to KR-142. The form, the assumptions (Q numbers) and the owner ac
 1. Given a vault version tag, when it is on a commit of `main` with passing checks, then the release workflow starts; for any other commit or branch it stops.
 2. Given a started release, when the owner has not approved it in the protected environment, then nothing is signed or published.
 3. Given a pull request, also from a fork, when its workflow tries to read the signing credentials, then it cannot, because only the protected environment holds them.
-4. Given the rolling `latest` release of the `esync` command (.github/workflows/build.yml), when a vault release is made, then that release contains no vault files and this story does not change its workflow.
+4. Given a tag of the module sync/ (sync/vX.Y.Z), when it is pushed, then no app release is created or changed.
 5. Given a published release, when it is inspected, then it has a version, SHA-256 sums and a build attestation that links the files to the commit, and a published version is never replaced.
 6. Given workflow actions pinned to commits, when a published file is changed in a test, then the check of sums and attestation fails.
 
@@ -249,9 +249,9 @@ Stories KR-132 to KR-142. The form, the assumptions (Q numbers) and the owner ac
 2. Given the release checklist, when the name, the relay permission or replacement list, or one of the two signatures is not recorded, then the release stops.
 3. Given the published release, when its files are listed, then it holds a Mac disk image for Apple Silicon and Windows installers for amd64 and arm64, with sums and attestation.
 4. Given the files downloaded from the release page on one Mac and one Windows PC on different networks, when a group is created, joined and synced, then all three work.
-5. Given the release text, when a user reads it, then it names the supported systems, says that iPhone and iPad follow and that the `esync` command is separate, and describes the accepted limits in plain words.
+5. Given the release text, when a user reads it, then it names the supported systems, says that iPhone and iPad follow, and describes the accepted limits in plain words.
 6. Given the release, when CHANGELOG.md, the root README.md and SCREENS.md are read, then they describe the released state and say that test groups are not carried over.
 
 **Checked by:** A checklist signed off by the owner, and a test with the downloaded files.
 
-**Not included:** iPhone, iPad and direct connections.
+**Not included:** iPhone and iPad.

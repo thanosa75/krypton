@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | **Draft for owner review.** This describes the proposed design. None of it is implemented. |
-| Version | 0.14, 2026-12-28 |
+| Version | 0.15, 2026-12-28 |
 | Audience | Project owner |
 | Companions | [README.md](README.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SCREENS.md](SCREENS.md) · [stories](stories/README.md) |
 | Screen design | [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea), approved by the owner (VD-42). The canvas is private to its owner |
@@ -30,7 +30,7 @@ Paragraphs marked **Assumed** fill a gap in the design. The stories use them, an
 | Loss of the administering device | [9](#9-loss-of-the-administering-device) |
 | Several groups in one app | [10](#10-several-groups-in-one-app) |
 
-The components are shown in [README.md, section 4](README.md#4-goal-2-the-vault), and the network paths in
+The components are shown in [README.md, section 4](README.md#4-the-vault), and the network paths in
 [Connections between different networks](README.md#connections-between-different-networks).
 
 ## 1. Keys
@@ -71,11 +71,12 @@ The components are shown in [README.md, section 4](README.md#4-goal-2-the-vault)
 
 *Figure 3. The code opens the connection. Approval on the administering device completes the joining.*
 
-1. The administering device creates a single-use 128-bit secret and shows it, with its network addresses, as a QR code and as text. The text
-   has 47 characters for one IPv4 address and more for several.
-2. Both devices derive a temporary relay address and a region from the secret. The region is one from Tailscale's relay list. The administering
-   device listens there until the code expires.
-3. The new device creates its own key pairs, reads the code and connects, locally or through the relay.
+1. The administering device creates a single-use 128-bit secret and shows it, with the number of a relay region, as a QR code and as text. The text
+   has about 28 characters. It contains no address and no key of the device.
+2. Both devices derive a temporary relay address and encryption keys from the secret. The administering device waits at this address until the code expires.
+   On the local network it can also be found by a tag derived from the secret.
+3. The new device creates its own key pairs and reads the code. The two devices exchange their network keys and current addresses, encrypted with the keys from the
+   code. `tsnet` in each app then opens a connection between them, directly or through the relay. No Tailscale account is involved.
 4. Each device proves that it knows the secret, without sending it. The proof is bound to this connection.
 5. Both screens show a six-digit number, which the two people compare. The check is mandatory when joining through the relay,
    because a code sent by message can be intercepted.
@@ -96,7 +97,7 @@ If the numbers differ, or the new device shows none, the administrator rejects t
 
 The process is that of section 3, with the member's existing device in place of the administering device. That device signs the
 new one as belonging to the same member. The signed addition spreads in normal sync, so the other devices accept the new
-device without another code. The master password of the group is chosen again on the new device. It can be the same as on the first one
+device without another code. A device that has not yet heard of the addition receives it from the new device itself (section 5). The master password of the group is chosen again on the new device. It can be the same as on the first one
 or different, because it never leaves a device.
 
 **Assumed (Q-41).** The member compares and confirms the six-digit number on the existing device. The administrator is not involved.
@@ -109,7 +110,8 @@ or different, because it never leaves a device.
 
 *Figure 5. The member list is exchanged before any vault record, so that a known removal takes effect first.*
 
-1. The devices connect over the local network, directly over the internet or through the relay.
+1. `tsnet` connects the devices over the local network, directly over the internet or through the relay. If one of them does not know the other yet, the newcomer
+   first leaves the signed addition to the member list at the contact address of the other device, which checks it.
 2. Each proves its device key and the group key.
 3. They exchange the signed member list. If one of them has been removed, the other closes the session.
 4. They compare clocks and warn the user if the difference is more than 2 minutes.
@@ -163,7 +165,7 @@ A device that has not synced since the removal still accepts the removed devices
 
 **Assumed for the details of a removal:**
 
-- *Devices that were offline (Q-24).* The old group key and relay address stay in use until all remaining devices have confirmed the new key.
+- *Devices that were offline (Q-24).* The old group key, network keys and relay addresses stay in use until all remaining devices have confirmed the new key.
   A session under the old key carries only the member list and the wrapped keys. The removed device receives only the notice of its removal.
 - *Locked devices (Q-30).* Each device has two receiving key pairs. One works while the group is locked and receives the new session part of the group key.
   The other works only while the group is open, and receives the group key and the vault keys.
@@ -234,7 +236,7 @@ administrator confirms the removal.
 
 ## Rendering the diagrams
 
-The Mermaid sources (`.mmd`) and PNG files are in [`krypton/doc/diagrams`](diagrams). After editing a source, render it from that directory with
+The Mermaid sources (`.mmd`) and PNG files are in [`doc/diagrams`](diagrams). After editing a source, render it from that directory with
 Mermaid CLI (12.2.0 was used):
 
 ```sh

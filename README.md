@@ -20,14 +20,14 @@ Start with these documents:
 - [Plan](doc/README.md): scope, architecture, security design, phases and risks.
 - [Walkthrough](doc/WALKTHROUGH.md): what happens when a group is created, a person joins, devices sync and a member leaves.
 - [Decisions](doc/DECISIONS.md): what is settled, what is assumed, and the actions for the owner.
-- [User stories](doc/stories/README.md): 142 stories for the first release, with their dependencies.
+- [User stories](doc/stories/README.md): 132 stories for the first release, with their dependencies.
 
-The stories are tracked as [issues](https://github.com/thanosa75/esync/issues) on the [project board](https://github.com/users/thanosa75/projects/1).
+The stories are tracked as [issues](https://github.com/thanosa75/krypton/issues) on the [project board](https://github.com/users/thanosa75/projects/1).
 
 ## Planned features
 
 - Several separate groups in one app, each with its own members, vaults, master password, recovery kit and backup.
-- Full use offline, with sync between devices on the same or on different networks.
+- Full use offline, with sync between devices on the same or on different networks. No account is needed.
 - Both values kept when two people change the same password at the same time.
 - Time-based one-time codes stored with a password.
 - Replacement of the keys when a person is removed, with a list of the passwords that person could read.
@@ -48,4 +48,4 @@ Before the page is published, the name Krypton must be checked for trademarks, a
 
 ## Licence
 
-[BSD 3-Clause](LICENSE), the same as esync. The Figtree font in `site/fonts` has its own licence, the [SIL Open Font License 1.1](site/fonts/OFL.txt).
+[BSD 3-Clause](LICENSE). The Figtree font in `site/fonts` has its own licence, the [SIL Open Font License 1.1](site/fonts/OFL.txt).

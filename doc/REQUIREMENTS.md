@@ -1,8 +1,8 @@
 # Requirements
 
-Status: **draft for owner review**, 2026-12-28. Keywords MUST, SHOULD and MAY follow [`doc/INITIAL_REQS.md`](../../doc/INITIAL_REQS.md) §1.2.
+Status: **draft for owner review**, 2026-12-28. Keywords MUST, SHOULD and MAY have the meaning of RFC 2119.
 Origin: **S** = stated by the owner, **D** = derived from a stated requirement, **P** = proposed here.
-These apply to the new packages and the vault. The `esync` CLI keeps its own specification.
+These apply to the packages `peer` and `replica` and to the app. Missing numbers belong to esync ([DECISIONS.md](DECISIONS.md), section 4).
 
 ## 1. Library
 
@@ -12,8 +12,7 @@ These apply to the new packages and the vault. The `esync` CLI keeps its own spe
 | LIB-02 | A library call MUST NOT exit the process, install signal handlers, or write to stdout or stderr. | D |
 | LIB-03 | Cancelling the caller's context MUST stop the operation and release its sockets and goroutines. | D |
 | LIB-04 | Several operations MUST be able to run in one process without sharing logs, counters or fatal-error handling. | D |
-| LIB-05 | Failures MUST be returned as errors that expose the existing `E<NNNN>` code. | D |
-| LIB-06 | The CLI MUST use the public `transfer` API and keep its flags, output, exit codes and wire protocol. | S |
+| LIB-05 | Failures MUST be returned as typed errors with a stable code. | D |
 | LIB-07 | The library module MUST NOT depend on Wails, a database or cgo. | P |
 | LIB-08 | Releases MUST carry semantic version tags. The API stays at v0 until the vault has used it. | P |
 
@@ -77,7 +76,9 @@ These apply to the new packages and the vault. The `esync` CLI keeps its own spe
 | NET-11 | A device MUST use a different relay address in each group. The relay setting MUST be separate for each group. | P |
 | NET-12 | Relays MUST by default be chosen from Tailscale's public list, <https://controlplane.tailscale.com/derpmap/default>. The app MUST contain a copy, refresh it at most once a day, and keep the last valid copy when a refresh fails. | S |
 | NET-13 | All devices of a group MUST find each other when a relay region is unreachable or leaves the list. | D |
-| NET-14 | The app MUST identify itself to the relay by its app name, limit its own traffic, and wait longer after each refusal. Automated load tests MUST NOT use the public relays. | D |
+| NET-14 | The app MUST limit its own relay traffic, and wait longer after each refusal. Automated load tests MUST NOT use the public relays. It SHOULD identify itself to the relay by its app name once `tsnet` offers a setting for it (GAP-36). | D |
+| NET-15 | The app MUST work without a Tailscale account. It MUST NOT register with a control server outside the app or upload logs. Apart from refreshing the relay list, it MUST refuse network connections to addresses that belong neither to the group nor to its relay list. | S |
+| NET-16 | A device that joined through one member device MUST be able to introduce itself to a device that has not yet learned of it. The receiving device MUST check the signed addition to the member list before it accepts a connection. | D |
 
 ## 4. Security
 
@@ -88,7 +89,7 @@ These apply to the new packages and the vault. The `esync` CLI keeps its own spe
 | SEC-V03 | Stored entries, including titles and URLs, MUST be encrypted with AES-256-GCM or stronger. | S |
 | SEC-V04 | The algorithm set MUST be identified by a version in every record and session, so it can be replaced. | D |
 | SEC-V05 | Each group MUST have its own master password on each device, processed with Argon2id. It MUST open that group only. Parameters are chosen per device and stored with the wrapped key. Unlocking by face or fingerprint MUST be switched on for each group separately. | S |
-| SEC-V06 | Enrolment MUST use a single-use code that expires, offered as a QR code and as text in the existing pairing-code format, and MUST be confirmed on the inviting device. | S |
+| SEC-V06 | Enrolment MUST use a single-use code that expires, offered as a QR code and as text, and MUST be confirmed on the inviting device. | S |
 | SEC-V07 | Removing a member MUST replace the vault key, and removing a device from the group MUST also replace the group key. A device that has learned of the removal MUST NOT write under the old key. Offline devices may still do so until they sync, and the removed member could read those records if they obtained them. | D |
 | SEC-V08 | All groups MUST lock after inactivity, on system sleep and on request. | P |
 | SEC-V09 | Secrets, including one-time codes and their setup keys, MUST NOT appear in logs, crash reports or window titles. | D |

@@ -1,7 +1,7 @@
 # Prompt: write the user stories for Krypton
 
 Status: carried out on 2026-12-28, with the result in [stories/README.md](stories/README.md). Kept for later changes to the stories. Start an agent in the root of this repository and give it the text below the line, or tell it to
-"follow `krypton/doc/USER-STORIES-PROMPT.md`". The agent writes stories only. It writes no application code.
+"follow `doc/USER-STORIES-PROMPT.md`". The agent writes stories only. It writes no application code.
 
 ---
 
@@ -15,24 +15,22 @@ The Mac and Windows apps are built and released first. The iPhone and iPad apps 
 
 ## Read first, in this order
 
-1. `AGENTS.md`: the project rules. Follow them exactly.
-2. `krypton/doc/README.md`: the plan. Section 6 holds the phases and their exit checks.
-3. `krypton/doc/DECISIONS.md`: settled decisions, working defaults, and actions for the owner.
-4. `krypton/doc/REQUIREMENTS.md`: the numbered requirements.
-5. `krypton/doc/GAPS.md`: section 0 gives the state and phase of every gap.
-6. `krypton/doc/SCREENS.md` and `krypton/doc/WALKTHROUGH.md`: the 54 screens and the processes behind them.
-7. For phase 1: `internal/sender/run.go`, `internal/receiver/run.go`, `internal/obs/`, `cli.go`, `.github/workflows/build.yml`, and the parts
-   of `doc/ARCHITECTURE.md` that they refer to. Check the file references in `GAPS.md` against the current code.
+1. `README.md`: what is in this repository.
+2. `doc/README.md`: the plan. Section 6 holds the phases and their exit checks.
+3. `doc/DECISIONS.md`: settled decisions, working defaults, and actions for the owner.
+4. `doc/REQUIREMENTS.md`: the numbered requirements.
+5. `doc/GAPS.md`: section 0 gives the state and phase of every gap.
+6. `doc/SCREENS.md` and `doc/WALKTHROUGH.md`: the 54 screens and the processes behind them.
 
 The approved screen design (VD-42) is the private canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea). If you cannot open it, use the screen names and the walkthrough, and say so in your report.
 
 ## What to write
 
-| File in `krypton/doc/stories/` | Content | Detail |
+| File in `doc/stories/` | Content | Detail |
 |---|---|---|
 | `README.md` | Index of all stories in build order, dependencies, coverage tables, list of questions | Complete |
-| `phase-0.md` to `phase-5.md` | One file for each phase up to the Mac and Windows release | Full stories |
-| `later.md` | Phases 6 to 8: iPhone and iPad, direct connections, later items | One short paragraph for each theme, no full stories |
+| `phase-0.md`, `phase-2.md` to `phase-5.md` | One file for each phase up to the Mac and Windows release. Phase 1 belongs to esync | Full stories |
+| `later.md` | Phases 6 and 8: iPhone and iPad, later items | One short paragraph for each theme, no full stories |
 
 Use this form for every full story:
 
@@ -83,7 +81,7 @@ The example shows the form. Replace its numbers and check its content against th
 
 1. Read the documents. List contradictions, missing rules and requirements that cannot be tested.
 2. Draft the index: number, title, phase, kind, dependencies. Check the order before writing details.
-3. Write the phase files in order. Number the stories KR-001 onwards without gaps.
+3. Write the phase files in order. Existing numbers stay. New stories continue after the highest number.
 4. Fill in the coverage tables in `stories/README.md`:
    - every requirement in `REQUIREMENTS.md`, with its stories, or "later" with the phase;
    - every gap in `GAPS.md`, with its stories, "later", or "no work" for a limit that needs none;
@@ -96,7 +94,7 @@ Stop and ask only if a settled decision contradicts another one.
 
 ## Checks before you finish
 
-- Run this script from `krypton/doc`. It must print only empty sets.
+- Run this script from `doc`. It must print only empty sets.
 
   ```python
   import glob, re
@@ -121,7 +119,7 @@ Stop and ask only if a settled decision contradicts another one.
 
 ## Finish
 
-Add one line under `Added` in the `[Unreleased]` section of `CHANGELOG.md`. Commit the stories on a branch other than `main`, with the message
+Commit the stories on a branch other than `main`, with the message
 `docs: Krypton user stories for the Mac and Windows release`. Do not push, open a pull request or create issues on GitHub unless the owner asks.
 
 Report the number of stories for each phase, the questions with your assumptions, the owner actions needed first, and the first three stories to build.

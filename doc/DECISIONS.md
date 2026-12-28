@@ -7,11 +7,13 @@ In all documents, "v1" means the first release (Mac and Windows) and the second 
 
 ## 0. Settled by the owner
 
-VD-16, VD-35 to VD-37, VD-39, VD-40 and VD-42 were settled on 2026-12-28, as were VD-02 and VD-25. VD-31 to VD-34 were settled on 2026-12-27, the others on 2026-12-23.
+VD-13, VD-16, VD-35 to VD-37, VD-39, VD-40, VD-42 and VD-43 were settled on 2026-12-28, as were VD-02 and VD-25. VD-31 to VD-34 were settled on 2026-12-27, the others on 2026-12-23.
 
 | ID | Decision |
 |---|---|
-| VD-01 | The transfer engine becomes a library and the `esync` command uses it. The vault gets its own, more granular sync (`peer`, `replica`). |
+| VD-01 | The vault gets its own, more granular sync (`peer`, `replica`). The other half of this decision, a library made from the transfer engine, belongs to esync. |
+| VD-13 | Krypton has its own public repository, `github.com/thanosa75/krypton`, and does not depend on esync. This replaces the earlier default of one repository for both. |
+| VD-43 | Devices connect through `tsnet`, the Go package of Tailscale, **without a Tailscale account**. The joining code, as a QR code or as text, carries what two devices need to pair. How this is done is proposed in README section 4: a control server inside the app, a relay region and a secret in the code. Consequence: Krypton must follow changes in `tsnet` (GAP-38, GAP-55). |
 | VD-04 | Sync works between different networks in v1, through a relay that cannot read the content, with direct connections where possible. |
 | VD-28 | A device can join from any network in v1. Joining is not limited to the local network. |
 | VD-20 | Sync is multi-way among 6 to 20 devices, which are not all connected to each other at all times. |
@@ -21,13 +23,13 @@ VD-16, VD-35 to VD-37, VD-39, VD-40 and VD-42 were settled on 2026-12-28, as wer
 | VD-32 | The Mac layout, modelled on macOS 26, is the same on all supported macOS versions (macOS 13 and later). |
 | VD-33 | An entry can hold an optional time-based one-time code in v1. |
 | VD-34 | One app holds several separate groups, such as Home and Office. |
-| VD-16 | The app is called Krypton, from the Greek κρυπτόν, "hidden". The module and folder names do not change. The name is not cleared for use yet (GAP-52). |
+| VD-16 | The app is called Krypton, from the Greek κρυπτόν, "hidden". The name is not cleared for use yet (GAP-52). |
 | VD-35 | Each group has its own master password. The earlier proposal, one password for all groups, is withdrawn. Consequence: more to remember (GAP-53). The plan reads this as one password for each group on each device, so a person may choose a different one on each device. |
 | VD-36 | Each group has its own recovery kit and its own backup file. The user must store several kits (GAP-50). |
 | VD-37 | An entry can only be copied to another group, after a warning. The two copies can drift apart (GAP-48). |
 | VD-39 | The logo and icon use orange `#FF3600`, the nearest standard screen colour to the 605.8 nm line of krypton. Buttons and links use teal `#00797C`, so that red buttons are left for actions such as Delete. |
 | VD-40 | The Mac and Windows apps are built and released first. The iPhone and iPad apps come later. Consequence: until then, only people with a Mac or a PC can take part, and problems with iOS are found late. |
-| VD-02 | The licence is BSD-3-Clause. It has no explicit patent grant. The module path is `github.com/thanosa75/esync`, a working default that the owner has not confirmed. |
+| VD-02 | The licence is BSD-3-Clause. It has no explicit patent grant. The module paths `github.com/thanosa75/krypton/sync` and `github.com/thanosa75/krypton/app` are working defaults that the owner has not confirmed. |
 | VD-25 | The relays are chosen from Tailscale's public list, <https://controlplane.tailscale.com/derpmap/default>. The project runs no relay. Consequence: sync between networks depends on a service that gives this project no guarantee, and permission is still to be obtained (GAP-36). |
 | VD-42 | The canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea) is the approved screen design. The apps are built and checked against it. Its Checklist page lists all 54 screens, and [SCREENS.md](SCREENS.md) has the same list with the requirements. Where it differs from a written rule, see Q-31 in section 6. |
 
@@ -58,33 +60,30 @@ These do not prevent user stories from being written. Each is needed before the 
 
 | ID | Question | Adopted | Reason |
 |---|---|---|---|
-| VD-08 | Session protocol | QUIC with standard TLS 1.3 and pinned ML-DSA-65 certificates | One protocol for local, direct and relayed paths, without custom handshake code. The session cipher may be AES-128-GCM, but entries inside use AES-256-GCM (GAP-16). |
+| VD-08 | Session protocol | Standard TLS 1.3 with pinned ML-DSA-65 certificates, over a TCP connection of `tsnet` | One protocol for local, direct and relayed paths, without custom handshake code. `tsnet` replaces QUIC, which the plan used up to version 0.14. TLS stays, because the network keys of `tsnet` prove identity without post-quantum signatures. The session cipher may be AES-128-GCM, but entries inside use AES-256-GCM (GAP-16). |
 | VD-09 | Signatures | ML-DSA-65 alone, with a version field | Hybrid Ed25519 + ML-DSA-65 protects against a flaw in the newer algorithm at the cost of 64 bytes and more code. A reviewer may prefer it. |
 | VD-10 | Local storage | SQLite through `modernc.org/sqlite` in the vault module only | Tested crash recovery without a separate C library. Its behaviour on macOS and Windows is checked in phase 0, on iOS in phase 6. |
-| VD-11 | Does `transfer` support Windows? | Not in this work | The vault does not use it. `DEF-05` stays deferred. |
-| VD-12 | Upgrade the CLI handshake to post-quantum? | Later, as protocol version 3 | It breaks compatibility and does not affect the vault. The pairing secret already protects recorded traffic unless the code leaks. |
-| VD-13 | Repository | One repository, with the vault as a nested module | `replica` and the vault will change together at first. |
 | VD-14 | Interface technology | TypeScript with Svelte | Small output and an existing Wails template. React is equally possible if preferred. |
 | VD-15 | Distribution | Mac and Windows: signed downloads outside the stores. iPhone and iPad: TestFlight during testing, App Store decided in phase 6 | Avoids store review during development. |
 | VD-17 | May a device carry vaults its owner cannot open? | Not in v1; only devices of a vault's members carry it | Simpler, and hides activity in personal vaults. Consequence: a person with only a phone and tablet must open both to sync a personal vault. |
 | VD-18 | When is old history deleted? | Not in the first release. If phase 6 needs it on iPhone, an absent device stops holding back the cleanup after 90 days. On return it receives a fresh copy, and its unsent edits are merged | At the capacity target, signatures need about 165 MB, which a Mac or PC can store. Deletion rules add risk to the sync code. |
 | VD-19 | How do devices get a new group key after a removal? | Automatically, with an optional new scan | Scanning up to 20 devices after each removal is laborious. A scan adds protection that does not depend on public-key algorithms. |
-| VD-23 | Which code is used for joining? | The existing pairing code, 47 characters or more, as QR and text | Its 128-bit secret is sufficient for a single-use code, and it is implemented and tested. A longer word-based code would be easier to read aloud but adds a word list and no needed strength. |
+| VD-23 | What does the joining code contain? | Version, relay region, 128-bit single-use secret and checksum: 21 bytes, about 28 characters in base58, as QR and text | The secret is sufficient for a single-use code. Addresses and network keys are exchanged afterwards, protected by keys derived from it, so the code stays short and holds no private key. A longer word-based code would be easier to read aloud but adds a word list and no needed strength. |
 | VD-24 | Which value is current after independent edits to one field? | The latest timestamp; the others are kept and flagged | Discarding older values is simpler, but a wrong clock could then lose a valid password. |
-| VD-26 | When are direct connections built? | In phase 7, not a condition for either release | The relay is needed in every case, because hole punching does not always succeed. Records are small. |
+| VD-26 | When are direct connections built? | They come with `tsnet` in phase 2. No release depends on a direct path opening | The relay is needed in every case, because hole punching does not always succeed. Records are small. |
 | VD-27 | Should the relay store records for offline devices? | Not in v1 | One Mac or PC left on gives the same result. Storage adds quotas, deletion rules and more metadata on the server. |
-| VD-29 | Relay technology | DERP, not TURN | One service provides both contact and forwarding, over HTTPS, with a Go implementation. TURN is a formal standard but needs a second service for contact. |
+| VD-29 | Relay technology | DERP, not TURN | One service provides both contact and forwarding, over HTTPS, with a Go implementation, and `tsnet` uses it. TURN is a formal standard but needs a second service for contact. |
 | VD-30 | Is there a group key pair as well as the shared group key? | Yes, for administration only, held by the administering device | It proves who may change the group. The recovery kit has its own key (VD-41). |
 | VD-38 | What is a set of people called? | "Group", with a name chosen by the user | "Family" does not fit an office. "Vault" is already the name of a container inside it. |
 
-## 4. Changes to existing project rules
+## 4. What stays in esync
 
-Accepting this plan changes these statements in `doc/ARCHITECTURE.md`, `doc/INITIAL_REQS.md` and `AGENTS.md`:
+The file-transfer library was goal 1 of the plan up to version 0.14 and phase 1 of its phases. The following parts moved to the
+[esync repository](https://github.com/thanosa75/esync) with it. Their numbers are not used again here.
 
-- §17 "nothing imports `sender` or `receiver` except `main`" becomes "except `transfer`".
-- `NG-01`, `NG-02`, `NG-04`, `CON-02`, `CON-03` and `CON-05` are marked as applying to the CLI only.
-- `DEF-01` points to the `replica` specification.
-- "Only dependency `golang.org/x/text`" continues to hold for the module containing `transfer`. `peer` with `replica`, and `apps/vault`, are separate modules.
+- Decisions VD-11 (Windows support of `transfer`) and VD-12 (post-quantum handshake of the CLI).
+- Requirement LIB-06, and gaps GAP-01 to GAP-08.
+- Stories KR-010 to KR-021.
 
 ## 5. Next steps
 

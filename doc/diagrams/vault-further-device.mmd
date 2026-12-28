@@ -7,7 +7,7 @@ sequenceDiagram
   P-->>U: Show a joining code
   L->>L: Create its own key pairs
   U->>L: Scan or type the code
-  L->>P: Connect and prove knowledge of the secret
+  L->>P: Exchange network keys through the code, connect and prove knowledge of the secret
   P-->>U: Show a six-digit number
   L-->>U: Show a six-digit number
   U->>P: Compare the numbers and approve
@@ -15,4 +15,4 @@ sequenceDiagram
   P->>P: Sign the new device as belonging to this member
   P->>L: Send group key, member list, vault keys and entries
   P->>O: Pass on the signed addition at the next sync
-  L->>O: Connect directly, without another code
+  L->>O: Show the signed addition if they have not heard of it, then connect without another code

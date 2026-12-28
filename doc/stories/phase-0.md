@@ -2,7 +2,7 @@
 
 Stories KR-001 to KR-009. The form, the assumptions (Q numbers) and the owner actions (OA numbers) are explained in [README.md](README.md).
 
-**Exit check** (README.md of the plan, section 6): Post-quantum session between a Mac and a PC on the same network, and through a relay from Tailscale's list from two different networks. The result records whether the relays accept the app and at what rate. The same Mac layout on macOS 13 and 26.
+**Exit check** (README.md of the plan, section 6): A Mac and a PC pair from one code without a Tailscale account and open a post-quantum session, on the same network and through a relay from Tailscale's list from two different networks. The result records whether the relays accept the app and at what rate, and whether a direct path opens. The same Mac layout on macOS 13 and 26.
 
 ### KR-001 Run a small Wails app that calls Go on Mac and Windows
 
@@ -16,7 +16,7 @@ Stories KR-001 to KR-009. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-13
 
 **Accepted when**
-1. Given the repository, when the trial app (Wails v3.2.0, Svelte with TypeScript) is added in trials/desktop with its own go.mod, then the root go.mod is unchanged and `make ci` still passes.
+1. Given the repository, when the trial app (Wails v3.2.0, Svelte with TypeScript) is added in trials/desktop with its own go.mod, then it builds from a fresh clone with the commands in its README and changes no other module.
 2. Given the app on an Apple Silicon Mac (arm64) and on a Windows 11 amd64 PC, when a user types a text and presses the button, then the window shows the text that a Go function returned.
 3. Given the running app, when the Go function returns an error, then the window shows that error and the app stays usable.
 4. Given Windows arm64, when the app is built and started on a device, a virtual machine (VM) or the hosted windows-11-arm runner, then the record says which one was used and whether it worked.
@@ -146,29 +146,29 @@ Stories KR-001 to KR-009. The form, the assumptions (Q numbers) and the owner ac
 
 **Not included:** Sessions, group keys, iOS.
 
-### KR-007 Open a post-quantum session between a Mac and a PC
+### KR-007 Pair a Mac and a PC with one code through `tsnet`
 
-**As** a developer of the `peer` package, **I want** to open a QUIC session with the planned post-quantum algorithms between two real computers, **so that** the session design is proven outside one Linux machine.
+**As** a developer of the `peer` package, **I want** two real computers to pair from one string and open the planned post-quantum session, without a Tailscale account, **so that** the network and session design is proven outside one Linux machine.
 
 - Kind: technical
 - Phase: 0. Systems: Mac, Windows
-- Covers: none. Screens: none. Gaps: none
+- Covers: none. Screens: none. Gaps: GAP-55, GAP-38
 - Depends on: none
 - Owner action needed: OA-2: an Apple Silicon Mac and a Windows PC
 - Assumes: Q-05
 
 **Accepted when**
-1. Given a command line trial with quic-go v0.67.0 in trials/session with its own go.mod, when a Mac (arm64) and a Windows PC on one network use a typed address, then a connection opens both when the Mac dials and when the PC dials.
-2. Given an open session, when both sides report it, then each shows TLS 1.3, the key exchange X25519MLKEM768, the ML-DSA-65 key of the other side and the same 32-byte exporter value (a value derived from the TLS session).
+1. Given a command line trial with `tsnet` v1.106.8 and a control server in the same program, in trials/session with its own go.mod, when a Mac (arm64) shows a code as text and as a QR code and a Windows PC on the same network gets the text and the typed address of the Mac, then the two connect. The same works with the roles exchanged.
+2. Given that connection, when both sides open TLS 1.3 inside it, then each reports the key exchange X25519MLKEM768, the ML-DSA-65 key of the other side and the same 32-byte exporter value (a value derived from the TLS session).
 3. Given an open session, when 262,144 random bytes are sent and echoed, then the SHA-256 values match.
-4. Given a peer whose ML-DSA-65 key is not the pinned (expected) one, when it connects, then it is refused before any application data.
+4. Given a code with a changed secret, when it is used, then no connection opens; given a peer whose ML-DSA-65 key is not the pinned (expected) one, when it connects, then it is refused before any application data.
 5. Given a peer that offers only X25519, when it connects, then it is refused.
-6. Given a successful run, when it is recorded, then the record gives the negotiated cipher, the time to connect, and any need to split the handshake over several packets or problem with packet size.
+6. Given a successful run, when it is recorded, then the record gives the negotiated ciphers, the start time of the node, the time to connect and a list of all network addresses contacted, which contains no control or log server of Tailscale.
 7. Given any result, also a negative one, when the trial ends, then DECISIONS.md holds the answer with system versions and date, and a negative answer names the working default or gap that it affects.
 
 **Checked by:** A person runs the trial; the output of both sides is attached to the pull request without secrets.
 
-**Not included:** The group key proof, the pairing code and discovery.
+**Not included:** The group key proof, the final format of the code, the contact address and discovery.
 
 ### KR-008 Try the session through Tailscale's public relays
 
@@ -182,12 +182,12 @@ Stories KR-001 to KR-009. The form, the assumptions (Q numbers) and the owner ac
 - Assumes: Q-29
 
 **Accepted when**
-1. Given a Mac and a PC on two different networks (for example home and a phone hotspot) with direct packets blocked, when the session of KR-007 runs, then it goes over a relay named in <https://controlplane.tailscale.com/derpmap/default>.
+1. Given a Mac and a PC on two different networks (for example home and a phone hotspot) with direct packets blocked, when the trial of KR-007 runs with the code alone, then the devices pair and the session goes over a relay named in <https://controlplane.tailscale.com/derpmap/default>. A further run without the block records whether `tsnet` opens a direct path.
 2. Given the relayed session, when 262,144 random bytes are echoed and a device with a wrong key tries to connect, then the SHA-256 values match and the wrong device is refused.
 3. Given the trial limits (proposed) of at most 3 regions, 1 connection for each device in a minute and 10 MiB in total, when a limit is reached, then the program stops.
 4. Given each region tried, when the record is written, then it states accepted or refused, the response time, the bytes per second and any limit message; after a refusal it holds the exact error, and no retry follows within 5 minutes.
-5. Given requirement NET-14, when the trial ends, then the record states how the client can name the app as Krypton to the relay, or that the protocol has no such field.
-6. Given the build of the trial, when the record is written, then it lists the DERP packages used from tailscale.com v1.106.8 (DERP is the relay protocol of Tailscale), the Go version needed (1.27.4), the number of modules added and the binary size with and without them.
+5. Given requirement NET-14, when the trial ends, then the record states how the app can name itself to the relay. The relay protocol has a field for an app name, but `tsnet` v1.106.8 has no setting for it.
+6. Given the build of the trial, when the record is written, then it states the Go version needed by tailscale.com v1.106.8, the number of modules that `tsnet` adds and the binary size with and without it, for each system.
 7. Given any result, also a negative one, when the trial ends, then DECISIONS.md holds the answer with system versions and date, and a negative answer names the working default or gap that it affects.
 
 **Checked by:** A person starts the trial by hand; it never runs in CI.

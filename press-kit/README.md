@@ -46,7 +46,7 @@ The typeface for headings and text around the logo is Figtree. In the app, each 
 | Short description | Krypton is a password vault for a home, an office or any other group, kept on the devices of its members |
 | Status | In design. No version has been released, and no date is set |
 | Systems | Planned for Mac and Windows first, then iPhone and iPad |
-| Sync | Planned on esync, encrypted end to end |
+| Sync | Planned between the devices themselves, encrypted end to end, with Tailscale's open-source `tsnet` package and without an account |
 | Name | Krypton, with a capital K. From the Greek κρυπτόν, "hidden" |
 
 ## Pages

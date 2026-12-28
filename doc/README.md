@@ -1,32 +1,33 @@
-# Sync library and shared vault: high-level plan
+# Krypton: high-level plan
 
 | | |
 |---|---|
 | Status | **Draft for owner review.** Nothing described as proposed is implemented. |
-| Version | 0.14, 2026-12-28. 0.2: multi-way sync across 6 to 20 devices. 0.3: shared group key, existing pairing code for joining, timestamps. 0.4: connections between different networks. 0.5: group setup and group signing key. 0.6: joining from any network. 0.7: walkthrough and rendered diagrams. 0.8: Wails v3.2.0. 0.9: one-time codes, chosen design and screen checklist. 0.10: several separate groups, such as Home and Office; "family" becomes "group". 0.11: app name Krypton, one master password for each group. 0.12: Mac and Windows first, iPhone and iPad later; a rule for every gap. 0.13: relays from Tailscale's public list, BSD-3-Clause licence. 0.14: user stories, approved screen design, open assumptions |
+| Version | 0.15, 2026-12-28. 0.2: multi-way sync across 6 to 20 devices. 0.3: shared group key, existing pairing code for joining, timestamps. 0.4: connections between different networks. 0.5: group setup and group signing key. 0.6: joining from any network. 0.7: walkthrough and rendered diagrams. 0.8: Wails v3.2.0. 0.9: one-time codes, chosen design and screen checklist. 0.10: several separate groups, such as Home and Office; "family" becomes "group". 0.11: app name Krypton, one master password for each group. 0.12: Mac and Windows first, iPhone and iPad later; a rule for every gap. 0.13: relays from Tailscale's public list, BSD-3-Clause licence. 0.14: user stories, approved screen design, open assumptions. 0.15: own repository, network connections through `tsnet` without a Tailscale account, shorter joining code |
 | Audience | Project owner |
-| Base | `main` at `d7d144c`; Go 1.27.1; Wails v3.2.0 |
+| Base | Go 1.27.4; `tailscale.com` v1.106.8 (package `tsnet`); Wails v3.2.0 |
 | Companions | [WALKTHROUGH.md](WALKTHROUGH.md) · [SCREENS.md](SCREENS.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [USER-STORIES-PROMPT.md](USER-STORIES-PROMPT.md) · [stories](stories/README.md) |
 | Screen design | [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea), approved by the owner (VD-42). The canvas is private to its owner |
 
 ## 1. Summary
 
-The file-transfer engine in esync should become an importable library, but it cannot serve as the
-sync engine of a password manager. It copies one directory tree once, in one direction, between
-machines that have no lasting identity. A shared vault needs repeated multi-way sync, conflict
-handling and enrolled devices.
+Krypton is a password vault that syncs directly between the devices of a group. It has its own repository and does not depend on
+[esync](https://github.com/thanosa75/esync), whose engine copies one directory tree once, in one direction. A shared vault needs repeated
+multi-way sync, conflict handling and enrolled devices.
 
-The plan therefore proposes three public packages in this repository and one application built on two
-of them:
+The plan proposes two Go packages that other programs can also use, and one application built on them:
 
-- `transfer`: the existing engine behind a library API. The `esync` command becomes a thin program that uses it.
-- `peer`: device identity, pairing and post-quantum encrypted sessions. New.
+- `peer`: device identity, joining and post-quantum encrypted sessions, over connections made by `tsnet`. New.
 - `replica`: multi-way sync of opaque signed records among any number of enrolled devices. New.
-- `apps/vault`: the password manager, named Krypton (VD-16), for macOS (Apple Silicon) and Windows (amd64, arm64) first, then iPhone and iPad,
+- `app`: the password manager, named Krypton (VD-16), for macOS (Apple Silicon) and Windows (amd64, arm64) first, then iPhone and iPad,
   using `peer` and `replica`.
 
+`tsnet` is the package of Tailscale that puts a network node inside a Go program [T1]. It finds a direct path between two devices where the networks allow it
+and uses a relay otherwise. **Krypton uses it without a Tailscale account and without Tailscale's control server.** The joining code, shown as a QR code and as
+text, carries what the two devices need to find each other and to exchange their keys. A trial on 2026-12-28 paired two nodes in this way (section 5).
+
 Post-quantum protection is available from the Go 1.27 standard library, so no custom cryptographic
-primitive is needed. A trial on 2026-12-23 confirmed this (section 5).
+primitive is needed. Trials on 2026-12-23 and 2026-12-28 confirmed this (section 5).
 
 The Mac and Windows apps come first, and the iPhone and iPad apps follow (VD-40). Wails has supported iOS only since v3.2.0, released on
 2026-12-23 [W1], and this project has not yet tested it. That test now takes place at the start of phase 6, so a problem with iOS
@@ -40,7 +41,10 @@ phase. None of the code exists yet.
 
 | Request | Interpretation used here |
 |---|---|
-| "extract the sync part, so it can be used as a library" | Two needs: file transfer for other programs (`transfer`), and the secure sync a vault needs (`peer`, `replica`). |
+| "extract the sync part, so it can be used as a library" | Two needs. The secure sync that a vault needs (`peer`, `replica`) is planned here. File transfer for other programs stays in esync and is planned there. |
+| "I think these two need to be separate" | Krypton has its own repository. It imports nothing from esync, and esync imports nothing from Krypton (VD-13). |
+| "the tsnet package from tailscale may already have all we need" | `tsnet` makes the connections: direct paths, relays and router ports. Joining, membership and record sync are still to be written (VD-43). |
+| "using the sequence of characters (in qr-code or just the string) you could embed the required info for the remote tsnet to work" | The joining code holds a relay region and a single-use secret. Both devices derive from it where to meet and how to protect the exchange of their network keys (VD-23). |
 | "link and sync entries between same apps, like a shared vault between a family" | Entries are placed in a shared vault with several members. An entry belongs to exactly one vault. Linking one entry to one person is outside v1 (VD-05). |
 | "I need a home and an office vault" | One app holds several separate **groups**, for example Home and Office. Each group has its own people, devices, vaults and keys (VD-34). |
 | "Post Quantum Encryption secured" | Hybrid X25519 + ML-KEM-768 for every key exchange and key wrap, ML-DSA-65 for signatures, and 256-bit symmetric keys for stored data. |
@@ -49,23 +53,18 @@ phase. None of the code exists yet.
 The expected group has 3 to 10 phones and tablets and 3 to 10 laptops and PCs, so 6 to 20 devices. Any of them may
 edit at any time, and they are rarely all online together. The design target is 25 devices per shared vault.
 
-## 3. Goal 1: what to extract
+## 3. Packages
 
-Table 1. The reusable parts of esync are the pairing code and the transfer engine; multi-way sync does not exist yet.
+Table 1. Two packages carry the sync, and neither knows anything about passwords.
 
-| Package | Source | What it offers a caller | Used by the vault |
-|---|---|---|---|
-| `transfer` | Wraps `internal/sender` and `internal/receiver` | Send or receive a directory, with progress events, cancellation and typed errors | No |
-| `peer` | New; reuses `internal/paircode` | Enrol a device by QR code or typed code, then open mutually authenticated sessions to it | Yes |
-| `replica` | New | Bring a group of devices to the same set of signed records, through exchanges between any two of them | Yes |
+| Package | Built on | What it offers a caller |
+|---|---|---|
+| `peer` | `tsnet`, `crypto/tls`, `crypto/mldsa`, `crypto/hpke` | Enrol a device by QR code or typed code, then open mutually authenticated sessions to it |
+| `replica` | Standard library | Bring a group of devices to the same set of signed records, through exchanges between any two of them |
 
 Proposed API outline, to be settled during implementation:
 
 ```go
-// transfer: one-shot tree copy
-func Send(ctx context.Context, opt SendOptions) (Summary, error)       // opt.OnCode receives the pairing code
-func Receive(ctx context.Context, code string, opt ReceiveOptions) (Summary, error)
-
 // peer: identity, enrolment, sessions
 func (n *Node) Invite(ctx context.Context) (*Invitation, error)        // code or QR on the first device
 func (n *Node) Join(ctx context.Context, code string) (Device, error)  // on the second device
@@ -76,23 +75,21 @@ func (r *Replica) Append(payload []byte, parents []RecordID) (RecordID, error)
 func (r *Replica) Sync(ctx context.Context, conn net.Conn) (Stats, error)
 ```
 
-`transfer` keeps the current wire protocol, so the `esync` command stays compatible. What prevents
-library use today is listed in [GAPS.md](GAPS.md), section 1. The main items are the module path, output and
-signal handling inside `Run`, a cancellation context that callers cannot reach, and process-wide
-state in `obs`.
+**Alternatives for the network layer.** The trial of 2026-12-23 used QUIC over DERP. It needs its own code for hole punching and router ports, which `tsnet` already has.
+`tailcat`, published by Tailscale, connects two programs with a string and no account [T3]. It serves one connection between two
+sides, makes no promise about API stability, and has no notion of a group. It is the closest example, together with `wush` [T4], and a fallback if `tsnet` proves unsuitable (VD-43).
 
-**Alternative rejected:** storing the vault as files and copying them with the existing engine. It
-needs a new pairing code for each run, has no notion of who wrote a file, and overwrites one of two
-concurrent edits.
+**Alternative rejected:** storing the vault as files and copying them with esync. It needs a new pairing code for each run, has no notion of who wrote a file, and
+overwrites one of two concurrent edits.
 
-## 4. Goal 2: the vault
+## 4. The vault
 
-![Components of the vault and the CLI, with their dependencies](diagrams/vault-components.png)
+![Components of the app, with their dependencies](diagrams/vault-components.png)
 
-*Figure 1. Arrows mean "depends on". The vault and the CLI share only the pairing code.*
+*Figure 1. Arrows mean "depends on". Only `peer` uses `tsnet`.*
 
-- **Repository layout.** `apps/vault` has its own `go.mod`, so users of the library do not inherit Wails.
-  `apps/vault/core` does not import Wails. `peer` and `replica` form their own module.
+- **Repository layout.** `sync/` is the module with `peer` and `replica`. `app/` is a second module with the application, so users of the
+  packages do not inherit Wails. `app/core` does not import Wails.
 - **Groups.** A group is a set of people who share vaults, such as Home or Office. One app can hold several, and they are
   independent of each other (see [Several groups](#several-groups)).
 - **Vaults.** Each person has a personal vault in each group. A shared vault has a member list. Each member may have
@@ -113,9 +110,8 @@ concurrent edits.
   6-digit code, and everyone with access to the entry sees the same one. After the password is copied, the app offers the code as the next copy.
 - **Layout.** The app draws its own sidebar, toolbar and cards, so the Mac layout is the same from macOS 13 to 26.
   The approved design is the canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea) (VD-42). [SCREENS.md](SCREENS.md) lists its 54 screens for iPhone, iPad, Mac and Windows.
-- **Joining.** An existing device shows a QR code, with the same code as text for a PC without a camera. It is the
-  current esync pairing code: 47 characters for one IPv4 address, longer with more addresses or IPv6.
-  The user then approves the new device on the existing one, which sends it the group key.
+- **Joining.** An existing device shows a QR code, with the same code as text for a PC without a camera. The code has about
+  28 characters and holds no address (see [The joining code](#the-joining-code)). The user then approves the new device on the existing one, which sends it the group key.
 - **Joining once.** A new device pairs by code with one device. The signed member list then spreads like any other
   record, so the other devices accept it without further codes. Twenty devices need 19 pairings instead of 190.
 - **Locked vaults.** Records are ciphertext, so a desktop can sync while its vault is locked. This requires a transport key
@@ -159,11 +155,31 @@ These steps apply to each group. [WALKTHROUGH.md](WALKTHROUGH.md) shows this and
 3. **A person's further devices.** They join in the same way from any device that person already has.
 4. **Afterwards.** Each device has paired once, with one device. All others accept it when they receive the signed member list.
 
-**Joining works from any network.** The code can be scanned, read out or sent as text. The new device tries the local addresses in
-the code and the relay at the same time. Both devices derive a temporary relay address from the secret in the code, so the
-code keeps its present format and length. The secret also determines which relay region both devices use for joining, so the
-code does not need to name one. A public relay cannot be told whom to admit. The inviting device therefore stops listening at the
-temporary address when the code expires, and it refuses anyone who cannot prove knowledge of the secret.
+### The joining code
+
+**The code is all that the new device needs.** It can be scanned, read out or sent as text, and it works on any network.
+
+Table 3. The code has 21 bytes, which are about 28 characters in base58 (proposed).
+
+| Content | Bytes | Purpose |
+|---|---|---|
+| Version | 1 | Lets a later app refuse or read an older code |
+| Relay region | 2 | Names the region of the relay list in which the inviting device waits. 0 means that only the local network is used |
+| Single-use secret | 16 | 128 random bits, valid for one join and a limited time |
+| Checksum | 2 | Detects typing errors before any connection |
+
+1. The inviting device derives a temporary relay address from the secret and waits there. On the local network it also announces a tag derived from the secret.
+2. The new device derives the same address and tag, and tries both ways at the same time.
+3. The two devices exchange their *device records*: network key, address inside the group's network, relay region and current internet addresses. The records are
+   encrypted and authenticated with keys derived from the secret, so the relay cannot read or replace them.
+4. Each device gives the record of the other to its own `tsnet` node, which then opens the connection. Until approval, the new device reaches only the joining service of the inviting one.
+5. The joining steps run over that connection: proof of the secret, six-digit number, approval, and only then the group key and the member list.
+
+A public relay cannot be told whom to admit. The inviting device therefore stops listening at the temporary address when the code expires, and it refuses anyone who
+cannot prove knowledge of the secret. If a group uses its own relay list, the new device needs the address of that list as well (Q-36).
+
+The method follows `wush` [T4], which also places the connection data and a key in a string and runs the control server inside the program.
+Krypton differs in one point: the code holds a secret from which keys are derived, and no private network key.
 
 **A code sent as text can be intercepted.** Both screens therefore show the same six-digit number, computed from the keys of both
 devices after each has committed to its own. The two people compare it, for example by telephone, before the administrator
@@ -177,9 +193,18 @@ After joining, a device stays current if it can sometimes reach at least one up-
 The signed member list holds this identifier, a separate relay address and the last known network addresses.
 A device is recognised the same way on any network, because it must prove possession of its private key and of the group key.
 
-**The relay protocol is DERP**, the open-source relay protocol of Tailscale (BSD-3-Clause) [T1]. It covers two of the three ideas
-raised: DERP is itself a blind packet forwarder, and it also carries the messages that two devices need to
-exchange before hole punching. A TURN server would forward packets but would need a separate service for those messages.
+**`tsnet` makes the connections, and Krypton tells it who the other devices are** (VD-43). Each group has its own `tsnet` node in the app. A node normally asks a control server
+for its list of peers. In Krypton that server is a small part of the app, reached in memory. It gives the node the devices of the signed member list and nothing else.
+The node does not register with Tailscale's control server, and the upload of logs is switched off. The app
+makes one kind of request to a Tailscale address besides the relays: the refresh of the public relay list, at most once a day.
+
+**The relay protocol is DERP**, the open-source relay protocol of Tailscale (BSD-3-Clause) [T1]. A relay forwards encrypted packets, and it also carries the messages that two devices
+exchange before hole punching.
+
+**A device that the other side has not learned of yet.** `tsnet` ignores connections from unknown network keys. A device that joined through A may meet B before B has
+heard of it. Each device therefore also listens at a *contact address*, a relay address derived from the session part of the group key and its device identifier.
+The unknown device leaves the signed addition to the member list and its device record there, encrypted with a key derived from the group key. B checks the
+signature, adds the device, and the connection can open. A changed network key is announced in the same way.
 
 **The relays come from Tailscale's public list** (VD-25), <https://controlplane.tailscale.com/derpmap/default> [T2]. On 2026-12-28 it named 27 regions with
 93 relays. The project runs no server of its own.
@@ -189,46 +214,46 @@ exchange before hole punching. A TURN server would forward packets but would nee
   that all devices of the group meet in the same place. The administering device can change them.
 - *Failure.* A device uses the first region that it can reach, and tries the earlier ones again at intervals. If a region leaves the list,
   the next one is used. If all three are gone, the devices compute the same replacement from the group key.
-- *Joining.* Both devices rank the regions with a hash of the code secret and each region number, and try the first three. Small differences
-  between their copies of the list seldom matter.
+- *Joining.* The code names the region, so both devices use the same one even if their copies of the list differ in others.
 - *Limits.* The relays accept or refuse clients by Tailscale's rules, may limit the rate, and give this project no guarantee.
   Permission for other apps is not documented (GAP-36). The address of the list can be changed for each group, so a move to
   other relays needs no new version of the app.
 
 ![Relay, direct and local paths between group devices](diagrams/vault-network-paths.png)
 
-*Figure 2. The relay provides a connection first; a direct path replaces it when one can be opened.*
+*Figure 2. The relay provides a connection first; `tsnet` replaces it with a direct path when one can be opened.*
 
-Table 3. Paths are tried in parallel, and the most direct one that works is used.
+Table 4. `tsnet` starts with the relay and moves to a more direct path when one works.
 
 | Path | How it is opened | Limits |
 |---|---|---|
-| Local network | Bonjour or last known address | Same network only |
-| Direct over the internet | Both devices learn their public address by STUN, exchange it through the relay, and send UDP packets to each other at the same time (hole punching). A Mac or PC may also ask its router to open a port by UPnP, NAT-PMP or PCP. | Fails with some routers and mobile networks. One large study of a comparable method measured about 70% success [N1] |
+| Local network | Last known address, or an address found by Bonjour | Same network only |
+| Direct over the internet | Both devices learn their public address by STUN, exchange it through the relay, and send UDP packets to each other at the same time (hole punching). `tsnet` can also ask a router to open a port by UPnP, NAT-PMP or PCP. | Not yet tested between real networks. Fails with some routers and mobile networks. One large study of a comparable method measured about 70% success [N1] |
 | Relay | Both devices hold an outgoing HTTPS connection to the relay | Depends on relays run by Tailscale. Works where only port 443 is open |
 
-- **One session type.** All paths carry the same QUIC session with TLS 1.3 and the keys in section 5. If a path fails, the
-  devices open a new session on another path and sync resumes.
-- **Relay first.** Vault records are small, so the relay is fast enough for them. Direct connections reduce dependence on the relay and
-  the metadata it sees. They add most of the networking complexity and are therefore built second (VD-26).
+- **One session type.** All paths carry the same TLS 1.3 session with the keys in section 5. A change of path inside `tsnet` does not end the session. If the
+  connection is lost, the devices open a new session and sync resumes.
+- **Direct connections come with `tsnet`.** They need no phase of their own any more (VD-26). Vault records are small, so the relay is fast enough where no direct path opens.
 - **The relay does not store data.** Both devices must be online together. A Mac or PC left on at home meets this need. An
   encrypted mailbox for groups without one is a later option (VD-27).
-- **What the relay operator, Tailscale, sees:** IP addresses, relay addresses, times and volumes. It can block traffic and cannot read or alter it undetected.
+- **What the relay operator, Tailscale, sees:** IP addresses, network keys and contact addresses, the app name if it is sent, times and volumes. It can block traffic and cannot read or alter it undetected.
 
 ## 5. Security design
 
-Table 4. Only key exchange and signatures need post-quantum replacements; 256-bit symmetric encryption is retained.
+Table 5. Only key exchange and signatures need post-quantum replacements; 256-bit symmetric encryption is retained.
 
 | Purpose | Mechanism | Source |
 |---|---|---|
-| Session encryption | QUIC with TLS 1.3, X25519MLKEM768 only, both sides pinned to enrolled device keys. Identical on local, direct and relayed paths | `crypto/tls`, `quic-go` |
+| Session encryption | TLS 1.3, X25519MLKEM768 only, both sides pinned to enrolled device keys, inside a connection of `tsnet`. Identical on local, direct and relayed paths | `crypto/tls` |
+| Connection between devices | WireGuard as built into `tsnet`, with its hybrid handshake in the trial. An additional outer layer: the guarantees of this section do not rely on it | `tsnet` |
+| Exchange of device records | Authenticated encryption with keys derived from the code secret when joining, and from the group key at the contact address | `crypto/hkdf`, `crypto/cipher` |
 | Group membership in each session | Both sides also prove possession of the shared group key, bound to that session | HMAC-SHA-256 over the TLS exporter |
 | Device identity for sessions | ML-DSA-65 (FIPS 204) transport key in the OS key store, usable while the vault is locked | `crypto/mldsa` |
 | Record signatures | A second ML-DSA-65 key, available only while the vault is open | `crypto/mldsa` |
 | Giving a member the vault key | HPKE with MLKEM768-X25519 | `crypto/hpke` |
 | Entry encryption | AES-256-GCM. The key is derived from the vault key **and** the group key, so both are needed to read an entry | `crypto/aes`, `crypto/cipher`, `crypto/hkdf` |
 | Unlocking on a device | Argon2id over the master password of the group, wrapping random keys of that group only; Face ID, Touch ID or Windows Hello optional | `golang.org/x/crypto/argon2`, OS key store |
-| First pairing | The 128-bit secret in the single-use code authenticates both device keys, bound to the TLS session, and additionally encrypts the group key in transit | `internal/paircode`, TLS exporter |
+| First pairing | The 128-bit secret in the single-use code authenticates both device keys, bound to the TLS session, and additionally encrypts the group key in transit | TLS exporter, `crypto/hmac`, `crypto/hkdf` |
 
 **Two kinds of key on every device, one for administration and one for recovery.**
 
@@ -250,7 +275,10 @@ Where Face ID, Touch ID or Windows Hello is switched on, anyone enrolled in it o
 For access, neither a device key nor the group key is sufficient alone. A device key without the group key cannot open entries, and the group key
 without an enrolled device key cannot open a session.
 
-**Why the 47-character code is sufficient.** It contains a 128-bit random secret, which is infeasible to guess and
+**Why TLS runs inside the `tsnet` connection.** The network keys of `tsnet` prove identity with X25519, and its post-quantum handshake is young. The inner session proves identity
+with ML-DSA-65 and has a key exchange of its own. It also gives the value to which the group key proof is bound. The cost is a second layer of encryption, which is acceptable for small records.
+
+**Why the joining code is sufficient.** It contains a 128-bit random secret, which is infeasible to guess and
 comparable to AES-128, the reference for the lowest NIST post-quantum security category. It is an extra layer over
 ML-KEM-768. An attacker would have to record the joining session, obtain the code and break the hybrid key exchange
 to learn the group key. The code delivers the group key and does not contain it. A photograph of a used
@@ -260,16 +288,27 @@ code therefore cannot join a device or reveal the key by itself.
 devices receive the new one encrypted to their own key pairs. That delivery relies on the hybrid key exchange alone.
 Scanning a new code on each device restores the independent protection, and is optional (VD-19).
 
-**Trial results.** Run on Linux amd64 with Go 1.27.1, in throwaway code outside the repository:
+**Trial results.** All trials ran on one computer with Linux amd64, in throwaway code outside the repository.
 
-- Mutual TLS 1.3 with ML-DSA-65 self-signed certificates and X25519MLKEM768 completed, and both sides
-  derived the same exporter value.
-- A peer with an unexpected certificate was refused.
+Joining and sessions with `tsnet`, 2026-12-28, Go 1.27.4, unmodified `tailscale.com` v1.106.8, with a relay on the same computer. The control server was a test component of the Tailscale source:
+
+- Two nodes paired from one string of 25 characters (without the checksum). Neither a Tailscale account nor its control server was used.
+- The new peer was usable after about 80 ms, on a direct path and with the relay as the only path.
+- A string with a changed secret was refused. Before pairing, the devices could not connect.
+- Two pairs in the same process could not reach each other.
+- `tsnet` reported its hybrid post-quantum handshake.
+- TLS 1.3 with X25519MLKEM768 and pinned ML-DSA-65 certificates completed inside the `tsnet` connection. Both sides derived the same exporter value, and 1 MiB was echoed
+  correctly, directly and through the relay. An unexpected device key was refused in either direction.
+- A node needed about 3 seconds to start. `tsnet` adds 366 packages, and a small program with it has 20 to 22 MB for macOS and Windows.
+
+Cryptography, 2026-12-23, Go 1.27.1:
+
 - A 32-byte vault key wrapped with HPKE occupies 1,168 bytes per receiving device.
 - An ML-DSA-65 signature is 3,309 bytes.
-- A QUIC session with the same keys worked over a DERP relay and over direct UDP, all on one machine. 262,144 bytes were echoed
-  correctly, no plaintext appeared in the relayed packets, and a wrong device was refused through the relay. Real
-  routers, mobile networks and iOS have **not** been tested.
+- No plaintext appeared in packets forwarded by a DERP relay. This trial used QUIC, which the plan no longer contains.
+
+**Not tested:** two real computers, macOS, Windows and iOS, real routers and mobile networks, Tailscale's public relays, the contact address, and joining on a local network without a relay.
+Phase 0 covers these for Mac and Windows, except the contact address, which phase 2 covers.
 
 **Protected against:** recording traffic now and decrypting it later with a quantum computer, a hostile
 network, a stolen locked device (subject to master password strength), and a relay operator
@@ -280,25 +319,20 @@ removed. The app on a removed device deletes its copy when it next
 connects, but a copy could survive. Removing a member changes the vault key for future records only. The passwords that member
 could read must be changed at their websites, and the app should list them.
 
-**Existing CLI.** Its handshake uses X25519, which a quantum computer would break. The 128-bit pairing
-secret is also mixed into the keys, so recorded traffic stays protected unless the code leaked too.
-Upgrading it breaks the protocol and is a separate choice (VD-12).
-
 ## 6. Phases
 
-Table 5. Each phase ends with a check that can fail. No durations are given. The first release follows phase 5.
-The work of phases 0 to 5 is divided into 142 stories in [stories/README.md](stories/README.md), with their order and dependencies.
+Table 6. Each phase ends with a check that can fail. No durations are given. The first release follows phase 5.
+The work of phases 0 to 5 is divided into 132 stories in [stories/README.md](stories/README.md), with their order and dependencies.
+Phases 1 and 7 no longer exist. Phase 1, the file-transfer library, belongs to esync. Phase 7, direct connections, is now part of `tsnet`. The other numbers are unchanged, so that references stay valid.
 
 | Phase | Content | Exit check |
 |---|---|---|
-| 0. Desktop trials | A small Wails app on a Mac and a Windows PC that calls Go, uses the system key store, Touch ID or Windows Hello, and the clipboard options. SQLite on both systems (VD-10). Discovery and local network permission on both systems. Relays from Tailscale's list. | Post-quantum session between a Mac and a PC on the same network, and through a relay from Tailscale's list from two different networks. The result records whether the relays accept the app and at what rate. The same Mac layout on macOS 13 and 26 |
-| 1. Library groundwork | Module path, licence, CI running `make ci`, `transfer` API, CLI moved onto it | Existing tests pass; `main` imports only `transfer` for file copying; an external sample program sends and receives a tree, and cancels cleanly |
-| 2. `peer` | Key pairs, group key, enrolment by QR and text, sessions, clock comparison, removal, recovery; local network and relay paths; relay list and choice of region | A device joins locally and through the relay. Devices of a group still meet when their first region is unreachable. Tests refuse a wrong device, a wrong group key, a reused or expired code, an unapproved join and tampering. After recovery, changes signed by the lost administering device are refused |
+| 0. Desktop trials | A small Wails app on a Mac and a Windows PC that calls Go, uses the system key store, Touch ID or Windows Hello, and the clipboard options. SQLite on both systems (VD-10). Discovery and local network permission on both systems. Joining by code with `tsnet`, on one network and through relays from Tailscale's list. | A Mac and a PC pair from one code without a Tailscale account and open a post-quantum session, on the same network and through a relay from Tailscale's list from two different networks. The result records whether the relays accept the app and at what rate, and whether a direct path opens. The same Mac layout on macOS 13 and 26 |
+| 2. `peer` | Key pairs, group key, the in-app control server for `tsnet`, enrolment by QR and text, sessions, clock comparison, removal, recovery; local, direct and relayed paths; relay list and choice of region | A device joins locally and through the relay. Devices of a group still meet when their first region is unreachable. Tests refuse a wrong device, a wrong group key, a reused or expired code, an unapproved join and tampering. After recovery, changes signed by the lost administering device are refused |
 | 3. `replica` | Records, exchange, gap detection | Randomised tests with 25 simulated devices: all converge after any order, loss or repetition of exchanges, including through intermediaries, after a network split and with wrong clocks |
 | 4. Vault core, Mac app and Windows app | Encryption at rest, entries, one-time codes, merge, import, sharing, groups; the 54 screens on both systems, as in the approved design (VD-42). The core is also compiled for iOS in CI | A shared vault with three people and at least five devices (Macs and PCs, some simulated) handles a three-way conflict, relayed edits and member removal. One-time codes match the RFC 6238 test vectors. With two groups on one device, tests confirm that no record or key of one group reaches a device that is only in the other |
 | 5. Desktop release gate | External security review, signed builds, recovery drill | Review findings resolved; restore from backup and recovery kit demonstrated on both systems. **First release: Mac and Windows** |
 | 6. iPhone and iPad apps | Starts with a trial on a physical iPhone: Wails calling Go, Keychain, Face ID, and a session to a Mac on the local network and on mobile data. If it fails, the fallback in VD-03 applies. Then the same core and screens | The phase 4 scenario with at least two iPhones or iPads added, including after suspension and on mobile data. The phase 5 checks repeated for iOS. **Second release: iPhone and iPad** |
-| 7. Direct connections | STUN, hole punching, router port opening | Direct path between two home networks; automatic return to the relay when it is blocked |
 | 8. Later | iOS AutoFill, encrypted mailbox, browser extension | Decided separately |
 
 Until phase 6, only people with a Mac or a Windows PC can take part in a group.
@@ -316,6 +350,8 @@ existing option for sharing entries in the meantime (NOT VERIFIED for current iO
 | A device clock is wrong | An older password is shown as current | Clock comparison and warning; competing values kept |
 | Password and one-time code are kept in the same vault | A compromised vault opens the account despite two-step sign-in | The code is optional; advise a separate authenticator for critical accounts (GAP-44) |
 | Devices rarely online at the same time | Stale entries on phones; removals reach some devices late | Keep one Mac or PC on; show last sync time; later mailbox (VD-27) |
+| A new version of `tsnet` changes its behaviour, or its control protocol changes | The in-app control server no longer works with it | Fixed version; tests that pair real nodes run before every update; `tsnet` used only inside `peer` (GAP-38, GAP-55) |
+| `tsnet` opens a connection that the user does not expect, for example to a service of Tailscale | Metadata leaves the device | Every connection to the host network passes one function that refuses unknown addresses; log upload off; checked by packet capture (NET-15, GAP-57) |
 | Tailscale blocks the app, limits it or changes the list | No sync between networks, and nobody can join from another network | Local sync continues; written permission sought before release (GAP-36); the list address can be changed to other relays without a new version |
 | Lost master password or administering device | Permanent loss of access | Printed recovery kit and encrypted backup for each group; own recovery kit for a personal vault (GAP-54) |
 | A password is copied from one group to another | More people can read it than intended; copies drift apart | Copy only, with a warning that names the receiving group; the original stays (VD-37) |
@@ -331,10 +367,12 @@ existing option for sharing entries in the meantime (NOT VERIFIED for current iO
 - [A1] Apple, TN3179 *Understanding local network privacy*,
   <https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy>, read through search excerpts only.
 - [B1] Bitwarden mobile issue 2389, <https://github.com/bitwarden/mobile/issues/2389>, on Argon2id in iOS AutoFill, read through search excerpts only.
-- [T1] Tailscale source v1.106.8 (2026-12-21): `LICENSE`, `derp/derp.go`, `cmd/derper/README.md`, `net/portmapper`, <https://github.com/tailscale/tailscale>.
+- [T1] Tailscale source v1.106.8 (2026-12-21): `LICENSE`, `tsnet/tsnet.go`, `derp/derp.go`, `derp/derp_client.go`, `cmd/derper/README.md`, `net/portmapper`, `ipn/ipnlocal/node_backend.go`, <https://github.com/tailscale/tailscale>.
 - [T2] Read on 2026-12-28. Relay list: <https://controlplane.tailscale.com/derpmap/default>. Tailscale documentation on DERP servers:
   <https://tailscale.com/kb/1232/derp-servers>. Terms of service, updated 2026-08-25: <https://tailscale.com/terms>. The tool `tailcat` by Tailscale,
   sections "Bring your own DERP relay" and "Stability": <https://github.com/tailscale/tailcat>, with its relay list <https://tailcat.dev/derpmap.json>.
+- [T3] `tailcat` by Tailscale, commit `99a15762` (2026-12-24), BSD-3-Clause, <https://github.com/tailscale/tailcat>: README, sections on accounts, relays and stability. Read on 2026-12-28.
+- [T4] `wush` by Coder, commit `915e599`, CC0, <https://github.com/coder/wush>: README, section on technical details, and `tsserver/server.go`. It uses a modified older version of the Tailscale source. Read on 2026-12-28.
 - [N1] *Challenging Tribal Knowledge: Large Scale Measurement Campaign on Decentralized NAT Traversal*, <https://arxiv.org/pdf/2510.27500>:
   70% ± 7.1%, for peers that reached the hole-punching stage. Read through search excerpts only.
 - [A2] Apple Developer Forums, threads 655920 and 693199, <https://developer.apple.com/forums/thread/693199>, on multicast. Read through search excerpts only.
@@ -342,4 +380,4 @@ existing option for sharing entries in the meantime (NOT VERIFIED for current iO
 - [G1] Go 1.27 release notes, <https://go.dev/doc/go1.27>: "Go 1.27 requires macOS 13 Ventura or later".
 - [K1] Krypton authenticator by krypt.co: <https://github.com/kryptco/krypton-ios>, archived by its owner and marked as deprecated;
   <https://addons.mozilla.org/en-US/firefox/addon/krypton-authenticator/>. Read on 2026-12-28.
-- Package facts: `go doc` for Go 1.27.1. Code facts: this repository at `d7d144c`.
+- Package facts: `go doc` for Go 1.27.4 and `go list -deps` for `tsnet` v1.106.8.
