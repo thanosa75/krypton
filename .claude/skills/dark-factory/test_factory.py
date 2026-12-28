@@ -390,6 +390,9 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("PHASE COMPLETE: Phase 1: Pages, 5 tickets", nudges)
 
     def test_stop_and_resume(self):
+        hook = self.w / "origin.git/hooks/pre-receive"  # the server refuses the first push for a reason of its own
+        hook.write_text(f'#!/bin/sh\n[ -e {self.w}/refused ] && exit 0\ntouch {self.w}/refused\necho "fatal error in commit_refs_rules"\nexit 1\n')
+        hook.chmod(0o755)
         self.assertEqual(self.cli("start", "KR-003", "--no-browser").returncode, 0)
         self.until(lambda: any(a["role"] == "implementer" for a in self.state("KR-003")["agents"].values()))
         self.assertIn("is running already", self.cli("start", "KR-003", "--no-browser").stderr)
@@ -399,6 +402,7 @@ class EndToEnd(unittest.TestCase):
         s = self.until(lambda: (x := self.state("KR-003"))["outcome"] and x)
         self.assertEqual((s["outcome"], sum(a["role"] == "planner" for a in s["agents"].values())), ("merged", 1))
         self.assertEqual([a["state"] for a in s["agents"].values() if a["role"] == "implementer"], ["lost", "done", "done"])
+        self.assertTrue((self.w / "refused").exists())
 
 
 if __name__ == "__main__":
