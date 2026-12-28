@@ -5,7 +5,7 @@
 Krypton is a planned password vault for a home, an office or any other group. Passwords sync between the members' own devices,
 directly or through a relay that carries only encrypted data. The first release is for Mac (Apple Silicon) and Windows. iPhone and iPad follow.
 
-**Status: in design.** The plan is a draft, the screen design is approved, and no application code exists yet. No release date is set.
+**Status: in design.** The plan is a draft, the screen design is approved, and no application code exists yet. A Go module for the sync packages exists, without protocol code. No release date is set.
 
 ## Contents
 
@@ -14,6 +14,7 @@ directly or through a relay that carries only encrypted data. The first release 
 | [doc](doc/README.md) | Plan, requirements, decisions, screens, walkthrough, open gaps, diagrams and user stories |
 | [press-kit](press-kit/README.md) | Logos, app icons, colours, rules for using the logo and facts for the press |
 | [site](site/index.html) | One-page landing page, not published |
+| [sync](#go-module) | Go module with the packages `peer` and `replica`, without protocol code |
 | `dev` | Checks that run before each push and in CI |
 
 Start with these documents:
@@ -47,6 +48,20 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
 Before the page is published, the name Krypton must be checked for trademarks, app stores and domains ([DECISIONS.md](doc/DECISIONS.md), section 2, action 3).
+
+## Go module
+
+The directory `sync/` holds the Go module `github.com/thanosa75/krypton/sync`. Other programs can use it without the app.
+
+| Package | Purpose | State |
+|---|---|---|
+| `peer` | Device identity, joining and encrypted sessions between devices | Only the error type `Error`, with a code |
+| `replica` | Sync of signed records among enrolled devices | Only the package description |
+
+Import a package by its path, for example `github.com/thanosa75/krypton/sync/peer`. No version is published yet (KR-064).
+Go 1.27.5 or later is needed.
+
+Run `make ci` in the root of the repository to run its checks: tidy `go.mod`, format, vet, lint, known vulnerabilities, forbidden dependencies, builds without C for macOS and Windows, and tests with the race detector and at least 80% coverage.
 
 ## Contributing
 

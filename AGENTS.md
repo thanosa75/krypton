@@ -5,14 +5,16 @@ For anyone who changes this repository, people and coding agents alike. Each rul
 
 ## 1. Overview
 
-Krypton is a planned password vault that syncs between the devices of a group. State on 2026-12-29: **design only**. The repository holds the
-plan, 132 user stories, a press kit, a static landing page and the checks described here. It has no Go module, no npm project, no container image and no deployment.
+Krypton is a planned password vault that syncs between the devices of a group. State on 2026-12-29: **design**, followed by a first Go module, `sync/`,
+which has no protocol code yet. The repository holds the plan, 132 user stories, a press kit, a static landing page, that module and the checks described
+here. It has no npm project, no container image and no deployment.
 
 | Path | Content |
 |---|---|
 | `doc/` | Plan, requirements, decisions, gaps, stories, diagrams |
 | `site/` | Landing page: static HTML and CSS, not published |
 | `press-kit/` | Logos, icons, colours and facts |
+| `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code |
 | `dev/`, `Makefile` | Checks, used by the hooks and by CI |
 | `.claude/skills/dark-factory/` | Runs stories or whole phases, in parallel, up to merged pull requests |
 
@@ -21,7 +23,6 @@ Planned code, none of it present ([doc/README.md](doc/README.md), section 4):
 | Path | Content | Story |
 |---|---|---|
 | `trials/<name>/` | Throwaway trials of phase 0, each with its own `go.mod` | KR-001 to KR-009 |
-| `sync/` | Module with the packages `peer` and `replica` | KR-026 |
 | `app/` | Module with the Wails app; `app/core` does not import Wails | KR-065 |
 
 The app will run on the user's device. The project runs no server; the relays belong to Tailscale (VD-25).
@@ -35,10 +36,12 @@ The app will run on the user's device. The project runs no server; the relays be
 | `make ci` | Every check of a pull request, on the working tree |
 | `make prepush` | The push gate on a clean checkout of `HEAD`, without pushing |
 | `make fmt` | Formats the Go files |
+| `make tidy-check` | Fails when a `go.mod` or `go.sum` is not tidy |
+| `make lib-check` | Checks the modules in `LIB_DIRS`: forbidden dependencies, and builds without C for macOS and Windows |
 | `make go-bump V=X.Y.Z` | Changes the Go version in every module and `golang:` image |
 
 Settings are in [`dev/gate.env`](dev/gate.env): modules, npm projects, coverage floor, tool versions. The Go targets run in every directory of `GO_DIRS`,
-which is empty until the first module exists. Needed on the machine: Go, a C compiler (for the race detector), make, Python 3, and npm once `WEB_DIRS` is set.
+which now holds `sync`. `LIB_DIRS` lists the modules that other programs import. Needed on the machine: Go, a C compiler (for the race detector), make, Python 3, and npm once `WEB_DIRS` is set.
 
 **Adding a Go module or npm project:** add its directory to `GO_DIRS` or `WEB_DIRS` in the same commit. `dev/projects.sh` fails when a tracked `go.mod`,
 `package.json` or `.go` file is not covered, because the gate would otherwise pass without checking it. (hook, CI)
@@ -48,8 +51,8 @@ An npm project needs the scripts `typecheck`, `lint` and `test` and a lock file,
 What the push gate does:
 
 - It checks each pushed commit in a temporary worktree, so uncommitted files cannot hide a failure.
-- It runs, in order: project list, Go version, format, vet, lint, govulncheck, tests with the race detector and coverage, web checks, integration tests
-  when `INTEGRATION_RE` matches, and repeated runs of changed tests.
+- It runs, in order: project list, Go version, tidy, format, vet, lint, govulncheck, library check, tests with the race detector and coverage, web checks,
+  integration tests when `INTEGRATION_RE` matches, and repeated runs of changed tests.
 - It skips the code checks only when every changed file is a `.md` file or a `.mmd`, `.png` or `.svg` file under `doc/`.
 - A missing tool fails the push.
 - A commit without `dev/gates.sh` cannot be pushed. Rebase older branches on `develop` first.
@@ -67,7 +70,7 @@ What the push gate does:
 
 ## 4. Code style
 
-These rules apply from the first Go file.
+These rules apply to every Go file.
 
 - Code is formatted with gofmt and passes `go vet` and the linters in `.golangci.yml`, so that reviews can concentrate on behaviour. (hook, CI)
 - Logs use `log/slog` with key-value fields. `fmt.Print*`, `print` and `println` are refused by `forbidigo`. A library package uses the logger of its

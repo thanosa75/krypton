@@ -1,6 +1,6 @@
 # Remaining work: push gate and CI, 2026-12-29
 
-The push gate and CI are in place, but they have no code to check yet. Close an item by removing it here in the change that completes it.
+The push gate and CI are in place. The first module, `sync/`, is checked now; the rest of the code does not exist yet. Close an item by removing it here in the change that completes it.
 
 ## For the owner
 
@@ -12,7 +12,6 @@ The push gate and CI are in place, but they have no code to check yet. Close an 
 
 | No. | Item | Story |
 |---|---|---|
-| 5 | Add to `make ci`: the check that `go.mod` is tidy, the forbidden dependencies, and the builds for macOS and Windows with `CGO_ENABLED=0` | KR-026 |
 | 6 | Run vet, lint and tests on macOS and Windows. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
 | 7 | Set the version constant and its rule | KR-065 |
 | 8 | Fill `WEB_DIRS`, and add the web build to `GEN` in the Makefile if Go embeds its output | KR-065 |
