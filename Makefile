@@ -1,5 +1,6 @@
 cfg = $(shell . ./dev/gate.env && printf '%s' "$$$(1)")
 GO_DIRS := $(call cfg,GO_DIRS)
+LIB_DIRS := $(call cfg,LIB_DIRS)
 COVER_MIN := $(call cfg,COVER_MIN)
 WEB_DIRS := $(call cfg,WEB_DIRS)
 GOVULNCHECK_VERSION := $(call cfg,GOVULNCHECK_VERSION)
@@ -11,7 +12,7 @@ GEN :=
 # Runs $(1) in every Go module; stops at the first failure.
 each = @for d in $(GO_DIRS); do echo "$$d: $(strip $(1))"; (cd "$$d" && $(1)) || exit 1; done
 
-.PHONY: help build test test-race cover cover-check vet fmt fmt-check lint vuln projects go-version web-check web-audit test-integration ci hooks prepush go-bump
+.PHONY: help build test test-race cover cover-check vet fmt fmt-check lint vuln tidy-check lib-check projects go-version web-check web-audit test-integration ci hooks prepush go-bump
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "} {printf "  %-16s %s\n", $$1, $$2}'
@@ -35,6 +36,11 @@ lint: $(GEN) ## Pinned golangci-lint; waits for another run on this machine
 	$(call each,sh "$(CURDIR)/dev/golangci-lint.sh" run --allow-serial-runners --max-same-issues 0 --max-issues-per-linter 0)
 vuln: $(GEN) ## Pinned govulncheck: fails on reachable vulnerabilities
 	$(call each,go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...)
+tidy-check: $(GEN) ## Fail when go.mod or go.sum is not tidy
+	$(call each,go mod tidy -diff)
+lib-check: $(GEN) ## Library modules: forbidden dependencies, builds without C
+	python3 dev/test_lib_check.py
+	@set -e; for d in $(LIB_DIRS); do sh dev/lib-check.sh "$$d"; done
 projects: ## Fail on Go or npm projects missing from dev/gate.env
 	sh dev/projects.sh
 go-version: ## Fail when modules or golang: images disagree on the Go version
@@ -46,7 +52,7 @@ web-audit: ## Fail on high or critical npm advisories
 test-integration: $(GEN) ## Build-tagged integration tests
 	$(call each,go test -tags=integration -p 1 ./... -count=1)
 ci: RACE = -race
-ci: projects go-version fmt-check vet lint vuln cover-check web-check web-audit ## Every check that CI runs on a pull request
+ci: projects go-version tidy-check fmt-check vet lint vuln lib-check cover-check web-check web-audit ## Every check that CI runs on a pull request
 hooks: ## Install the git hooks
 	git config core.hooksPath dev/githooks
 prepush: ## Run the gate on HEAD without pushing
