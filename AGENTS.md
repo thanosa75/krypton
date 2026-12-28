@@ -56,7 +56,8 @@ What the push gate does:
 ## 3. Branches and pull requests
 
 - Branch from `develop` and open the pull request against `develop`. `main` receives reviewed states of `develop`. (review)
-- `main` and `develop` accept changes only through pull requests, administrators included, so that CI sees every change. (GitHub)
+- `main` and `develop` accept changes only through pull requests on which the checks `lint`, `test`, `web` and `integration` pass, administrators
+  included. A job that is renamed in `ci.yml` must also be renamed in the branch protection, or no pull request can be merged. (GitHub)
 - Commit subjects start with the kind of change, such as `docs:` or `fix:`, as in the existing history. (review)
 - Commit or push only when the owner asks, because the repository is public. (review)
 - Never use `--no-verify` or change `core.hooksPath`, because both switch the checks off. (`dev/agent-guard.py` for Claude Code; review for others)
