@@ -7,7 +7,7 @@ In all documents, "v1" means the first release (Mac and Windows) and the second 
 
 ## 0. Settled by the owner
 
-VD-13, VD-16, VD-35 to VD-37, VD-39, VD-40, VD-42 and VD-43 were settled on 2026-12-28, VD-44 on 2026-12-29, as were VD-02 and VD-25. VD-31 to VD-34 were settled on 2026-12-27, the others on 2026-12-23.
+VD-13, VD-16, VD-35 to VD-37, VD-39, VD-40, VD-42 and VD-43 were settled on 2026-12-28, as were VD-02 and VD-25. VD-44 was settled on 2026-12-29. VD-31 to VD-34 were settled on 2026-12-27, the others on 2026-12-23.
 
 | ID | Decision |
 |---|---|
