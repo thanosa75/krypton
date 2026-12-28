@@ -595,6 +595,7 @@ class Journal:
             os.truncate(path, good)
         self.seq = len(events)
         self.log = open(path, "a")
+        self.nudges = ThreadPoolExecutor(1)  # one after the other, so that they arrive in order
 
     def emit(self, kind, **data):
         with self.lock:
@@ -618,9 +619,7 @@ class Journal:
                     break
                 time.sleep(min(POLL, 10))
             self.emit("nudge.end", id=nid, ok=ok, detail=detail)
-        t = threading.Thread(target=deliver)
-        t.start()
-        return t
+        return self.nudges.submit(deliver)
 
 
 class Runner(Journal):
@@ -974,11 +973,16 @@ class Runner(Journal):
         if self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode:
             return self.take_base()
         self.emit("status", text="Pushing; the pre-push gate runs")
-        p = self.git("push", "-q", "-u", "origin", s["branch"], check=False, timeout=GATE_TIMEOUT)
-        if p.returncode:
+        for n in range(1, 5):  # GitHub sometimes refuses a push with an internal error
+            p = self.git("push", "-q", "-u", "origin", s["branch"], check=False, timeout=GATE_TIMEOUT)
             out = (p.stdout + p.stderr).strip()
+            if not p.returncode or "pre-push: gate failed" in out or n == 4:
+                break
+            self.emit("status", text=f"The push failed, attempt {n} of 4: {one_line(out[-200:], 200)}")
+            time.sleep(min(POLL * n, 60))
+        if p.returncode:
             if "pre-push: gate failed" not in out:
-                raise Blocked(f"git push failed: {one_line(out[-600:], 600)}")
+                raise Blocked(f"git push failed 4 times: {one_line(out[-300:], 300)}")
             self.judge("push gate", "implementer", [finding("The pre-push gate failed. End of its output:\n" + out[-6000:])])
             return self.back_to_work()
         if not s["pr"]:
@@ -1591,7 +1595,7 @@ def cmd_run(args):
             if r.leftovers:
                 news += f" | Not tidied: {'; '.join(r.leftovers)}"
         if manual or r.leftovers or not c["flow"]:  # a flow reports the rest itself
-            r.nudge(news).join()
+            r.nudge(news).result()
     else:
         hold.close()
     time.sleep(LINGER)
@@ -1633,7 +1637,7 @@ def cmd_flow_run(args):
         f.emit("done", outcome=outcome)
         ended = True
         cost = sum(row["cost"] for row in f.state["rows"].values())
-        f.nudge(f"FINISHED: all {len(f.scope)} tickets are complete, ${cost:.2f} at API prices | Page: {url}").join()
+        f.nudge(f"FINISHED: all {len(f.scope)} tickets are complete, ${cost:.2f} at API prices | Page: {url}").result()
     hold.close()
     time.sleep(LINGER)
 
