@@ -13,8 +13,9 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Checks before each push and on each pull request, and the working rules in [AGENTS.md](AGENTS.md).
 - Specification of device identities, sessions and keys, [doc/PEER_SPEC.md](doc/PEER_SPEC.md), version 2, with test vectors. Reviewed in KR-025.
 - Specification of joining, membership, removal and recovery of groups, [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md), version 2, with test vectors in `doc/vectors/groups.json`. Reviewed in KR-025.
-- Specification of how devices find and reach each other, [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md), version 2, with test vectors. Reviewed in KR-025.
+- Specification of how devices find and reach each other, [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md), version 3, with test vectors. Version 2 was reviewed in KR-025; the changes of version 3 come from KR-143 and are not reviewed.
 - Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The second program reports no difference for the three vector files.
-- Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code and not yet published. `make ci` checks
+- Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published, with no session protocol yet. `make ci` checks
   its dependencies and its builds for macOS and Windows.
 - `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.
+- `peer` starts a network node for each group. The node reaches the other devices of the group through the relays of Tailscale, without a Tailscale account, and keeps its control connection in memory.

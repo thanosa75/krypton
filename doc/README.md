@@ -194,7 +194,7 @@ The signed member list holds this identifier, a separate relay address and the l
 A device is recognised the same way on any network, because it must prove possession of its private key and of the group key.
 
 **`tsnet` makes the connections, and Krypton tells it who the other devices are** (VD-43). Each group has its own `tsnet` node in the app. A node normally asks a control server
-for its list of peers. In Krypton that server is a small part of the app, reached in memory. It gives the node the devices of the signed member list and nothing else.
+for its list of peers. In Krypton that server is a small part of the app, reached in memory. It gives the node the relays, its own tunnel address and the devices that the caller passes to the node. The app passes the devices of the signed member list.
 The node does not register with Tailscale's control server, and the upload of logs is switched off. The app
 makes one kind of request to a Tailscale address besides the relays: the refresh of the public relay list, at most once a day.
 

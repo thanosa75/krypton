@@ -1,7 +1,6 @@
-// Package peer will identify devices, join them and open encrypted sessions
-// between them. It is the only package of this module that may import
-// tailscale.com. Today it creates, stores and loads the keys of a device in a
-// group, and has no sessions yet.
+// Package peer creates and loads keys and runs a network node for each group.
+// It is the only package of this module that may import tailscale.com. It has
+// no sessions yet.
 package peer
 
 // Code identifies a kind of failure. The value of a code does not change between versions.
@@ -25,6 +24,16 @@ const (
 	CodeInvalidArgument Code = "INVALID_ARGUMENT"
 	// CodeKeyGeneration: the random source failed.
 	CodeKeyGeneration Code = "KEY_GENERATION_FAILED"
+	// CodeDestinationRefused: the destination policy of N-42 refuses a connection to the ordinary network.
+	CodeDestinationRefused Code = "DESTINATION_REFUSED"
+	// CodeNodeStopped: the node has stopped, so the call cannot be served.
+	CodeNodeStopped Code = "NODE_STOPPED"
+	// CodeNodeFailed: the node could not start.
+	CodeNodeFailed Code = "NODE_FAILED"
+	// CodeTimeout: an operation did not finish within its time limit (Table 13).
+	CodeTimeout Code = "TIMEOUT"
+	// CodeDeviceRemoved: the device was taken off the list while the call was in progress.
+	CodeDeviceRemoved Code = "DEVICE_REMOVED"
 )
 
 // Error is a failure reported by this package. Callers find it with errors.As and decide by Code.

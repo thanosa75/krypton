@@ -74,13 +74,14 @@ func specVersion(path string) (int, error) {
 	return 0, fmt.Errorf("no specification version in %s", filepath.Base(path))
 }
 
-// checkVersion requires the same version in the specification and the JSON file, and 1 or 2.
+// checkVersion requires the same version in the specification and the JSON file, and 1 to 3.
+// Version 3 of the network specification changed no vector; its calculators are the same.
 func checkVersion(specVer, jsonVer int) error {
 	if specVer != jsonVer {
 		return fmt.Errorf("specification version %d differs from vector version %d", specVer, jsonVer)
 	}
-	if specVer != 1 && specVer != 2 {
-		return fmt.Errorf("version %d is not supported; the recheck knows versions 1 and 2", specVer)
+	if specVer < 1 || specVer > 3 {
+		return fmt.Errorf("version %d is not supported; the recheck knows versions 1 to 3", specVer)
 	}
 	return nil
 }

@@ -193,12 +193,12 @@ func TestVersionMismatchFails(t *testing.T) {
 	}
 }
 
-func TestVersionThreeFails(t *testing.T) {
+func TestVersionFourFails(t *testing.T) {
 	dir := copyDocs(t)
-	replaceInFile(t, filepath.Join(dir, "PEER_SPEC.md"), "| Specification version | 2 |", "| Specification version | 3 |")
-	editVectors(t, dir, "peer.json", func(vf *vectorFile) { vf.Version = 3 })
+	replaceInFile(t, filepath.Join(dir, "PEER_SPEC.md"), "| Specification version | 2 |", "| Specification version | 4 |")
+	editVectors(t, dir, "peer.json", func(vf *vectorFile) { vf.Version = 4 })
 	if _, _, err := runCopy(t, dir); err == nil {
-		t.Fatal("version 3 did not fail")
+		t.Fatal("version 4 did not fail")
 	}
 }
 
@@ -239,7 +239,8 @@ func TestCheckVersion(t *testing.T) {
 		{1, 1, true},
 		{2, 2, true},
 		{1, 2, false},
-		{3, 3, false},
+		{3, 3, true},
+		{4, 4, false},
 		{0, 0, false},
 	}
 	for _, c := range cases {

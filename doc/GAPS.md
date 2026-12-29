@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented**, 2026-12-28. Krypton has no application code yet.
+Status: **every gap has a rule; the network node of KR-143 builds part of GAP-38, GAP-55 and GAP-57, and the rest is not implemented**, 2026-12-29. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -41,7 +41,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-35 | Rule fixed, work planned | 2 limits, 4 display, 6 scanning |
 | GAP-36 | Needs an owner action | 0 trial, before 5 permission |
 | GAP-37 | Rule fixed, work planned | 2 |
-| GAP-38 | Rule fixed, work planned | 0 check, 2 |
+| GAP-38 | Rule fixed, built in part (KR-143) | 0 check, 2 |
 | GAP-39 | Rule fixed, work planned | 2, 6 check on iOS |
 | GAP-40 | Rule fixed, work planned | 2 |
 | GAP-41 | Rule fixed, work planned | 2 |
@@ -58,9 +58,9 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-52 | Needs an owner action | Before 5 |
 | GAP-53 | Accepted limit | 4 states it |
 | GAP-54 | Rule fixed, work planned | 4 |
-| GAP-55 | Rule fixed, work planned | 0 trial, 2 |
+| GAP-55 | Rule fixed, built in part (KR-143) | 0 trial, 2 |
 | GAP-56 | Rule fixed, work planned | 2 |
-| GAP-57 | Rule fixed, work planned | 2 |
+| GAP-57 | Rule fixed, built in part (KR-143) | 2 |
 
 ## 1. Library gaps
 
@@ -82,12 +82,12 @@ None remain here. They belong to esync.
 | GAP-33 | Records need trustworthy times, but devices work offline and their clocks can be wrong. | Timestamps plus links to replaced versions; clock comparison at each sync | S |
 | GAP-36 | The relays belong to Tailscale. Its documentation describes them for Tailscale clients and does not say whether other apps may use them. Its terms forbid commercial exploitation of the services; whether they bind a user without an account is NOT VERIFIED. For people without an account, Tailscale runs four separate, rate-limited relays for its tool `tailcat`, which it may withdraw at any time [T2]. | Trial in phase 0; written permission before the first release; list address configurable, so that the `tailcat` list or own relays can replace it. The relay protocol lets a client send an app name, but `tsnet` v1.106.8 has no setting for it, so the request to Tailscale should ask how the app is to identify itself | M |
 | GAP-37 | A public relay cannot be told which devices to admit. With default settings a DERP server accepts any client [T1], so a stranger who learns a relay address can send packets to it. | `tsnet` ignores unknown network keys, and the contact address accepts only messages sealed with a key of the group or an open invitation (NET-06). Addresses are known only to the group and the relay operator, and change with the group key (NET-08). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | S |
-| GAP-38 | `tsnet` brings 366 packages and adds about 20 MB to a program. v1.106.8 needs Go 1.27.4. API stability for outside users is NOT VERIFIED. | Separate module for `peer`; pinned version; `tsnet` used only inside `peer`, behind a small interface | M |
+| GAP-38 | `tsnet` brings about 350 packages outside the standard library. The module `sync/` counts 352 for `peer` (`go list -deps`, KR-143); the earlier figure of 366 is not reproduced. The size added to a program is NOT VERIFIED. v1.106.8 needs Go 1.27.4. API stability for outside users is NOT VERIFIED. | Separate module `sync/` for `peer`; pinned version; `tsnet` imported only in `peer`, in `engine.go` (KR-143). Built in part; the size and the API stability are still open | M |
 | GAP-39 | A router port can be opened by UPnP, NAT-PMP or PCP. UPnP discovery uses multicast, which needs an Apple entitlement on iOS [A2]. It also has no use on mobile data. | Use what `tsnet` does on Mac and PC. In phase 6, check its behaviour on iOS and switch UPnP off there if needed. One reachable side is sufficient for a direct connection | S |
 | GAP-40 | The new device does not know the region of the group, and `tsnet` cannot open a connection before both sides know each other's network key. | The code names the region. The temporary address and the keys that protect the exchange of device records are derived from its secret (README section 4). The inviting device listens for a limited time (NET-10). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |
-| GAP-55 | A `tsnet` node expects a control server. The one used in the trial is a test component of the Tailscale source, and the control protocol can change with each release. | A small control server inside the app that answers only the requests the node makes. Pinned version, and tests with real nodes before every update. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |
+| GAP-55 | A `tsnet` node expects a control server. The one used in the trial is a test component of the Tailscale source, and the control protocol can change with each release. | Built in KR-143: a control server in `peer` that answers only the requests the node makes, in memory, with no socket (`control.go`). Tests with real nodes carry the build tag `integration`. Still open: a pinned version, and the tests with real nodes before every update. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |
 | GAP-56 | `tsnet` ignores a device that it has not learned of. A device that joined through A cannot connect to B until B has the new member list. | Contact address at each device, where the newcomer leaves the signed addition to the member list (NET-16). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |
-| GAP-57 | `tsnet` uploads logs to Tailscale by default, and a connection to an address that is not a known peer is tried on the ordinary network instead. The trial showed both attempts. | Log upload off; one function handles every connection to the ordinary network and refuses unknown addresses; dial only after the peer is loaded (NET-15). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | S |
+| GAP-57 | `tsnet` uploads logs to Tailscale by default, and a connection to an address that is not a known peer is tried on the ordinary network instead. The trial showed both attempts. | Log upload off, through `logtail.Disable`, a process-wide switch (KR-143, `engine.go`). Built in part: one hook (`SystemDial`) passes only the relay path; device, list, multicast and router dials and tunnel addresses are refused there. DERP, WireGuard and UDP do not use the hook, so connections to the ordinary network are not all checked (B-07 not confirmed). Dial only after the peer is loaded (NET-15). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | S |
 | GAP-41 | A lost administering device still holds the private group signing key. A person who unlocks it could sign changes that compete with those of the replacement device. | A separate recovery key exists only in the kit, and a change signed with it always prevails (VD-41, SEC-V19). The external review examines the rule. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), sections 4 and 10. A replaced recovery kit can still start a competing recovery, so it must be destroyed (G-11). A recovery by a device unaware of a removal can relist the removed device, so the app shows which removals to repeat (G-40). | M |
 | GAP-47 | The design up to version 0.9 assumed one group for each app: one store, one member list and one set of keys. | Give every record, key, session and setting a group identifier, and run a separate `replica` for each group | M |
 | GAP-48 | An entry copied to another group is not linked to the original. After a password change, the copy is out of date without notice. | Accept in v1, and say so when copying. A local reminder on devices that hold both groups can follow later | S |

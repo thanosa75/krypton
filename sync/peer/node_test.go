@@ -1,0 +1,1109 @@
+package peer
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+// fakeEngine stands in for the tunnel engine. The test sets what it loads and what it fails with.
+type fakeEngine struct {
+	mu         sync.Mutex
+	startErr   error
+	loadErr    error
+	dialErr    error
+	listenErr  error
+	closeErr   error
+	loadedKeys map[[32]byte]bool
+	dialHook   func(ctx context.Context, to netip.AddrPort) (net.Conn, error)
+	closeGate  chan struct{} // when set, close waits until it is closed
+	listener   *fakeListener
+	started    int
+	closed     int
+	dialed     []netip.AddrPort
+}
+
+func newFakeEngine() *fakeEngine {
+	return &fakeEngine{loadedKeys: map[[32]byte]bool{}}
+}
+
+func (f *fakeEngine) start(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started++
+	return f.startErr
+}
+
+func (f *fakeEngine) loaded(_ context.Context, key [32]byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.loadErr != nil {
+		return false, f.loadErr
+	}
+	return f.loadedKeys[key], nil
+}
+
+func (f *fakeEngine) dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	f.mu.Lock()
+	f.dialed = append(f.dialed, to)
+	hook, derr := f.dialHook, f.dialErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, to)
+	}
+	if derr != nil {
+		return nil, derr
+	}
+	return newTrackConn(), nil
+}
+
+func (f *fakeEngine) listen(uint16) (net.Listener, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listenErr != nil {
+		return nil, f.listenErr
+	}
+	f.listener = newFakeListener()
+	return f.listener, nil
+}
+
+func (f *fakeEngine) close() error {
+	f.mu.Lock()
+	gate := f.closeGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed++
+	return f.closeErr
+}
+
+// setLoaded makes the engine load or unload a network key.
+func (f *fakeEngine) setLoaded(key [32]byte, loaded bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loadedKeys[key] = loaded
+}
+
+// counts returns the number of starts, closes and dials.
+func (f *fakeEngine) counts() (started, closed, dialed int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.started, f.closed, len(f.dialed)
+}
+
+// trackConn is a connection that records whether it was closed.
+type trackConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func newTrackConn() *trackConn {
+	c1, c2 := net.Pipe()
+	_ = c2
+	return &trackConn{Conn: c1}
+}
+
+func (c *trackConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+// addrConn is an accepted connection with a chosen source address.
+type addrConn struct {
+	*trackConn
+	remote net.Addr
+}
+
+func (c *addrConn) RemoteAddr() net.Addr { return c.remote }
+
+// strAddr is a net.Addr with a fixed text.
+type strAddr string
+
+func (a strAddr) Network() string { return "test" }
+func (a strAddr) String() string  { return string(a) }
+
+// fakeListener yields the connections that the test pushes.
+type fakeListener struct {
+	ch   chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func newFakeListener() *fakeListener {
+	return &fakeListener{ch: make(chan net.Conn, 16), done: make(chan struct{})}
+}
+
+func (l *fakeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *fakeListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *fakeListener) Addr() net.Addr { return strAddr("fake") }
+
+// testNodeIdentity is one identity of group 1, created once for all node tests.
+var testNodeIdentity = sync.OnceValues(func() (*Identity, error) {
+	return Create(context.Background(), newMemoryStore(), 1)
+})
+
+// testNodeConfig returns a valid configuration with the manual clock.
+func testNodeConfig(t *testing.T, clock Clock) NodeConfig {
+	t.Helper()
+	id, err := testNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return NodeConfig{
+		Identity: id,
+		Dir:      t.TempDir(),
+		Relays:   testRelays(),
+		Logger:   logger,
+		Settings: DefaultSettings(),
+		Clock:    clock,
+	}
+}
+
+// startTestNode starts a node with the fake engine and closes it at the end of the test.
+func startTestNode(t *testing.T, eng *fakeEngine, clock *fakeClock) *Node {
+	t.Helper()
+	n, err := startNode(t.Context(), testNodeConfig(t, clock), func(engineConfig) (engine, error) { return eng, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	return n
+}
+
+// wantCode fails the test unless err has the code.
+func wantCode(t *testing.T, err error, code Code) {
+	t.Helper()
+	if codeOf(err) != code {
+		t.Fatalf("error %v has code %q, want %q", err, codeOf(err), code)
+	}
+}
+
+// waitDone fails the test if the node does not stop; it does not wait for a fixed time.
+func waitDone(t *testing.T, n *Node) {
+	t.Helper()
+	select {
+	case <-n.Done():
+	case <-t.Context().Done():
+		t.Fatal("node did not stop")
+	}
+}
+
+// served reports whether the node serves the device.
+func served(n *Node, id DeviceID) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	_, ok := n.effective[id]
+	return ok
+}
+
+// memberDevice returns a member device that the fake engine can load.
+func memberDevice(t *testing.T, seed byte, access Access) Device {
+	t.Helper()
+	return ctlDevice(t, seed, access)
+}
+
+// devicesOf returns its arguments as a list of devices.
+func devicesOf(devs ...Device) []Device { return devs }
+
+func TestStartNodeRefusesBadConfig(t *testing.T) {
+	cases := map[string]func(*NodeConfig){
+		"no identity":     func(c *NodeConfig) { c.Identity = nil },
+		"no logger":       func(c *NodeConfig) { c.Logger = nil },
+		"relative folder": func(c *NodeConfig) { c.Dir = "relative" },
+		"bad settings":    func(c *NodeConfig) { c.Settings = Settings{} },
+		"bad relays":      func(c *NodeConfig) { c.Relays = []RelayRegion{{}} },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := testNodeConfig(t, &fakeClock{})
+			mutate(&cfg)
+			_, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) {
+				t.Error("engine built for a bad configuration")
+				return nil, errors.New("unexpected")
+			})
+			wantCode(t, err, CodeInvalidArgument)
+		})
+	}
+}
+
+func TestStartNodeAddressAndFolder(t *testing.T) {
+	eng := newFakeEngine()
+	cfg := testNodeConfig(t, &fakeClock{})
+	var gotDir string
+	n, err := startNode(t.Context(), cfg, func(c engineConfig) (engine, error) {
+		gotDir = c.dir
+		return eng, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	pub := cfg.Identity.PublicKey(KeyNetwork)
+	want := filepath.Join(cfg.Dir, nodeDirPrefix+hex.EncodeToString(pub[:nodeDirKeyBytes]))
+	if gotDir != want {
+		t.Fatalf("engine folder %q, want %q", gotDir, want)
+	}
+	info, err := os.Stat(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("folder mode %v, want 0700", info.Mode().Perm())
+	}
+	var netKey [32]byte
+	copy(netKey[:], pub)
+	addr, err := tunnelAddress(netKey[:], cfg.Identity.DeviceID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Address() != addr {
+		t.Fatalf("address %v, want %v", n.Address(), addr)
+	}
+	if started, _, _ := eng.counts(); started != 1 {
+		t.Fatalf("engine started %d times, want 1", started)
+	}
+}
+
+func TestStartNodeFolderIsAFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "plain")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testNodeConfig(t, &fakeClock{})
+	cfg.Dir = file
+	_, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) { return newFakeEngine(), nil })
+	wantCode(t, err, CodeNodeFailed)
+}
+
+func TestStartNodeEngineFailures(t *testing.T) {
+	t.Run("constructor", func(t *testing.T) {
+		_, err := startNode(t.Context(), testNodeConfig(t, &fakeClock{}), func(engineConfig) (engine, error) {
+			return nil, errors.New("no engine")
+		})
+		wantCode(t, err, CodeNodeFailed)
+	})
+	t.Run("start", func(t *testing.T) {
+		eng := newFakeEngine()
+		eng.startErr = errors.New("no start")
+		_, err := startNode(t.Context(), testNodeConfig(t, &fakeClock{}), func(engineConfig) (engine, error) { return eng, nil })
+		wantCode(t, err, CodeNodeFailed)
+		if _, closed, _ := eng.counts(); closed != 1 {
+			t.Fatalf("engine closed %d times after a failed start, want 1", closed)
+		}
+	})
+}
+
+func TestStartNodeStopsWhenContextEnds(t *testing.T) {
+	eng := newFakeEngine()
+	ctx, cancel := context.WithCancel(t.Context())
+	n, err := startNode(ctx, testNodeConfig(t, &fakeClock{}), func(engineConfig) (engine, error) { return eng, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	waitDone(t, n)
+	if _, closed, _ := eng.counts(); closed != 1 {
+		t.Fatalf("engine closed %d times, want 1", closed)
+	}
+}
+
+func TestCloseIsIdempotent(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, n)
+	if _, closed, _ := eng.counts(); closed != 1 {
+		t.Fatalf("engine closed %d times, want 1", closed)
+	}
+}
+
+func TestCloseReturnsEngineError(t *testing.T) {
+	eng := newFakeEngine()
+	eng.closeErr = errors.New("engine did not close cleanly")
+	n := startTestNode(t, eng, &fakeClock{})
+	if err := n.Close(); err == nil {
+		t.Fatal("Close returned nil, want the engine error")
+	}
+}
+
+func TestCloseTimesOut(t *testing.T) {
+	eng := newFakeEngine()
+	eng.closeGate = make(chan struct{})
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	result := make(chan error, 1)
+	go func() { result <- n.Close() }()
+	waitFor(t, "the stop deadline", func() bool { return clock.pending() > 0 })
+	clock.fire()
+	wantCode(t, <-result, CodeTimeout)
+	close(eng.closeGate)
+	waitDone(t, n)
+}
+
+func TestCloseClosesConnections(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := n.Dial(t.Context(), dev.ID, SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.(*Conn).Conn.(*trackConn).closed.Load() {
+		t.Fatal("connection still open after the node closed")
+	}
+	// Closing the connection after the node stopped must not publish or block.
+	_ = c.Close()
+	clock.fire()
+}
+
+func TestSetDevicesRefusesInvalidLists(t *testing.T) {
+	cases := map[string]func(t *testing.T, n *Node, good Device) []Device{
+		"own identifier": func(t *testing.T, n *Node, good Device) []Device {
+			d := good
+			d.ID = n.id
+			return devicesOf(d)
+		},
+		"own network key": func(t *testing.T, n *Node, good Device) []Device {
+			d := good
+			d.NetworkKey = n.netKey
+			return devicesOf(d)
+		},
+		"duplicate identifier": func(t *testing.T, n *Node, good Device) []Device {
+			other := memberDevice(t, 3, AccessMember)
+			other.ID = good.ID
+			return devicesOf(good, other)
+		},
+		"duplicate network key": func(t *testing.T, n *Node, good Device) []Device {
+			other := memberDevice(t, 4, AccessMember)
+			other.NetworkKey = good.NetworkKey
+			return devicesOf(good, other)
+		},
+		"invalid device": func(t *testing.T, n *Node, good Device) []Device {
+			return devicesOf(Device{})
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			eng := newFakeEngine()
+			n := startTestNode(t, eng, &fakeClock{})
+			good := memberDevice(t, 2, AccessMember)
+			eng.setLoaded(good.NetworkKey, true)
+			if err := n.SetDevices(t.Context(), devicesOf(good)); err != nil {
+				t.Fatal(err)
+			}
+			err := n.SetDevices(t.Context(), build(t, n, good))
+			wantCode(t, err, CodeInvalidArgument)
+			if !served(n, good.ID) {
+				t.Fatal("refused list changed the served devices")
+			}
+		})
+	}
+}
+
+func TestSetDevicesAfterCloseRefused(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, n.SetDevices(t.Context(), nil), CodeNodeStopped)
+}
+
+func TestSetDevicesAddsWithoutWaiting(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	if !served(n, dev.ID) {
+		t.Fatal("added device is not served")
+	}
+}
+
+func TestSetDevicesRemovalTimesOutAndClosesConnections(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := n.Dial(t.Context(), dev.ID, SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- n.SetDevices(t.Context(), nil) }()
+	waitFor(t, "the removal deadline", func() bool { return clock.pending() > 0 })
+	clock.fire()
+	wantCode(t, <-result, CodeTimeout)
+	if !c.(*Conn).Conn.(*trackConn).closed.Load() {
+		t.Fatal("connection of the removed device is still open")
+	}
+	if served(n, dev.ID) {
+		t.Fatal("removed device is still served")
+	}
+}
+
+func TestSetDevicesRemovalCompletesWhenEngineUnloads(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	eng.setLoaded(dev.NetworkKey, false)
+	if err := n.SetDevices(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetDevicesRemovalKeyChangeClosesConnection(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := n.Dial(t.Context(), dev.ID, SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := dev
+	changed.NetworkKey = memberDevice(t, 5, AccessMember).NetworkKey
+	eng.setLoaded(dev.NetworkKey, false)
+	if err := n.SetDevices(t.Context(), devicesOf(changed)); err != nil {
+		t.Fatal(err)
+	}
+	if !c.(*Conn).Conn.(*trackConn).closed.Load() {
+		t.Fatal("connection to the device with a changed key is still open")
+	}
+}
+
+func TestSetDevicesAccessChangeClosesConnection(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := n.Dial(t.Context(), dev.ID, SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev.Access = AccessJoining
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	if !c.(*Conn).Conn.(*trackConn).closed.Load() {
+		t.Fatal("connection of a device whose access changed is still open")
+	}
+}
+
+func TestSetDevicesWaitEnds(t *testing.T) {
+	t.Run("context", func(t *testing.T) {
+		eng := newFakeEngine()
+		n := startTestNode(t, eng, &fakeClock{})
+		dev := memberDevice(t, 2, AccessMember)
+		eng.setLoaded(dev.NetworkKey, true)
+		if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := n.SetDevices(ctx, nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error %v, want context.Canceled", err)
+		}
+	})
+	t.Run("engine error", func(t *testing.T) {
+		eng := newFakeEngine()
+		n := startTestNode(t, eng, &fakeClock{})
+		dev := memberDevice(t, 2, AccessMember)
+		eng.setLoaded(dev.NetworkKey, true)
+		if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+			t.Fatal(err)
+		}
+		eng.mu.Lock()
+		eng.loadErr = errors.New("engine query failed")
+		eng.mu.Unlock()
+		if err := n.SetDevices(t.Context(), nil); err == nil {
+			t.Fatal("SetDevices returned nil after an engine error")
+		}
+	})
+	t.Run("node stops", func(t *testing.T) {
+		eng := newFakeEngine()
+		clock := &fakeClock{}
+		n := startTestNode(t, eng, clock)
+		dev := memberDevice(t, 2, AccessMember)
+		eng.setLoaded(dev.NetworkKey, true)
+		if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		go func() { result <- n.SetDevices(t.Context(), nil) }()
+		waitFor(t, "the removal deadline", func() bool { return clock.pending() > 0 })
+		if err := n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, <-result, CodeNodeStopped)
+	})
+}
+
+func TestDialRefusesBadArguments(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	_, err := n.Dial(t.Context(), dev.ID, 80)
+	wantCode(t, err, CodeInvalidArgument)
+	_, err = n.Dial(t.Context(), n.id, SessionPort)
+	wantCode(t, err, CodeInvalidArgument)
+}
+
+func TestDialUnlistedWaitsForContext(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := n.Dial(ctx, memberDevice(t, 2, AccessMember).ID, SessionPort)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error %v, want context.Canceled", err)
+	}
+	if _, _, dialed := eng.counts(); dialed != 0 {
+		t.Fatalf("engine dialed %d times for an unlisted device", dialed)
+	}
+}
+
+func TestDialWaitsForListedDeviceThenConnects(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	result := make(chan error, 1)
+	go func() {
+		_, err := n.Dial(t.Context(), dev.ID, JoinPort)
+		result <- err
+	}()
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+}
+
+func TestDialWaitsForEngineToLoad(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := n.Dial(ctx, dev.ID, SessionPort)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error %v, want context.Canceled", err)
+	}
+	if _, _, dialed := eng.counts(); dialed != 0 {
+		t.Fatalf("engine dialed %d times before the device was loaded", dialed)
+	}
+}
+
+func TestDialEngineErrors(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	dialErr := errors.New("tunnel refused")
+	eng.mu.Lock()
+	eng.dialErr = dialErr
+	eng.mu.Unlock()
+	if _, err := n.Dial(t.Context(), dev.ID, SessionPort); !errors.Is(err, dialErr) {
+		t.Fatalf("error %v, want the engine error", err)
+	}
+	eng.mu.Lock()
+	eng.dialErr = nil
+	eng.loadErr = errors.New("query failed")
+	eng.mu.Unlock()
+	if _, err := n.Dial(t.Context(), dev.ID, SessionPort); err == nil {
+		t.Fatal("Dial returned nil after a load error")
+	}
+}
+
+func TestDialAfterCloseRefused(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := n.Dial(t.Context(), memberDevice(t, 2, AccessMember).ID, SessionPort)
+	wantCode(t, err, CodeNodeStopped)
+}
+
+func TestRecoveryOneConnection(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	rec := memberDevice(t, 2, AccessRecovery)
+	eng.setLoaded(rec.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := n.Dial(t.Context(), rec.ID, SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.(*Conn).Access(); got != AccessRecovery {
+		t.Fatalf("access %v, want AccessRecovery", got)
+	}
+	if got := c.(*Conn).Device(); got != rec.ID {
+		t.Fatalf("device %v, want %v", got, rec.ID)
+	}
+	_, err = n.Dial(t.Context(), rec.ID, SessionPort)
+	wantCode(t, err, CodeDeviceRemoved)
+
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if served(n, rec.ID) {
+		t.Fatal("recovery device is served after its session")
+	}
+	// A list that still holds the device keeps it spent.
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+	if served(n, rec.ID) {
+		t.Fatal("spent recovery device came back with the same list")
+	}
+	// A list without the device ends the entry, so a new list can start a new session.
+	if err := n.SetDevices(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+	if !served(n, rec.ID) {
+		t.Fatal("recovery device is not served after a list without it")
+	}
+}
+
+func TestRecoveryExpiresWithoutConnection(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	rec := memberDevice(t, 2, AccessRecovery)
+	eng.setLoaded(rec.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+	if !served(n, rec.ID) {
+		t.Fatal("recovery device is not served at first")
+	}
+	clock.fire()
+	if served(n, rec.ID) {
+		t.Fatal("recovery device without a connection is still served after RecoveryWait")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := n.Dial(ctx, rec.ID, SessionPort)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Dial to an expired recovery device: %v, want the context error", err)
+	}
+}
+
+func TestRecoveryConnectedIsNotExpired(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	rec := memberDevice(t, 2, AccessRecovery)
+	eng.setLoaded(rec.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := n.Dial(t.Context(), rec.ID, SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.fire()
+	if !served(n, rec.ID) {
+		t.Fatal("connected recovery device was removed by the timer")
+	}
+	if c.(*Conn).Conn.(*trackConn).closed.Load() {
+		t.Fatal("timer closed the recovery connection")
+	}
+}
+
+func TestRecoveryDialReservationAndErrors(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	rec := memberDevice(t, 2, AccessRecovery)
+	eng.setLoaded(rec.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var calls atomic.Int32
+	eng.mu.Lock()
+	eng.dialHook = func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			entered <- struct{}{}
+			<-gate
+			return nil, errors.New("first dial failed")
+		}
+		return newTrackConn(), nil
+	}
+	eng.mu.Unlock()
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := n.Dial(t.Context(), rec.ID, SessionPort)
+		first <- err
+	}()
+	<-entered
+	_, err := n.Dial(t.Context(), rec.ID, SessionPort)
+	wantCode(t, err, CodeDeviceRemoved)
+	close(gate)
+	if err := <-first; err == nil {
+		t.Fatal("first dial returned nil after the engine error")
+	}
+	// The failed dial released its reservation, so the next dial gets the one connection.
+	if _, err := n.Dial(t.Context(), rec.ID, SessionPort); err != nil {
+		t.Fatalf("dial after a failed dial: %v", err)
+	}
+}
+
+func TestRecoveryRemovedDuringDial(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	rec := memberDevice(t, 2, AccessRecovery)
+	eng.setLoaded(rec.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	conn := newTrackConn()
+	eng.mu.Lock()
+	eng.dialHook = func(context.Context, netip.AddrPort) (net.Conn, error) {
+		entered <- struct{}{}
+		<-gate
+		return conn, nil
+	}
+	eng.mu.Unlock()
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := n.Dial(t.Context(), rec.ID, SessionPort)
+		result <- err
+	}()
+	<-entered
+	eng.setLoaded(rec.NetworkKey, false)
+	if err := n.SetDevices(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	wantCode(t, <-result, CodeDeviceRemoved)
+	if !conn.closed.Load() {
+		t.Fatal("connection made for a removed device is still open")
+	}
+}
+
+func TestDialRemovedDeviceDuringDialIsClosed(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	conn := newTrackConn()
+	eng.mu.Lock()
+	eng.dialHook = func(context.Context, netip.AddrPort) (net.Conn, error) {
+		entered <- struct{}{}
+		<-gate
+		return conn, nil
+	}
+	eng.mu.Unlock()
+	result := make(chan error, 1)
+	go func() {
+		_, err := n.Dial(t.Context(), dev.ID, SessionPort)
+		result <- err
+	}()
+	<-entered
+	eng.setLoaded(dev.NetworkKey, false)
+	if err := n.SetDevices(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	wantCode(t, <-result, CodeDeviceRemoved)
+	if !conn.closed.Load() {
+		t.Fatal("connection to a removed device is still open")
+	}
+}
+
+func TestListenAdmitsOnlyListedDevices(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	member := memberDevice(t, 2, AccessMember)
+	joining := memberDevice(t, 3, AccessJoining)
+	recovery := memberDevice(t, 4, AccessRecovery)
+	stranger := memberDevice(t, 5, AccessMember)
+	if err := n.SetDevices(t.Context(), devicesOf(member, joining, recovery)); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := n.Listen(SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	addrOf := func(d Device) net.Addr {
+		a, err := d.TunnelAddress()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strAddr(netip.AddrPortFrom(a, 40000).String())
+	}
+	mk := func(remote net.Addr) *addrConn {
+		return &addrConn{trackConn: newTrackConn(), remote: remote}
+	}
+	refused := []*addrConn{
+		mk(addrOf(stranger)),           // not in the list
+		mk(addrOf(joining)),            // joining device on the session port
+		mk(strAddr("192.0.2.9:40000")), // not a tunnel address
+		mk(strAddr("pipe")),            // no address
+		mk(nil),                        // no remote address at all
+	}
+	accepted := mk(addrOf(member))
+	second := mk(addrOf(recovery))
+	again := mk(addrOf(recovery))
+	fl := eng.listener
+
+	for _, c := range refused {
+		fl.ch <- c
+	}
+	fl.ch <- accepted
+	got, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.(*Conn).Device() != member.ID {
+		t.Fatal("accepted connection has the wrong device")
+	}
+	for i, c := range refused {
+		if !c.closed.Load() {
+			t.Fatalf("refused connection %d is open", i)
+		}
+	}
+
+	fl.ch <- second
+	if _, err := ln.Accept(); err != nil {
+		t.Fatal(err)
+	}
+	fl.ch <- again // the second connection of a recovery device
+	fl.ch <- &addrConn{trackConn: newTrackConn(), remote: addrOf(member)}
+	if _, err := ln.Accept(); err != nil {
+		t.Fatal(err)
+	}
+	if !again.closed.Load() {
+		t.Fatal("second recovery connection is open")
+	}
+}
+
+func TestListenJoinPortAdmitsJoining(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	joining := memberDevice(t, 3, AccessJoining)
+	if err := n.SetDevices(t.Context(), devicesOf(joining)); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := n.Listen(JoinPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	a, err := joining.TunnelAddress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.listener.ch <- &addrConn{trackConn: newTrackConn(), remote: strAddr(netip.AddrPortFrom(a, 1).String())}
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.(*Conn).Access() != AccessJoining {
+		t.Fatalf("access %v, want AccessJoining", c.(*Conn).Access())
+	}
+}
+
+func TestListenErrors(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	_, err := n.Listen(80)
+	wantCode(t, err, CodeInvalidArgument)
+
+	eng.mu.Lock()
+	eng.listenErr = errors.New("port busy")
+	eng.mu.Unlock()
+	if _, err := n.Listen(SessionPort); err == nil {
+		t.Fatal("Listen returned nil after an engine error")
+	}
+
+	eng.mu.Lock()
+	eng.listenErr = nil
+	eng.mu.Unlock()
+	ln, err := n.Listen(SessionPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ln.Accept(); err == nil {
+		t.Fatal("Accept returned nil after the listener closed")
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = n.Listen(SessionPort)
+	wantCode(t, err, CodeNodeStopped)
+}
+
+func TestLocalReportsChanges(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	first, ch := n.Local()
+	if len(first.Addresses) != 0 {
+		t.Fatal("new node reports addresses")
+	}
+	same := Local{}
+	n.setLocal(same)
+	select {
+	case <-ch:
+		t.Fatal("channel closed for an unchanged value")
+	default:
+	}
+	addr := netip.MustParseAddrPort("198.51.100.1:41641")
+	n.setLocal(Local{Addresses: []netip.AddrPort{addr}})
+	select {
+	case <-ch:
+	default:
+		t.Fatal("channel not closed after a change")
+	}
+	got, _ := n.Local()
+	if len(got.Addresses) != 1 || got.Addresses[0] != addr {
+		t.Fatalf("local addresses %v", got.Addresses)
+	}
+	got.Addresses[0] = netip.AddrPort{}
+	again, _ := n.Local()
+	if again.Addresses[0] != addr {
+		t.Fatal("caller changed the stored addresses")
+	}
+}
+
+func TestPublishedListIsSortedAndRemovalsAreDetected(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &fakeClock{})
+	a := memberDevice(t, 9, AccessMember)
+	b := memberDevice(t, 2, AccessMember)
+	eng.setLoaded(a.NetworkKey, true)
+	eng.setLoaded(b.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(a, b)); err != nil {
+		t.Fatal(err)
+	}
+	if !served(n, a.ID) || !served(n, b.ID) {
+		t.Fatal("both devices should be served")
+	}
+	if compareIDs(b.ID, a.ID) >= 0 {
+		t.Fatal("compareIDs does not order the identifiers")
+	}
+	devs := sortedDevices(map[DeviceID]Device{a.ID: a, b.ID: b})
+	if devs[0].ID != b.ID {
+		t.Fatal("sortedDevices is not in identifier order")
+	}
+	removed := removedKeys(map[DeviceID]Device{a.ID: a, b.ID: b}, map[DeviceID]Device{b.ID: b})
+	if len(removed) != 1 || removed[0] != a.NetworkKey {
+		t.Fatalf("removedKeys = %v", removed)
+	}
+}
+
+func TestRecoveryTimerAfterCloseDoesNothing(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &fakeClock{}
+	n := startTestNode(t, eng, clock)
+	rec := memberDevice(t, 2, AccessRecovery)
+	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clock.fire()
+	waitDone(t, n)
+}
+
+func TestStartNodeRefusesMissingIdentity(t *testing.T) {
+	_, err := StartNode(t.Context(), NodeConfig{})
+	wantCode(t, err, CodeInvalidArgument)
+}
+
+func TestStartNodeClockDefaultsToSystem(t *testing.T) {
+	cfg := testNodeConfig(t, nil)
+	n, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) { return newFakeEngine(), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

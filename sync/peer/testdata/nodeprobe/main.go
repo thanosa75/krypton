@@ -1,0 +1,259 @@
+// Command nodeprobe runs two network nodes of one group through the relay regions
+// that it reads from a file, exchanges data, dials a device that is never loaded,
+// stops both nodes and writes the result as JSON to a second file.
+//
+// Inputs: the path of a JSON file with the relay regions (argument 1) and the path
+// of the result file (argument 2). Outputs: the result file; the exit status 1 when
+// the probe fails. It writes nothing to stdout or stderr, and its logger discards
+// everything. Calls: peer.Create, peer.StartNode and the node methods, and the
+// in-memory store below, which obeys S-1 to S-7 of peer.Store.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/thanosa75/krypton/sync/peer"
+)
+
+// probeTimeout bounds the whole probe.
+const probeTimeout = 3 * time.Minute
+
+// unloadedDialTimeout is how long the dial to a device that is never loaded may take.
+const unloadedDialTimeout = 3 * time.Second
+
+// result is what the probe writes to its result file.
+type result struct {
+	OK                bool     `json:"ok"`
+	Exchanged         bool     `json:"exchanged"`
+	Stopped           bool     `json:"stopped"`
+	UnloadedDialError string   `json:"unloaded_dial_error"`
+	Error             string   `json:"error,omitempty"`
+	TunnelAddresses   []string `json:"tunnel_addresses"`
+	ReportedAddresses []string `json:"reported_addresses"`
+}
+
+// memStore is a peer.Store in memory. It keeps the items of one group, stores all
+// items of a Put or none, never replaces an item, copies the values in and out,
+// and is safe for concurrent use.
+type memStore struct {
+	mu    sync.Mutex
+	items map[peer.Name][]byte
+}
+
+func newMemStore() *memStore {
+	return &memStore{items: map[peer.Name][]byte{}}
+}
+
+func (s *memStore) Put(_ context.Context, items []peer.Item) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range items {
+		if _, ok := s.items[it.Name]; ok {
+			return fmt.Errorf("%s: %w", it.Name.String(), peer.ErrExists)
+		}
+	}
+	for _, it := range items {
+		s.items[it.Name] = bytes.Clone(it.Bytes())
+	}
+	return nil
+}
+
+func (s *memStore) Get(_ context.Context, name peer.Name) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.items[name]
+	if !ok {
+		return nil, fmt.Errorf("%s: %w", name.String(), peer.ErrNotFound)
+	}
+	return bytes.Clone(v), nil
+}
+
+func main() {
+	if len(os.Args) != 3 {
+		os.Exit(2)
+	}
+	res := run(os.Args[1])
+	data, err := json.Marshal(res)
+	if err != nil {
+		os.Exit(1)
+	}
+	if err := os.WriteFile(os.Args[2], data, 0o600); err != nil {
+		os.Exit(1)
+	}
+	if !res.OK || !res.Stopped {
+		os.Exit(1)
+	}
+}
+
+// run performs the probe and returns its result. Errors go into the result, not to a stream.
+func run(regionsPath string) (res result) {
+	fail := func(err error) result {
+		res.Error = err.Error()
+		return res
+	}
+	data, err := os.ReadFile(regionsPath)
+	if err != nil {
+		return fail(err)
+	}
+	var regions []peer.RelayRegion
+	if err := json.Unmarshal(data, &regions); err != nil {
+		return fail(err)
+	}
+	dir, err := os.MkdirTemp("", "nodeprobe-")
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	idA, err := peer.Create(ctx, newMemStore(), 1)
+	if err != nil {
+		return fail(err)
+	}
+	idB, err := peer.Create(ctx, newMemStore(), 1)
+	if err != nil {
+		return fail(err)
+	}
+	cfg := func(id *peer.Identity) peer.NodeConfig {
+		return peer.NodeConfig{Identity: id, Dir: dir, Relays: regions, Logger: logger, Settings: peer.DefaultSettings()}
+	}
+	nodeA, err := peer.StartNode(ctx, cfg(idA))
+	if err != nil {
+		return fail(err)
+	}
+	nodeB, err := peer.StartNode(ctx, cfg(idB))
+	if err != nil {
+		_ = nodeA.Close()
+		return fail(err)
+	}
+	defer func() {
+		res.Stopped = nodeA.Close() == nil && nodeB.Close() == nil && res.Stopped
+	}()
+	res.Stopped = true
+
+	localA, err := waitLocal(ctx, nodeA)
+	if err != nil {
+		return fail(err)
+	}
+	localB, err := waitLocal(ctx, nodeB)
+	if err != nil {
+		return fail(err)
+	}
+	devA := deviceOf(idA, localA)
+	devB := deviceOf(idB, localB)
+	if err := nodeA.SetDevices(ctx, []peer.Device{devB}); err != nil {
+		return fail(err)
+	}
+	if err := nodeB.SetDevices(ctx, []peer.Device{devA}); err != nil {
+		return fail(err)
+	}
+
+	res.Exchanged = exchange(ctx, nodeA, nodeB, idB.DeviceID())
+	if !res.Exchanged {
+		return fail(fmt.Errorf("the nodes did not exchange data"))
+	}
+
+	// A device that no node has loaded: the dial must end with an error at its own deadline.
+	var unknown peer.DeviceID
+	if _, err := rand.Read(unknown[:]); err != nil {
+		return fail(err)
+	}
+	short, stop := context.WithTimeout(ctx, unloadedDialTimeout)
+	_, err = nodeA.Dial(short, unknown, peer.SessionPort)
+	stop()
+	if err == nil {
+		return fail(fmt.Errorf("dial to a device that is never loaded returned no error"))
+	}
+	res.UnloadedDialError = err.Error()
+
+	res.TunnelAddresses = []string{nodeA.Address().String(), nodeB.Address().String()}
+	for _, l := range []peer.Local{localA, localB} {
+		for _, ap := range l.Addresses {
+			res.ReportedAddresses = append(res.ReportedAddresses, ap.String())
+		}
+	}
+	res.OK = true
+	return res
+}
+
+// waitLocal waits until the node reports its discovery key and its home region.
+func waitLocal(ctx context.Context, n *peer.Node) (peer.Local, error) {
+	for {
+		l, changed := n.Local()
+		if l.DiscoveryKey != ([32]byte{}) && l.Region != 0 {
+			return l, nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return peer.Local{}, ctx.Err()
+		}
+	}
+}
+
+// deviceOf returns the record of the device as the other node needs it.
+func deviceOf(id *peer.Identity, l peer.Local) peer.Device {
+	var netKey [32]byte
+	copy(netKey[:], id.PublicKey(peer.KeyNetwork))
+	return peer.Device{
+		ID:           id.DeviceID(),
+		NetworkKey:   netKey,
+		DiscoveryKey: l.DiscoveryKey,
+		Region:       l.Region,
+		Addresses:    l.Addresses,
+		Access:       peer.AccessMember,
+	}
+}
+
+// exchange sends "ping" from a to b on the session port, and reports whether "pong" came back.
+func exchange(ctx context.Context, a, b *peer.Node, bID peer.DeviceID) bool {
+	ln, err := b.Listen(peer.SessionPort)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = ln.Close() }()
+	go serveOnce(ln)
+
+	conn, err := a.Dial(ctx, bID, peer.SessionPort)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(probeTimeout))
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		return false
+	}
+	reply := make([]byte, 4)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		return false
+	}
+	return string(reply) == "pong"
+}
+
+// serveOnce answers one "ping" with "pong" and closes the connection.
+func serveOnce(ln net.Listener) {
+	c, err := ln.Accept()
+	if err != nil {
+		return
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(probeTimeout))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "ping" {
+		return
+	}
+	_, _ = c.Write([]byte("pong"))
+}

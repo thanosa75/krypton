@@ -2,19 +2,19 @@
 
 | | |
 |---|---|
-| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md) |
-| Specification version | 2 |
+| Status | version 2 **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md); the changes of version 3 come from KR-143 and are not reviewed |
+| Specification version | 3 |
 | Date | 2026-12-29 |
-| Story | KR-024, reviewed under KR-025 |
+| Story | KR-024, reviewed under KR-025; version 3 from KR-143 |
 | Test vectors | `doc/vectors/network.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file and checks this document |
 | Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, in `PEER_GROUPS_SPEC.md`. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
 
 ## 0. Scope, status and conventions
 
-This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The rest is planned behaviour. The external security review (SEC-V13) follows in phase 5.
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). Since KR-143, `sync/peer` also runs the network node of each group, with its control server inside the app (N-41), its packet filter (N-05) and its destination policy (N-42). Sessions, joining and the relay order are planned behaviour. The external security review (SEC-V13) follows in phase 5.
 
 - Every number is a proposed value.
-- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. None is verified.
+- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. Table 15 gives the results of the tests of KR-143 for B-03 to B-07. The other assumptions are not verified.
 - The review accepts the working answers to Q-08, Q-20, Q-24, Q-29 and Q-36 that `doc/stories/README.md` records, until the owner confirms them (B-11).
 
 Conventions:
@@ -44,7 +44,7 @@ Table 1. Terms.
 
 **N-02** The contact address of a device is the X25519 public key of the private key `derive(session part, contact-relay-key, device identifier)`. The device listens at this address in each of its three relay regions (section 5). A locked device can compute it, because it needs only the session part (`PEER_SPEC.md`, P-46).
 
-**N-03** The tunnel address of a device is its address inside the network of the group. It has 16 bytes. The first 6 bytes are `fd 7a 11 5c a1 e0`, the prefix of `fd7a:115c:a1e0::/48`. The last 10 bytes are the first 10 bytes of `derive(network public key, tunnel-address, device identifier)`. That `tsnet` v1.106.8 uses this prefix is NOT VERIFIED (B-05). The tunnel carries no IPv4 traffic.
+**N-03** The tunnel address of a device is its address inside the network of the group. It has 16 bytes. The first 6 bytes are `fd 7a 11 5c a1 e0`, the prefix of `fd7a:115c:a1e0::/48`. The last 10 bytes are the first 10 bytes of `derive(network public key, tunnel-address, device identifier)`. The node of KR-143 runs with an address of this form, and two nodes exchange data on it in `TestNodesConnect` (B-05). That `tsnet` uses no other address for the node is not verified. The tunnel carries no IPv4 traffic.
 
 **N-04** A received device record whose tunnel address is not the one computed from its network key and identifier is refused.
 
@@ -200,7 +200,7 @@ A person who holds the code can also occupy the temporary address first. The pro
    - **removed** device: it checks the signature and then handles the device as N-25 sets out. Apart from the exception of N-25, it answers only with `REMOVAL`.
 5. Only after the checks of the first two cases does the receiver give the device to its node. A removed device is given to a node only under the exception of N-25.
 
-**N-25** Removed device. A removed device is not given to a node, and its open connections end (KR-143 criterion 3), except in the recovery session of the exception below. It learns of the removal through the exchange of steps 1 to 4:
+**N-25** Removed device. A removed device is not given to a node, and its open connections end within `RemovalClose`, 10 s (KR-143 criterion 3), except in the recovery session of the exception below. It learns of the removal through the exchange of steps 1 to 4:
 
 1. It introduces itself at the contact address of the old key number.
 2. An informed device first verifies the record signature of the `INTRODUCTION` with the transport key that it holds for the removed device, from the earlier member list or a valid signed addition. If the signature does not fit, or if it holds no such key, it drops the message without an answer (N-21). This check applies on a relay and on the local network. The record is not applied.
@@ -219,7 +219,7 @@ Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another 
 - The `INTRODUCTION` carries a recovery attachment: a count of 1 byte (1 to 7 links), then n × 8,539 bytes of links, then the 1,952-byte transport public key of the sender. Its length is 1 + n × 8,539 + 1,952 bytes, which is 10,492 to 61,726 bytes. A signed addition is 9,760 to 9,860 bytes, so the length tells the two apart. A length that does not match its count is dropped (N-21). The largest such message is 65,487 bytes (N-22).
 - The receiver checks, in this order: the SHA-256 hash of the transport key is the identifier in the record (P-03 of `PEER_SPEC.md`); the record signature fits that key; the links connect to a link that it holds and form a valid chain (G-04, G-10); the chain wins against its own chain (G-10); and the sender is in its member list, in `removed devices`, or is the administering device of the last link of that chain.
 - If all checks hold, the receiver gives the sender to its node for `krypton-recovery` only, and answers with `INTRODUCTION_ANSWER`. The links are not applied yet. That happens only in the recovery session, together with a base.
-- When the recovery session ends, or after 60 s without one, the receiver removes the sender from its node, unless the list now in force contains it.
+- When the recovery session ends, or after `RecoveryWait`, 60 s, without one, the receiver removes the sender from its node, unless the list now in force contains it.
 - If a check fails, a removed device whose record signature fits gets `REMOVAL`, as in step 3. Every other sender gets no answer.
 - The sender gives the receiver to its own node for this session only, after it has checked the signature of the answer with the transport key that it holds.
 - Two devices with no common session part cannot meet this way. Such a device joins again (N-23).
@@ -324,9 +324,13 @@ Table 11. Requests of the control server.
 
 Every other request, for example for DNS, certificates, SSH, health, tailnet lock, client update, or log and audit upload, gets HTTP 404. The control server reports the method and the path to the logger of the caller, without content.
 
-The list is complete by rule. A request that is missing from it shows up in the tests of KR-143 with real nodes. The list comes from general knowledge of the control protocol. It was not checked against `tsnet` v1.106.8 (B-03).
+Differences from Table 11: none. In `TestEnginesConnect` each node asked only for the four paths of this table, and each path was asked at least once (B-03). That test ends before the keep-alive of 50 s, so the keep-alive as `tsnet` sends it is not verified. Logout at close is not verified.
 
-**N-42** One function opens every connection to the ordinary network, both those of `tsnet` and those that `peer` opens itself (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off.
+Implementation (KR-143, `sync/peer/control.go`). The node reaches the server in memory. `tsnet` dials the control address through `SystemDial`, and each dial becomes a `net.Pipe` that the server accepts. No socket is opened, so no other program can reach the server. A control connection whose machine key is not the expected one is refused (`TestControlRefusesWrongMachineKey`). Limits: a request body of 1 MiB; an answer frame of 16 MiB; headers of 64 KiB; 10 s to read the headers; 10 s for the Noise handshake; 16 connections at once; 32 HTTP/2 streams for each connection. A panic in a handler gives status 500 and one log line without its values.
+
+The list is complete by rule. A request that is missing from it gets HTTP 404 and is logged, so a test of real nodes shows it. The list comes from general knowledge of the control protocol and from the tests that run `tsnet` v1.106.8 (B-03).
+
+**N-42** One function opens every connection to the ordinary network, both those of `tsnet` and those that `peer` opens itself (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off. The paragraph after Table 12 says which connections of `tsnet` the function covers now.
 
 Table 12. Destinations allowed by the function of N-42.
 
@@ -341,6 +345,12 @@ Table 12. Destinations allowed by the function of N-42.
 | Log and control servers of Tailscale, and everything else | No. Refused with an error |
 
 A tunnel address is dialled only after the device record has been loaded. Until then the call waits. It never goes to the ordinary network.
+
+Implementation (KR-143, `sync/peer/netpolicy.go` and `sync/peer/engine.go`). The one function is `netPolicy.dial`. `tsnet` reaches it through its `SystemDial` hook, for each host-network dial except the control address. The hook asks the policy with the purpose of a relay, so only relays of the list pass there. Device addresses, the list address, multicast and the router are refused on that hook. Tunnel addresses are refused everywhere. The engine dials tunnel addresses with the netstack dialer, and it refuses any address outside `fd7a:115c:a1e0::/48` before it dials.
+
+The `SystemDial` doc comment of `tsnet` v1.106.8 says that DERP and WireGuard traffic does not use this hook. No other public hook for the UDP sockets was found (B-07). For those connections the destinations are limited only by what the control server gives the node: the relays of the list, the device addresses, no default relays, and the features of Table 11 switched off. So Table 12 is not fully enforced for `tsnet`. GAP-57 records this.
+
+The traced test `TestOrdinaryNetworkDestinations` runs a normal program under ptrace. It runs on Linux amd64 only, with the build tag `integration && linux && amd64`. It records the destinations of connect, sendto, sendmsg and sendmmsg, and it checks three things: that every destination is allowed (the relay, the addresses that the nodes reported, the local router and multicast), that no tunnel address is recorded, and that the program writes nothing to stdout or stderr. It also checks that the relay was seen. The test does not show that the policy function was called for any destination.
 
 **N-43** The settings of `peer` are fields of one settings value. Table 13 gives their defaults. The value is defined once, in `peer`. The constructor accepts other values and a clock, so that a test can change each value. The app does not offer the settings to users.
 
@@ -365,6 +375,9 @@ Table 13. Settings of `peer`, with the proposed defaults. A test checks each row
 | `RelayRate` | 256 KiB/s | Traffic of one group through the relays (N-47) |
 | `RelayWindow` | 10 s | Window over which `RelayRate` is measured (N-47) |
 | `AppName` | empty | Name sent to a relay (N-45) |
+| `RemovalClose` | 10 s | Open connections to a removed device end within this time (KR-143, criterion 3) |
+| `NodeStop` | 5 s | Sockets and goroutines of a node close within this time after a cancel (KR-143, criterion 6) |
+| `RecoveryWait` | 60 s | Wait for a recovery session of N-25 that has no connection yet, before the device is removed again |
 
 **N-44** Three settings answer criterion 4 of KR-024, each with a value that a test can change:
 
@@ -428,21 +441,21 @@ The other choice is an own list. The administering device changes the list addre
 
 Table 15. Assumptions that have not been verified. Each choice is behind the settings of Table 13, or behind the small interface around `tsnet` (GAP-38).
 
-| No. | Assumption | Trial or test | What changes if it is wrong |
-|---|---|---|---|
-| B-01 | Bonjour works with this service type, with a random host name and with own TXT fields, on macOS and Windows | KR-006 | Local discovery needs another form of announcement (section 6) |
-| B-02 | Inbound TCP on the local network passes the firewall | KR-006 | The local connection fails. Relays remain |
-| B-03 | The requests of Table 11 are all that the node makes, and the keep-alive of 50 s works | KR-007, tests of KR-143 | Joining or the control channel fails. A request that is missing from the list gets HTTP 404 |
-| B-04 | The node reports a discovery key that other devices need | KR-007, tests of KR-143 | The devices cannot find each other's node |
-| B-05 | A tunnel works with IPv6 only and with the addresses of N-03 | KR-007, tests of KR-143 | The addressing of section 1 changes |
-| B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change |
-| B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 | Some connection bypasses the limit on destinations |
-| B-08 | The relays accept the app, the 256 KiB/s limit and the waits of N-46 | KR-008, deferred | The settings change. The fallback of N-50 is used |
-| B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes |
-| B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version |
-| B-11 | The owner answers Q-08, Q-20, Q-24, Q-29 and Q-36 as recorded in `doc/stories/README.md` | Owner decision | Sections 2, 4, 5, 7 and 8 change |
+| No. | Assumption | Trial or test | What changes if it is wrong | Result of the tests of KR-143 |
+|---|---|---|---|---|
+| B-01 | Bonjour works with this service type, with a random host name and with own TXT fields, on macOS and Windows | KR-006 | Local discovery needs another form of announcement (section 6) | Not run. Local discovery is not built yet |
+| B-02 | Inbound TCP on the local network passes the firewall | KR-006 | The local connection fails. Relays remain | Not run |
+| B-03 | The requests of Table 11 are all that the node makes, and the keep-alive of 50 s works | KR-007, tests of KR-143 | Joining or the control channel fails. A request that is missing from the list gets HTTP 404 | Partly verified. `TestEnginesConnect`: the node asked only for the four paths of Table 11, and each was asked at least once. Not verified: the keep-alive as `tsnet` sends it, and logout at close |
+| B-04 | The node reports a discovery key that other devices need | KR-007, tests of KR-143 | The devices cannot find each other's node | Partly verified. `TestEnginesConnect` and `TestNodesConnect`: the nodes report their discovery keys and connect. Not verified: whether the path is direct or through a relay. `TestNodesConnectThroughRelay` does not record the path |
+| B-05 | A tunnel works with IPv6 only and with the addresses of N-03 | KR-007, tests of KR-143 | The addressing of section 1 changes | Partly verified. `TestNodesConnect` and `TestEnginesConnect` exchange data on the IPv6 address of N-03. `TestControlFirstAnswerHoldsOwnNodeDevicesAndFilter`: the control server sends no IPv4 address. Not verified: that `tsnet` adds no IPv4 address itself |
+| B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change | Not verified. All tests use one region with one relay |
+| B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 | Some connection bypasses the limit on destinations | Not confirmed. The `SystemDial` doc comment says that DERP and WireGuard do not use it, and no other public hook was found. `TestOrdinaryNetworkDestinations` (Linux amd64 only) passed, and every recorded destination was allowed. Not verified on macOS and Windows |
+| B-08 | The relays accept the app, the 256 KiB/s limit and the waits of N-46 | KR-008, deferred | The settings change. The fallback of N-50 is used | Not run. KR-008 is deferred |
+| B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes | Not verified |
+| B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version | Not verified |
+| B-11 | The owner answers Q-08, Q-20, Q-24, Q-29 and Q-36 as recorded in `doc/stories/README.md` | Owner decision | Sections 2, 4, 5, 7 and 8 change | Owner decision. Not made in KR-143 |
 
-The review accepts B-01 to B-11 in R-20 until the trials, the tests and the owner decisions are done. None is verified.
+The review accepts B-01 to B-11 in R-20 until the trials, the tests and the owner decisions are done. The results of the tests of KR-143 are in the last column. Every other assumption is not verified.
 
 ## 11. Test vectors
 
@@ -531,4 +544,4 @@ Checks against related stories:
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
-Nothing in this document has been tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
+The tests of KR-143 in `sync/peer` check the obligations N-03, N-05, N-25, N-41 and N-42 and the settings of Table 13. The integration tests named in Table 15 run real nodes. Table 15 gives the result for each assumption. The rest of this document is not tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.

@@ -6,7 +6,7 @@ For anyone who changes this repository, people and coding agents alike. Each rul
 ## 1. Overview
 
 Krypton is a planned password vault that syncs between the devices of a group. State on 2026-12-29: **design**, followed by a first Go module, `sync/`,
-which has no protocol code yet. The repository holds the plan, 132 user stories, a press kit, a static landing page, that module, the generator of test
+which holds the identity and key code of `peer` and the network node of each group, but no session protocol yet. The repository holds the plan, 132 user stories, a press kit, a static landing page, that module, the generator of test
 vectors in `doc/vectors`, a second program in `doc/recheck` that recalculates the vectors from the text of the specifications, and the checks described here. It has no npm project, no container image and no deployment.
 
 | Path | Content |
@@ -16,7 +16,7 @@ vectors in `doc/vectors`, a second program in `doc/recheck` that recalculates th
 | `doc/recheck/` | Go module, standard library only, that recalculates the test vectors from the text of the specifications; run `go run .` there after a change |
 | `site/` | Landing page: static HTML and CSS, not published |
 | `press-kit/` | Logos, icons, colours and facts |
-| `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code |
+| `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`; `peer` has the identity, key and network node code, and no session protocol yet |
 | `dev/`, `Makefile` | Checks, used by the hooks and by CI |
 | `.claude/skills/dark-factory/` | Runs stories or whole phases, in parallel, up to merged pull requests |
 
@@ -158,7 +158,7 @@ Only what no hook checks:
 | [doc/GAPS.md](doc/GAPS.md) | Known gaps and the rule for each |
 | [doc/PEER_SPEC.md](doc/PEER_SPEC.md) | Identities, sessions and keys of `peer`; version 2, reviewed in KR-025 |
 | [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery of `peer`; version 2, reviewed in KR-025 |
-| [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and use of relays of `peer`; version 2, reviewed in KR-025 |
+| [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and use of relays of `peer`; version 3; version 2 reviewed in KR-025, version 3 from KR-143, not reviewed |
 | [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md) | Review record of the three `peer` specifications, with the findings; closed |
 | [doc/WALKTHROUGH.md](doc/WALKTHROUGH.md) | Processes step by step |
 | [doc/SCREENS.md](doc/SCREENS.md) | The 54 approved screens |

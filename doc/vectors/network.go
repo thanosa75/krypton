@@ -26,7 +26,7 @@ import (
 
 const (
 	networkSpecPath    = "doc/PEER_NETWORK_SPEC.md"
-	networkSpecVersion = 2
+	networkSpecVersion = 3
 
 	joinCodeVersion    = 1
 	joinCodeLength     = 21
