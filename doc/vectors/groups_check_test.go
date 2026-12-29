@@ -1645,7 +1645,7 @@ func signLink(seed []byte, l link) ([]byte, error) {
 // TestRecoveryRemovedLimits checks the rules that shorten the removed devices of R-23.
 func TestRecoveryRemovedLimits(t *testing.T) {
 	device := func(i int, person byte) removedDevice {
-		return removedDevice{Device: pattern(byte(i), identifierLength), Person: pattern(person, personLength)}
+		return removedDevice{Device: pattern(byte(i&0xff), identifierLength), Person: pattern(person, personLength)}
 	}
 	ids := func(list []removedDevice) []byte {
 		var out []byte
@@ -1703,7 +1703,7 @@ func TestRecoveryRemovedLimits(t *testing.T) {
 // more than 256 identifiers stay distinct.
 func numberedID(i int) []byte {
 	id := make([]byte, identifierLength)
-	binary.BigEndian.PutUint16(id, uint16(i))
+	binary.BigEndian.PutUint16(id, uint16(i&0xffff))
 	return id
 }
 
@@ -1751,7 +1751,7 @@ func TestRecoveryRemovedBaseChecks(t *testing.T) {
 func TestRecoveryAttachment(t *testing.T) {
 	const transportLen = 1952
 	attachment := func(n int) []byte {
-		return append(append([]byte{byte(n)}, zeros(n*linkSignedLength)...), zeros(transportLen)...)
+		return append(append([]byte{byte(n & 0xff)}, zeros(n*linkSignedLength)...), zeros(transportLen)...)
 	}
 	for n, want := range map[int]int{1: 10_492, 7: 61_726} {
 		if got := len(attachment(n)); got != want {
