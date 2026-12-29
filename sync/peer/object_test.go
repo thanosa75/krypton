@@ -451,3 +451,118 @@ func TestParseBaseHead(t *testing.T) {
 		t.Error("a short body was accepted")
 	}
 }
+
+// TestBaseWithVectorVaultMatchesVector adds the shared vault of the vector base to fixtureBase, and checks that
+// the result is the body of the vector byte for byte. The vault is vault 0x71..0x80 at key number 1, not pending,
+// with editors for the people 0xf1..0x00 and 0xf3..0x02.
+func TestBaseWithVectorVaultMatchesVector(t *testing.T) {
+	b := fixtureBase(t)
+	b.vaults = []sharedVault{{
+		id:        pattern(0x71, vaultLength),
+		keyNumber: 1,
+		access: []vaultAccess{
+			{person: pattern(0xf1, personLength), role: RoleEditor},
+			{person: pattern(0xf3, personLength), role: RoleEditor},
+		},
+	}}
+	body, err := b.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := vectorBytes(t, "groups.json", "base", "body"); !bytes.Equal(body, want) {
+		t.Error("the base with the vector's shared vault differs from the vector")
+	}
+}
+
+// TestBaseEncodeRefusesNewFields changes one field of a base that uses every list, and checks that encode refuses
+// each violated rule of section 3.3 with CodeInvalidArgument. The ok cases are the limits that are allowed.
+func TestBaseEncodeRefusesNewFields(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*baseBody)
+		ok     bool
+	}{
+		{name: "vector base without relay list address", mutate: func(b *baseBody) { b.relayListAddress = "" }, ok: true},
+		{name: "relay list address of 200 bytes", mutate: func(b *baseBody) {
+			b.relayListAddress = "https://" + strings.Repeat("a", maxRelayListAddress-8)
+		}, ok: true},
+		{name: "relay list address of 201 bytes", mutate: func(b *baseBody) {
+			b.relayListAddress = "https://" + strings.Repeat("a", maxRelayListAddress-7)
+		}},
+		{name: "relay list address without https", mutate: func(b *baseBody) { b.relayListAddress = "http://relay.example.test" }},
+		{name: "vault identifier of 15 bytes", mutate: func(b *baseBody) { b.vaults[0].id = b.vaults[0].id[:15] }},
+		{name: "vault key number 0", mutate: func(b *baseBody) { b.vaults[0].keyNumber = 0 }},
+		{name: "vault access person of 15 bytes", mutate: func(b *baseBody) { b.vaults[0].access[0].person = b.vaults[0].access[0].person[:15] }},
+		{name: "vault access role 0", mutate: func(b *baseBody) { b.vaults[0].access[0].role = 0 }},
+		{name: "vault access role 3", mutate: func(b *baseBody) { b.vaults[0].access[0].role = 3 }},
+		{name: "vault access not ascending", mutate: func(b *baseBody) {
+			a := b.vaults[0].access
+			a[0], a[1] = a[1], a[0]
+		}},
+		{name: "65 vault access entries", mutate: func(b *baseBody) {
+			var access []vaultAccess
+			for i := range byte(maxAccess + 1) {
+				access = append(access, vaultAccess{person: pattern(i, personLength), role: RoleReader})
+			}
+			b.vaults[0].access = access
+		}},
+		{name: "shared vaults not ascending", mutate: func(b *baseBody) {
+			second := sharedVault{id: pattern(0xb1, vaultLength), keyNumber: 1}
+			b.vaults = []sharedVault{second, b.vaults[0]}
+		}},
+		{name: "65 shared vaults", mutate: func(b *baseBody) {
+			var vaults []sharedVault
+			for i := range byte(maxSharedVaults + 1) {
+				vaults = append(vaults, sharedVault{id: pattern(i, vaultLength), keyNumber: 1})
+			}
+			b.vaults = vaults
+		}},
+		{name: "removed devices not ascending", mutate: func(b *baseBody) {
+			second := removedDevice{id: DeviceID(pattern(0xc1, identifierLength)), person: pattern(0xf3, personLength), recordSigning: pattern(0x31, signingPublicKeyLength), lastRecord: 3}
+			b.removed = []removedDevice{second, b.removed[0]}
+		}},
+		{name: "257 removed devices", mutate: func(b *baseBody) {
+			var removed []removedDevice
+			for i := range uint16(maxRemoved + 1) {
+				id := DeviceID{}
+				binary.BigEndian.PutUint16(id[:], i)
+				removed = append(removed, removedDevice{id: id, person: pattern(0xf3, personLength), recordSigning: pattern(0x31, signingPublicKeyLength)})
+			}
+			b.removed = removed
+		}},
+		{name: "removed device person of 15 bytes", mutate: func(b *baseBody) { b.removed[0].person = b.removed[0].person[:15] }},
+		{name: "removed device record-signing key short", mutate: func(b *baseBody) {
+			b.removed[0].recordSigning = b.removed[0].recordSigning[:signingPublicKeyLength-1]
+		}},
+		{name: "cut-offs not ascending", mutate: func(b *baseBody) {
+			b.cutoffs[0], b.cutoffs[1] = b.cutoffs[1], b.cutoffs[0]
+		}},
+		{name: "cut-off vault of 15 bytes", mutate: func(b *baseBody) { b.cutoffs[0].vault = b.cutoffs[0].vault[:15] }},
+		{name: "cut-off resumes at its last record", mutate: func(b *baseBody) { b.cutoffs[0].resume = b.cutoffs[0].lastRecord }},
+		{name: "513 cut-offs", mutate: func(b *baseBody) {
+			var cutoffs []vaultCutoff
+			for i := range uint16(maxCutoffs + 1) {
+				vault := make([]byte, vaultLength)
+				binary.BigEndian.PutUint16(vault, i)
+				cutoffs = append(cutoffs, vaultCutoff{vault: vault, lastRecord: 1, resume: 2})
+			}
+			b.cutoffs = cutoffs
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := fixtureSharedBase(t)
+			tt.mutate(&b)
+			_, err := b.encode()
+			if tt.ok {
+				if err != nil {
+					t.Fatalf("encode = %v, want no error", err)
+				}
+				return
+			}
+			if codeOf(err) != CodeInvalidArgument {
+				t.Fatalf("encode = %v, want %s", err, CodeInvalidArgument)
+			}
+		})
+	}
+}

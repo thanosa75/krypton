@@ -564,7 +564,7 @@ func TestCancelledCallDoesNotWaitForDownload(t *testing.T) {
 // TestDocumentsNameTheLimits checks that the specification and the decisions state the limits that the code uses.
 func TestDocumentsNameTheLimits(t *testing.T) {
 	n29 := docLine(t, "PEER_NETWORK_SPEC.md", "**N-29** ")
-	if want := fmt.Sprintf("0 to %d bytes", maxRelayListAddressBytes); !strings.Contains(n29, want) {
+	if want := fmt.Sprintf("0 to %d bytes", maxRelayListAddress); !strings.Contains(n29, want) {
 		t.Fatalf("N-29 does not contain %q", want)
 	}
 	vd52 := docLine(t, "DECISIONS.md", "| VD-52 |")
@@ -681,7 +681,7 @@ func TestRefusedAddressesCauseNoConnection(t *testing.T) {
 		{"user information", "https://user:secret@example.com/list.json"},
 		{"fragment", "https://example.com/list.json#part"},
 		{"one byte over the limit", "https://example.com/" +
-			strings.Repeat("a", maxRelayListAddressBytes+1-len("https://example.com/"))},
+			strings.Repeat("a", maxRelayListAddress+1-len("https://example.com/"))},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -707,9 +707,9 @@ func TestRefusedAddressesCauseNoConnection(t *testing.T) {
 
 func TestAddressOf200BytesIsAccepted(t *testing.T) {
 	h := newHarness(t)
-	address := "https://example.com/" + strings.Repeat("a", maxRelayListAddressBytes-len("https://example.com/"))
-	if len(address) != maxRelayListAddressBytes {
-		t.Fatalf("address has %d bytes, want %d", len(address), maxRelayListAddressBytes)
+	address := "https://example.com/" + strings.Repeat("a", maxRelayListAddress-len("https://example.com/"))
+	if len(address) != maxRelayListAddress {
+		t.Fatalf("address has %d bytes, want %d", len(address), maxRelayListAddress)
 	}
 	r := h.open(t, &memStore{})
 	if err := r.SetAddress(t.Context(), address); err != nil {

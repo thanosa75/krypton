@@ -8,8 +8,9 @@ package peer
 // error.go. Calls: the store through readItem, readItemMax, putItems and deleteItem
 // in store.go; identity.go (newIdentityKeys, identityItems, Load, publicHalf);
 // derive.go (sessionPart, keyCheck, recoveryPublicKeys); object.go (createLink,
-// baseBody, signObject, openObject, objectDigest); kit.go (encodeKitText,
-// decodeKitText). Nothing here writes to a log.
+// baseBody, signObject, openObject, objectDigest); decode.go (parseLink, parseObject);
+// memberlist.go (newListState, merge); grouplist.go (decodeChanges, Apply through the
+// list of the Group); kit.go (encodeKitText, decodeKitText). Nothing here writes to a log.
 //
 // GAP-17: the seeds, the group key and the recovery secret are overwritten after
 // use. Copies inside crypto/mldsa, copies made by the garbage collector, and
@@ -17,9 +18,9 @@ package peer
 // by this package.
 //
 // A group is complete or absent: CreateGroup stores its 16 items in one Put (S-2).
-// LoadGroup accepts only a group that this device created, with one create link
-// and one first base. Devices that join a group, and longer chains of links and
-// bases, come with KR-031 and later stories.
+// LoadGroup accepts a group that this device created, with one create link, the
+// base in force and the stored changes of its member list. Devices that join a
+// group come with KR-035, and handover and recovery links with KR-040 to KR-042.
 
 import (
 	"bytes"
@@ -48,6 +49,7 @@ var (
 	errSessionPart     = errors.New("group key does not give the stored session part")
 	errGroupSigningKey = errors.New("group signing seed does not give the public key of the link")
 	errRecoveryKeys    = errors.New("recovery secret does not give the public keys of the link")
+	errBaseNotInForce  = errors.New("no base is in force")
 )
 
 // GroupID identifies a group: the digest of its create link (G-04). It is shown as 64 lowercase hexadecimal digits.
@@ -67,9 +69,9 @@ type GroupOptions struct {
 }
 
 // Group is one group as this device knows it: its identifier, the identity of
-// this device, the signed create link and the signed first base. A Group holds
-// no secret. It is immutable after CreateGroup or LoadGroup and safe for
-// concurrent use. The methods read the store again, so that locking takes effect at once.
+// this device, the signed create link and the member list in force. A Group holds
+// no secret. The member list changes only through Apply, and the methods are safe
+// for concurrent use. The methods read the store again, so that locking takes effect at once.
 //
 // The group key, the group signing seed and the entry part are never returned.
 // The recovery text (KitText) is the only printable secret, and only until the kit is checked.
@@ -79,7 +81,7 @@ type Group struct {
 	identity   *Identity
 	link       createLink
 	signedLink []byte
-	base       []byte
+	list       *groupList
 }
 
 // recoveryName names the recovery secret, which is OnlyOpen and is absent once the kit is checked.
@@ -87,6 +89,7 @@ var (
 	recoveryName = Name{Key: KeyRecovery}
 	linkName     = Name{Key: KeyLink, Public: true}
 	baseName     = Name{Key: KeyBase, Public: true}
+	changesName  = Name{Key: KeyChanges, Public: true}
 )
 
 // CreateGroup makes a new group with this device as its only member and its admin.
@@ -204,6 +207,11 @@ func createGroup(ctx context.Context, store Store, options GroupOptions, random 
 		return nil, err
 	}
 
+	list, err := firstList(groupID, linkBody, signedBase)
+	if err != nil {
+		return nil, err
+	}
+
 	items := identityItems(firstKeyNumber, seeds, public)
 	items = append(items,
 		Item{Name: nameOf(KeyGroup, false, firstKeyNumber), Availability: OnlyOpen, value: groupKey},
@@ -222,8 +230,27 @@ func createGroup(ctx context.Context, store Store, options GroupOptions, random 
 		identity:   identity,
 		link:       link,
 		signedLink: signedLink,
-		base:       signedBase,
+		list:       &groupList{state: list},
 	}, nil
+}
+
+// firstList returns the member list of a new group: the create link and its first base, which
+// must both be accepted (M-1 to M-13). The changes item is not written for a new group.
+func firstList(groupID GroupID, linkBody, signedBase []byte) (*listState, error) {
+	link, err := parseLink(linkBody)
+	if err != nil {
+		return nil, err
+	}
+	first, err := parseObject(ObjectBase, signedBase)
+	if err != nil {
+		return nil, err
+	}
+	id := [identifierLength]byte(groupID)
+	state, _, err := newListState(id, id, *link).merge([]*signedObject{first})
+	if err != nil {
+		return nil, err
+	}
+	return state, nil
 }
 
 // checkOptions checks the options of CreateGroup before any random byte is read.
@@ -289,31 +316,40 @@ func LoadGroup(ctx context.Context, store Store) (*Group, error) {
 		return nil, mismatchError(linkName, err)
 	}
 	groupID := GroupID(objectDigest(labelSignLink, linkBody))
+	groupLink, err := parseLink(linkBody)
+	if err != nil {
+		return nil, mismatchError(linkName, err)
+	}
 
 	baseSigned, err := readItemMax(ctx, store, baseName, maxBaseSigned)
 	if err != nil {
 		return nil, err
 	}
-	baseBytes, err := openObject(link.groupSigning, labelSignBase, baseSigned)
+	base, err := parseObject(ObjectBase, baseSigned)
 	if err != nil {
 		return nil, mismatchError(baseName, err)
 	}
-	head, err := parseBaseHead(baseBytes)
-	if err != nil {
-		return nil, mismatchError(baseName, err)
-	}
+	head := base.base.head
 	if [identifierLength]byte(groupID) != head.group || [identifierLength]byte(groupID) != head.link {
 		return nil, mismatchError(baseName, errBaseOtherGroup)
 	}
+	if err := base.verify(link.groupSigning); err != nil {
+		return nil, mismatchError(baseName, err)
+	}
 
 	// The identity is checked by Load. Only the admin of the link may be loaded here:
-	// devices that join a group come with later stories (KR-031 and after).
+	// devices that join a group come with KR-035.
 	identity, err := Load(ctx, store, head.keyNumber)
 	if err != nil {
 		return nil, err
 	}
 	if identity.DeviceID() != link.admin {
 		return nil, mismatchError(linkName, errNotAdmin)
+	}
+
+	list, err := loadList(ctx, store, groupID, *groupLink, base)
+	if err != nil {
+		return nil, err
 	}
 
 	session, err := readItem(ctx, store, nameOf(KeySessionPart, false, head.keyNumber), sessionPartLength)
@@ -338,8 +374,42 @@ func LoadGroup(ctx context.Context, store Store) (*Group, error) {
 		identity:   identity,
 		link:       link,
 		signedLink: linkSigned,
-		base:       baseSigned,
+		list:       &groupList{state: list},
 	}, nil
+}
+
+// loadList returns the member list in force: the base, merged with the stored changes in
+// one call. A missing changes item means that no change was applied since the base (L-5).
+// A merge error is blamed on the changes item when the base alone merges, and on the base otherwise.
+func loadList(ctx context.Context, store Store, groupID GroupID, link groupLink, base *signedObject) (*listState, error) {
+	id := [identifierLength]byte(groupID)
+	raw, err := readItemMax(ctx, store, changesName, maxStoredChanges)
+	switch codeOf(err) {
+	case "":
+	case CodeKeyMissing:
+		raw = nil
+	default:
+		return nil, err
+	}
+	objects := []*signedObject{base}
+	if raw != nil {
+		changes, err := decodeChanges(raw)
+		if err != nil {
+			return nil, mismatchError(changesName, err)
+		}
+		objects = append(objects, changes...)
+	}
+	state, _, err := newListState(id, id, link).merge(objects)
+	if err != nil {
+		if _, _, baseErr := newListState(id, id, link).merge([]*signedObject{base}); baseErr != nil {
+			return nil, mismatchError(baseName, baseErr)
+		}
+		return nil, mismatchError(changesName, err)
+	}
+	if state.base == nil {
+		return nil, mismatchError(baseName, errBaseNotInForce)
+	}
+	return state, nil
 }
 
 // loadOpenSecrets checks the group key, the group signing seed and the recovery
@@ -431,12 +501,18 @@ func (g *Group) SignedLink() []byte {
 	return bytes.Clone(g.signedLink)
 }
 
-// SignedBase returns a copy of the signed first base of the group, the first member list, or nil for a nil or zero Group.
+// SignedBase returns a copy of the signed base in force, the base of the member list, or nil
+// for a nil or zero Group. The base in force changes when Apply accepts a newer base.
 func (g *Group) SignedBase() []byte {
-	if g == nil {
+	if g == nil || g.list == nil {
 		return nil
 	}
-	return bytes.Clone(g.base)
+	g.list.mu.Lock()
+	defer g.list.mu.Unlock()
+	if g.list.state == nil || g.list.state.base == nil {
+		return nil
+	}
+	return bytes.Clone(g.list.state.base.raw)
 }
 
 // usable reports whether the Group was made by CreateGroup or LoadGroup.

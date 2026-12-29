@@ -28,9 +28,11 @@ type memoryStore struct {
 	getErr    map[Name]error // errors of Get for one name
 	getAllErr error          // error of every Get, when set
 	putErr    error          // error of every Put, when set
+	replErr   error          // error of every Replace, when set; nothing is replaced then
 	delErr    error          // error of every Delete, when set; nothing is removed then
 
 	puts      int          // number of calls to Put, failing ones included
+	replaces  int          // number of calls to Replace, failing ones included
 	deletes   int          // number of calls to Delete, failing ones included
 	received  [][]byte     // secret slices that Put received, in every call
 	returned  [][]byte     // secret slices that Get returned
@@ -71,6 +73,28 @@ func (s *memoryStore) Put(_ context.Context, items []Item) error {
 		}
 		if s.locked && it.Availability == OnlyOpen {
 			return ErrLocked
+		}
+	}
+	for _, it := range items {
+		s.items[it.Name] = bytes.Clone(it.Bytes())
+		s.avail[it.Name] = it.Availability
+	}
+	return nil
+}
+
+// Replace replaces the items that exist and adds the others, all or none (S-9). An
+// item that is not public, by Availability or by name, is refused before anything changes.
+// Replace copies the values and works while the group is locked.
+func (s *memoryStore) Replace(_ context.Context, items []Item) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.replaces++
+	if s.replErr != nil {
+		return s.replErr
+	}
+	for _, it := range items {
+		if it.Availability != Public || !it.Name.Public {
+			return fmt.Errorf("%s is not a public item", it.Name.String())
 		}
 	}
 	for _, it := range items {
@@ -198,6 +222,8 @@ type partialStore struct {
 
 func (s partialStore) Put(context.Context, []Item) error { return nil }
 
+func (s partialStore) Replace(context.Context, []Item) error { return nil }
+
 func (s partialStore) Get(context.Context, Name) ([]byte, error) {
 	return s.value, s.err
 }
@@ -223,6 +249,7 @@ func TestNameString(t *testing.T) {
 		{name: Name{Key: KeyRecovery}, want: "recovery-secret/secret"},
 		{name: Name{Key: KeyLink, Public: true}, want: "link/public"},
 		{name: Name{Key: KeyBase, Public: true}, want: "base/public"},
+		{name: Name{Key: KeyChanges, Public: true}, want: "changes/public"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
@@ -587,4 +614,118 @@ func TestMemoryStoreDelete(t *testing.T) {
 			t.Errorf("deletes = %d, want 1", s.deletes)
 		}
 	})
+}
+
+// TestReplaceStoresAllOrNone pins S-9: Replace adds the items that do not exist, replaces
+// the ones that do, stores nothing when one item is not public, works while the group is
+// locked, and copies the values.
+func TestReplaceStoresAllOrNone(t *testing.T) {
+	ctx := t.Context()
+	base := Name{Key: KeyBase, Public: true}
+	changes := Name{Key: KeyChanges, Public: true}
+	public := func(n Name, v string) Item {
+		return Item{Name: n, Availability: Public, value: []byte(v)}
+	}
+
+	t.Run("adds and replaces", func(t *testing.T) {
+		s := newMemoryStore()
+		if err := s.Replace(ctx, []Item{public(base, "first")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Replace(ctx, []Item{public(base, "second"), public(changes, "c")}); err != nil {
+			t.Fatal(err)
+		}
+		if string(s.raw(base)) != "second" || string(s.raw(changes)) != "c" {
+			t.Errorf("stored %q and %q", s.raw(base), s.raw(changes))
+		}
+		if s.replaces != 2 {
+			t.Errorf("replaces = %d, want 2", s.replaces)
+		}
+	})
+
+	t.Run("a secret in the batch stores nothing", func(t *testing.T) {
+		s := newMemoryStore()
+		if err := s.Replace(ctx, []Item{public(base, "first")}); err != nil {
+			t.Fatal(err)
+		}
+		secret := Item{Name: nameOf(KeyGroup, false, 1), Availability: OnlyOpen, value: []byte(secretMarker)}
+		if err := s.Replace(ctx, []Item{public(base, "changed"), secret}); err == nil {
+			t.Fatal("no error for a secret")
+		}
+		if string(s.raw(base)) != "first" || s.raw(secret.Name) != nil {
+			t.Error("the batch changed the store although it was refused")
+		}
+	})
+
+	t.Run("a public availability with a secret name is refused", func(t *testing.T) {
+		s := newMemoryStore()
+		unnamed := Item{Name: Name{Key: KeyBase}, Availability: Public, value: []byte("x")}
+		if err := s.Replace(ctx, []Item{unnamed}); err == nil {
+			t.Fatal("no error for a secret name")
+		}
+		if s.raw(unnamed.Name) != nil {
+			t.Error("the item was stored")
+		}
+	})
+
+	t.Run("works while locked", func(t *testing.T) {
+		s := lockedStore()
+		if err := s.Replace(ctx, []Item{public(base, "locked")}); err != nil {
+			t.Fatalf("Replace while locked: %v", err)
+		}
+		if string(s.raw(base)) != "locked" {
+			t.Error("the item was not stored while locked")
+		}
+	})
+
+	t.Run("copies the values", func(t *testing.T) {
+		s := newMemoryStore()
+		value := []byte("kept")
+		if err := s.Replace(ctx, []Item{{Name: base, Availability: Public, value: value}}); err != nil {
+			t.Fatal(err)
+		}
+		value[0] = 'X'
+		if string(s.raw(base)) != "kept" {
+			t.Errorf("the store changed with the caller's slice: %q", s.raw(base))
+		}
+	})
+}
+
+// TestReplaceItemsCodes pins the codes of replaceItems: an item that is not public gives
+// CodeInvalidArgument before the store is called, and a failure of the store gives CodeStoreFailed.
+func TestReplaceItemsCodes(t *testing.T) {
+	ctx := t.Context()
+	base := Name{Key: KeyBase, Public: true}
+	secret := Item{Name: nameOf(KeyGroup, false, 1), Availability: OnlyOpen, value: []byte(secretMarker)}
+	unnamed := Item{Name: Name{Key: KeyBase}, Availability: Public, value: []byte("x")}
+	good := Item{Name: base, Availability: Public, value: []byte("x")}
+
+	tests := []struct {
+		name  string
+		items []Item
+		store func() *memoryStore
+		want  Code
+		calls int // calls to Replace that the store must see
+	}{
+		{name: "secret", items: []Item{secret}, store: newMemoryStore, want: CodeInvalidArgument, calls: 0},
+		{name: "public availability with a secret name", items: []Item{unnamed}, store: newMemoryStore, want: CodeInvalidArgument, calls: 0},
+		{name: "store failure", items: []Item{good}, store: func() *memoryStore {
+			s := newMemoryStore()
+			s.replErr = errors.New("disk full")
+			return s
+		}, want: CodeStoreFailed, calls: 1},
+		{name: "success", items: []Item{good}, store: newMemoryStore, want: "", calls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := tt.store()
+			err := replaceItems(ctx, s, tt.items)
+			if codeOf(err) != tt.want {
+				t.Fatalf("code %q, want %q (error %v)", codeOf(err), tt.want, err)
+			}
+			if s.replaces != tt.calls {
+				t.Errorf("Replace called %d times, want %d", s.replaces, tt.calls)
+			}
+		})
+	}
 }

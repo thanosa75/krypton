@@ -24,9 +24,6 @@ import (
 	"time"
 )
 
-// maxRelayListAddressBytes is the length limit of a list address (N-29).
-const maxRelayListAddressBytes = 200
-
 // relayListTimeout ends a download that takes longer (VD-52).
 const relayListTimeout = 30 * time.Second
 
@@ -286,16 +283,16 @@ func newRelayListClient(dial func(ctx context.Context, network, address string) 
 	}
 }
 
-// checkRelayListAddress accepts an empty address and an https address of at most 200 bytes with a host name, and
-// without user information or fragment. Its error text never contains the address.
+// checkRelayListAddress accepts an empty address and an https address of at most maxRelayListAddress bytes (N-29,
+// object.go) with a host name, and without user information or fragment. Its error text never contains the address.
 func checkRelayListAddress(address string) error {
 	if address == "" {
 		return nil
 	}
-	if len(address) > maxRelayListAddressBytes {
-		return &Error{Code: CodeRelayListAddress, Err: fmt.Errorf("longer than %d bytes", maxRelayListAddressBytes)}
+	if len(address) > maxRelayListAddress {
+		return &Error{Code: CodeRelayListAddress, Err: fmt.Errorf("longer than %d bytes", maxRelayListAddress)}
 	}
-	if !strings.HasPrefix(address, "https://") {
+	if !strings.HasPrefix(address, relayListScheme) {
 		return &Error{Code: CodeRelayListAddress, Err: errors.New("not an https address")}
 	}
 	if strings.Contains(address, "#") {
