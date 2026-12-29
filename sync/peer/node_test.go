@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -273,7 +274,11 @@ func TestStartNodeAddressAndFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o700 {
+	if !info.IsDir() {
+		t.Fatalf("%q is not a folder", want)
+	}
+	// Windows has no Unix mode bits: Go reports a writable folder there as 0777.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Fatalf("folder mode %v, want 0700", info.Mode().Perm())
 	}
 	var netKey [32]byte

@@ -181,7 +181,8 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 		return nil, startFailed(err)
 	}
 	defer clear(secret)
-	// A new folder gets mode 0700 here; an existing folder keeps its mode.
+	// A new folder gets mode 0700 here; an existing folder keeps its mode. Windows
+	// ignores the mode, so there it does not protect the folder.
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
 		return nil, startFailed(fmt.Errorf("create folder of the node: %w", err))
 	}
