@@ -7,7 +7,7 @@
 | Date | 2026-12-29 |
 | Story | KR-023 |
 | Test vectors | `doc/vectors/groups.json`, made by `cd doc/vectors && go run .` |
-| Not included | Screens; record formats (KR-050); code text format, temporary address and contact address (KR-024); kit text (KR-029, KR-111); backup file (KR-112) |
+| Not included | Screens; record formats (KR-050); code text format, temporary address and contact address ([PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)); kit text (KR-029, KR-111); backup file (KR-112) |
 
 Nothing in this specification is implemented. The `sync/` module has no protocol code. All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
 
@@ -139,7 +139,7 @@ An addition has no number and no time. The signer would choose either, so neithe
 
 | Object | Fields | Body | Signed |
 |---|---|---|---|
-| Device update | `format` 1, `group identifier` 32, `device identifier` 32, `counter` 8 (from 1), `network key` 32, `relay region` 2, `contact length` 2 (0 to 1,024), `contact bytes` (defined by KR-024) | 109 plus contact length; at most 1,133 | at most 4,442 |
+| Device update | `format` 1, `group identifier` 32, `device identifier` 32, `counter` 8 (from 1), `network key` 32, `relay region` 2, `contact length` 2 (0 to 1,024), `contact bytes` (format not yet defined, open point 8) | 109 plus contact length; at most 1,133 | at most 4,442 |
 | Confirmation | `format` 1, `group identifier` 32, `device identifier` 32, `link digest` 32, `base version` 8, `base digest` 32, `group key number` 4 | 141 | 3,450 |
 | Key message | `format` 1, `group identifier` 32, `link digest` 32, `kind` 1 (1 session part, 2 group key, 3 vault key), `vault` 16 (zero for kinds 1 and 2), `key number` 4, `recipient device identifier` 32, `signer kind` 1 (1 group signing key, 2 record-signing key of the signer device), `signer device identifier` 32 (for signer kind 1: the admin device of the link), `sealed key` 1,168 | 1,319 | 4,628 |
 | Removal notice | `format` 1, `group identifier` 32, `link digest` 32, `base version` 8, `device identifier` 32, `last record number` 8 | 113 | 3,422 |
@@ -376,7 +376,7 @@ Frames: 0x10 to 0x14 and `REFUSE`. Other frames are out of order. One such sessi
 
 **G-47 Recovering device.** The base that a recovering device writes names as removed every device it knows and does not keep. Its transaction follows G-35.
 
-Whether the network layer lets the two devices reach each other is the open point P-40 of [PEER_SPEC.md](PEER_SPEC.md) (KR-024, KR-143, KR-144). This document does not assume either way.
+How two devices reach each other is set out in [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). A removed device is never given to a `tsnet` node (P-40 of [PEER_SPEC.md](PEER_SPEC.md)). That document does not yet say how the two devices of a recovery session connect (open point 8).
 
 ## 11 Stage 2 of a session
 
@@ -666,7 +666,7 @@ The items are those of section 9 of [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md)
 5. **A `key pending` vault that cannot be written.** A vault marked `key pending` can be read but not written until the administrator has access (G-26). The owner decides whether a different rule applies. WALKTHROUGH section 9 and KR-121 conflict with it.
 6. **Vault key messages under a former administrator's link.** These messages stay valid under obligation 2 (G-29). The owner decides whether they must be re-wrapped at the handover.
 7. **An administering device restored from an old copy.** It could break G-05 and the handover limits.
-8. **P-40 of PEER_SPEC.** Whether the network layer lets two devices reach each other is open (G-47).
+8. **Joins with [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md).** Four points do not yet agree. Its `REMOVAL` message holds only the signed removal (N-25), but a removed device also needs the newer links after a handover or recovery. Its signed device record (N-14, N-16) and the device update of this document both carry the network key. The address of the relay list is a signed setting of the group (N-29, Q-36), and the base has no field for it. It does not say how the two devices of a recovery session connect.
 9. **Q-41 and SEC-V17.** SEC-V17 names the administrator for the six-digit number of a further device. Q-41 names the member. This specification follows Q-41 as the assumption for further devices (G-56).
 10. **Names with no code in PEER_SPEC.** Except for the last three, the names of section 14 have no code in Table 10 of [PEER_SPEC.md](PEER_SPEC.md). A name with the effect `closes` is sent as code 7, `MALFORMED_MESSAGE`. `LIST_DIFFERS` closes the session with no `REFUSE` sent, because no message was malformed (G-49).
 11. **Older keys after a long absence.** KR-039 criterion 4 says that a device that was offline during two key changes receives only the list and its newest wrapped keys. KR-023 criterion 3 also names only the list and the new wrapped key. This specification sends the older group and vault keys as well, for reading only (G-30, G-35), because the device could otherwise not read entries written while it was offline. The owner decides whether the stories change.

@@ -26,13 +26,10 @@ const (
 	groupsSpecVersion = 1
 	objectFormat      = 1
 
-	// signatureLength is the size of an ML-DSA-65 signature.
-	signatureLength = 3309
-
 	personLength         = 16
 	vaultLength          = 16
 	recoverySecretLength = 32
-	joinCodeLength       = 16
+	codeSecretLength     = 16
 	joinNonceLength      = 32
 	aesTagLength         = 16
 	nonceLength          = 12
@@ -879,7 +876,7 @@ func joinNumber(newcomerOpening, inviterOpening []byte) []byte {
 // deliveryCipher returns the AES-256-GCM cipher and the nonce of the sealed keys
 // of a joining session (G-54).
 func deliveryCipher(codeSecret, exporter []byte) (cipher.AEAD, []byte, error) {
-	if err := need("code secret", codeSecret, joinCodeLength); err != nil {
+	if err := need("code secret", codeSecret, codeSecretLength); err != nil {
 		return nil, nil, err
 	}
 	if err := need("exporter", exporter, exporterLength); err != nil {
@@ -1203,7 +1200,7 @@ func newScenario() (*scenario, error) {
 		groupKey1:       pattern(0x6b, symmetricKeyLen),
 		groupKey2:       pattern(0x8b, symmetricKeyLen),
 		vaultKey1:       pattern(0xab, symmetricKeyLen),
-		codeSecret:      pattern(0xeb, joinCodeLength),
+		codeSecret:      pattern(0xeb, codeSecretLength),
 		exporter:        pattern(0x0d, exporterLength),
 		newcomerNonce:   pattern(0x3d, joinNonceLength),
 		inviterNonce:    pattern(0x5d, joinNonceLength),
@@ -1652,7 +1649,7 @@ func groupDefinitions(s *scenario) ([]definition, error) {
 			name:    gvecJoinProofKey,
 			sources: []source{fixed("code_secret", s.codeSecret)},
 			compute: func(in [][]byte) ([]byte, error) {
-				if err := need("code secret", in[0], joinCodeLength); err != nil {
+				if err := need("code secret", in[0], codeSecretLength); err != nil {
 					return nil, err
 				}
 				return deriveContext(in[0], labelJoinProofKey, nil)
