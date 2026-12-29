@@ -1355,6 +1355,57 @@ func TestHandoverHoldBack(t *testing.T) {
 		mustHoldBack(state, state, w.chain, target, admin, false, true) {
 		t.Error("a device holds back without cause")
 	}
+	w.checkHoldBackPairs()
+}
+
+// checkHoldBackPairs evaluates both sides of one session over all combinations
+// of the chain in force and the base version on each side, the devices (either
+// side or neither is the administrator) and the events on each side. The two
+// sides must never wait for each other (G-50).
+func (w *testWorld) checkHoldBackPairs() {
+	w.t.Helper()
+	type side struct {
+		chain             chain
+		state             []byte
+		gotDone, answered bool
+	}
+	before := slices.Clone(w.chain)
+	w.handover()
+	var sides []side
+	for _, c := range []chain{before, w.chain} {
+		for _, version := range []uint64{1, 2} {
+			state := zeros(listStateLength)
+			copy(state[8:], c.last().digest)
+			binary.BigEndian.PutUint64(state[8+identifierLength:], version)
+			for events := range 4 {
+				sides = append(sides, side{c, state, events&1 != 0, events&2 != 0})
+			}
+		}
+	}
+	// A is the administrator of the first chain, D of the second, B of neither.
+	held := 0
+	for _, pair := range [][2]string{{"A", "B"}, {"A", "D"}, {"B", "D"}} {
+		x, y := w.devices[pair[0]].id, w.devices[pair[1]].id
+		for _, sx := range sides {
+			for _, sy := range sides {
+				holdX := mustHoldBack(sx.state, sy.state, sx.chain, x, y, sx.gotDone, sx.answered)
+				holdY := mustHoldBack(sy.state, sx.state, sy.chain, y, x, sy.gotDone, sy.answered)
+				if holdX && holdY {
+					w.t.Fatalf("%v hold back at the same time", pair)
+				}
+				if !holdX && !holdY {
+					continue
+				}
+				held++
+				if len(sx.chain) != len(sy.chain) {
+					w.t.Fatalf("one of %v holds back although the link digests differ", pair)
+				}
+			}
+		}
+	}
+	if held == 0 {
+		w.t.Error("no combination holds back")
+	}
 }
 
 // TestRecoverySession checks the cases (a) to (c) of G-46.
@@ -1376,6 +1427,7 @@ func TestRecoverySession(t *testing.T) {
 		{w.chain, old, stranger, false, true, recoverySendNotice},
 		{w.chain, old, stranger, true, false, recoverySendList},
 		{w.chain, w.chain, stranger, true, false, recoverySendList},
+		{w.chain, w.chain, stranger, false, true, recoverySendNotice},
 		{w.chain, old, stranger, false, false, recoverySendLinks},
 		{w.chain, w.chain, stranger, false, false, recoveryClose},
 	}

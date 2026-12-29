@@ -296,15 +296,15 @@ Limits: a former administrator who kept its signing key against the rule could s
 | 1 | K | K | old-key | The second key k2 for writing, and k1 to read entries (G-35) | G-22, G-29, G-35, G-38 |
 | 2 | K | R | old-key | The key of the removal (k2), written by the administrator, and k1 to read entries | G-17, G-22, G-35 |
 | 3 | K | H | old-key | k1 under the new link, from the first base of the new administrator | G-28, G-34, G-37 |
-| 4 | K | Rec | old-key | k of the recovery (number from G-21), written by the recovering device, and k1 to read; the links of C become `STALE_LINK` | G-10, G-21, G-28, G-35 |
+| 4 | K | Rec | old-key | Key of the recovery (number from G-21), written by the recovering device, and k1 to read entries. k0 is no longer current. It stays valid under the create link to read old entries. | G-10, G-21, G-28, G-30, G-35 |
 | 5 | R | K | old-key | k2 from the key change, and the removed entry of the first removal in the base | G-17, G-22, G-35 |
 | 6 | R | R | old-key | Key of the second removal; both removed entries in the base | G-17, G-22 |
 | 7 | R | H | old-key | Key of the removal under the new link, from the first base of the new administrator | G-12, G-34 |
-| 8 | R | Rec | old-key | Key of the recovery. The recovering device did not know of the removal and lists the removed device again. C reports the removed entries that the winning base lacks, and the administrator repeats the removal. | G-10, G-14, G-35, G-40 |
+| 8 | R | Rec | old-key | Key of the recovery. The recovering device did not know of the removal and lists the removed device again. The winning list shows C no sign of the removal, and C cannot report it, because C never held the base of the removal. Only a device that stored that base reports the missing removed entries or cut-offs, and the administrator then repeats the removal. If no such device is left or reachable, the removal is not reported. | G-10, G-14, G-35, G-40 |
 | 9 | H | K | old-key | Key of the change, written under the new link | G-22, G-29 |
 | 10 | H | H | normal | The group key k0, which is current. The links differ, so the hold-back rule does not apply; C gets the links and the base by `LIST_PART`. | G-12, G-50 |
 | 11 | H | R | old-key | Key of the removal, written under the new link | G-17, G-22, G-29 |
-| 12 | H | Rec | old-key | Key of the recovery, written by the recovering device. A recovery that did not know of the handover wins by its recovery number, so C's links under the handover become `STALE_LINK`. | G-10, G-28, G-35 |
+| 12 | H | Rec | old-key | Key of the recovery, written by the recovering device. A recovery that did not know of the handover wins by its recovery number, so the handover link is not in the winning chain. Devices that hold that link move to the winning chain, and key messages that name it give `STALE_LINK`. C never held it. k0 stays valid under the create link to read old entries. | G-10, G-28, G-30, G-35 |
 | 13 | Rec | K | old-key | Key of the key change, and the older keys of the recovery | G-22, G-35, G-38 |
 | 14 | Rec | R | old-key | Key of the removal, and the older keys of the recovery | G-17, G-22, G-35 |
 | 15 | Rec | H | old-key | Key of the recovery, written by the first base of the new administrator under the new link | G-34 |
