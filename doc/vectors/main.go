@@ -1,6 +1,7 @@
 // Command vectors writes the test vectors of the specifications to the current
-// directory: peer.json, from doc/PEER_SPEC.md, and groups.json, from
-// doc/PEER_GROUPS_SPEC.md. Run it with `go run .` after a change to either.
+// directory: peer.json, from doc/PEER_SPEC.md, groups.json, from
+// doc/PEER_GROUPS_SPEC.md, and network.json, from doc/PEER_NETWORK_SPEC.md. Run
+// it with `go run .` after a change to any of them.
 //
 // Inputs: none. Outputs: the files of outputs(), written with mode 0600.
 package main
@@ -14,6 +15,7 @@ import (
 const (
 	outputPath       = "peer.json"
 	groupsOutputPath = "groups.json"
+	networkPath      = "network.json"
 )
 
 // output is one generated file: its path and the function that makes its bytes.
@@ -27,6 +29,7 @@ func outputs() []output {
 	return []output{
 		{path: outputPath, generate: generate},
 		{path: groupsOutputPath, generate: generateGroups},
+		{path: networkPath, generate: generateNetwork},
 	}
 }
 

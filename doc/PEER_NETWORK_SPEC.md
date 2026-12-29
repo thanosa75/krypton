@@ -1,0 +1,511 @@
+# Specification of `peer`: addresses, relays and paths
+
+| | |
+|---|---|
+| Status | **draft** until the review of KR-025 ends |
+| Specification version | 1 |
+| Date | 2026-12-29 |
+| Story | KR-024, reviewed under KR-025 |
+| Test vectors | `doc/vectors/network.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file and checks this document |
+| Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, not yet written. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
+
+## 0. Scope, status and conventions
+
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. It describes planned behaviour. Nothing here is implemented.
+
+- Every number is a proposed value.
+- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the choices that a trial could overturn. None is verified.
+- The answers to Q-08, Q-20, Q-24, Q-29 and Q-36 are the working answers recorded in `doc/stories/README.md`.
+
+Conventions:
+
+- Integers are unsigned and big-endian.
+- `||` joins byte strings.
+- `derive` is the function of `PEER_SPEC.md`, P-42: HKDF-SHA-256 with `info` = `krypton/v1/` `||` label `||` `0x00` `||` context. The labels in this document are new and follow P-43.
+- Labels, message kinds, setting names, error names and vector names are in backticks.
+- Obligations are numbered `N-01` and up. Later code pins each obligation with a test.
+- A change to any byte format, limit or rule raises the specification version.
+
+Table 1. Terms.
+
+| Term | Meaning |
+|---|---|
+| Network key | X25519 key pair of a `tsnet` node. Its public half is also the address of the node at a relay |
+| Discovery key | A second X25519 public key. A `tsnet` node makes a new one at each start and sends it in the device record |
+| Contact address | The address at which a device listens at a relay for messages from devices that may not know it yet (section 1) |
+| Temporary address | The address at which an inviting device waits for a joining device. It is derived from the joining code (section 2) |
+| Device record | The description of one device: keys, tunnel address, relay regions and addresses. Outside joining it is signed (section 3) |
+| Relay region | A region of the relay list. Each region has one or more relays |
+| Exchange message | A sealed message that carries a device record, a removal or an introduction between devices (section 3) |
+
+## 1. Keys and addresses
+
+**N-01** Each group has its own `tsnet` node, with its own network key, its own folder and its own addresses. A device makes the network key pair at random, not by derivation. It makes a new pair for each group and for each new group key number. While an old key number is kept (Q-24), a second node runs under the old network key. That node ends when the old session part is erased. A node belongs to one group and one key number. Two groups on one device share no network key.
+
+**N-02** The contact address of a device is the X25519 public key of the private key `derive(session part, contact-relay-key, device identifier)`. The device listens at this address in each of its three relay regions (section 5). A locked device can compute it, because it needs only the session part (`PEER_SPEC.md`, P-46).
+
+**N-03** The tunnel address of a device is its address inside the network of the group. It has 16 bytes. The first 6 bytes are `fd 7a 11 5c a1 e0`, the prefix of `fd7a:115c:a1e0::/48`. The last 10 bytes are the first 10 bytes of `derive(network public key, tunnel-address, device identifier)`. That `tsnet` v1.106.8 uses this prefix is NOT VERIFIED (B-05). The tunnel carries no IPv4 traffic.
+
+**N-04** A received device record whose tunnel address is not the one computed from its network key and identifier is refused.
+
+**N-05** Ports inside the tunnel are fixed. The session service listens on TCP 7410. The joining service listens on TCP 7411. The packet filter that `peer` gives to the node lets a member reach only 7410. A device that is not yet approved reaches only 7411.
+
+**N-06** Limit: every holder of a session part can compute the private key of every contact address of that key number. So a member, or a removed device for the old key number only, can occupy a contact address at a relay. This can delay messages. It cannot forge or replace them, because the device records are signed (N-16).
+
+Table 2. Keys and addresses of a device, against criterion 2 of KR-024.
+
+| Value | Made from | Differs from the device identifier because | Differs for each group because | Changes with the group key because |
+|---|---|---|---|---|
+| Network key | A random 32-byte X25519 private key; the public half is kept | It is random and not a hash of the transport key | Each group makes its own random key | A new key number makes a new random key |
+| Contact address | X25519 public key of `derive(session part, contact-relay-key, device identifier)` | It depends on the session part, which the identifier does not hold | The session part differs for each group | The session part changes with the group key |
+| Tunnel address | `derive(network public key, tunnel-address, device identifier)`, 16 bytes | It has 16 bytes, not 32, and it comes from the network key | Its network key differs for each group | A new key number gives a new network key, so a new tunnel address |
+
+## 2. Joining code
+
+**N-07** A joining code has 21 bytes, as Table 3 shows. The code carries a secret that works once. The inviting device names the relay region in the code.
+
+Table 3. Bytes of a joining code.
+
+| Bytes | Content | Vector value |
+|---|---|---|
+| 0 | Version, 1. Future versions keep this byte as the version | `01` |
+| 1 to 2 | Relay region, big-endian. Region 0 means the local network only | `000a` (region 10) |
+| 3 to 18 | Secret, 16 random bytes (128 bits) | `202122232425262728292a2b2c2d2e2f` |
+| 19 to 20 | Checksum: the first 2 bytes of SHA-256 of `info(join-code-checksum, bytes 0 to 18)` | `0466` |
+
+The vector gives the 21 bytes `01000a202122232425262728292a2b2c2d2e2f0466`. The secret is a public test value.
+
+**N-08** The text of a code is the 21 bytes read as one big-endian number, written in base58. The text has exactly 28 characters. The alphabet is `123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`. It has no `0`, `O`, `I` or `l`. The canonical text has no separators. The QR code holds the same text.
+
+The length is fixed at 28 for versions 1 to 15. A number of 21 bytes with version 1 is at least 2^160. Since 58^27 is below 2^160, 27 characters cannot hold every such number. Since 16 × 2^160 = 2^164 is below 58^28, 28 characters hold every number with a version byte from 1 to 15.
+
+The vector text is `4ZtbU7EiPYQn52dWwertcR5WoYA1`. It is a public test value and must never be used as a real code.
+
+**N-09** When a code is read, the app first removes spaces, hyphens, tabs and line breaks. It then checks, in this order:
+
+1. the characters, which must be in the alphabet, and the length, which must be 28 (`CODE_MALFORMED`);
+2. the size of the number, which must fit in 21 bytes (`CODE_MALFORMED`);
+3. the version, which must be 1 (`CODE_UNKNOWN_VERSION`);
+4. the checksum (`CODE_CHECKSUM`);
+5. whether the region is in the relay list (`REGION_NOT_IN_LIST`). Region 0 skips this check.
+
+An error names its step. An error text never contains the code, the secret or a derived key (N-12).
+
+**N-10** A code is valid for `CodeLifetime`, 10 minutes (Q-08). After that time the inviting device leaves the temporary address, stops announcing the invitation and drops any later `JOIN_REQUEST` without an answer. A new code is then needed.
+
+Table 4. Values derived from the secret. The secret is `202122232425262728292a2b2c2d2e2f` and the salt is `303132333435363738393a3b3c3d3e3f`. Both are public test values.
+
+| Value | Derivation | Vector | Output |
+|---|---|---|---|
+| Temporary relay private key | `derive(secret, join-relay-key)`, 32 bytes, used as an X25519 private key | 3 | `f7634ff0bc9e4a7b11ae0eabb481030e59ea30a5a081d5816f18f666c274dc67` |
+| Temporary relay address | X25519 public key of that private key | 4 | `2aa7e0397fb5bfd17a7f8ed0945d0f367f86c501677f19f7ebe82fb869dfd022` |
+| Request key | `derive(secret, join-request-key)`, AES-256 key | 5 | `c6b07d77c341f117fb13843119db19953cbc005c3670a0ad21feb484306056fe` |
+| Answer key | `derive(secret, join-answer-key)`, AES-256 key | 6 | `0969ce9ac2c354c307d93f475c321f43888d5d29c2afca0c28fa10bef132a9a4` |
+| Local tag of an invitation | First 16 bytes of `derive(secret, join-local-tag, salt)` | 7 | `cb3e234f35d5cacbe2b9a11106f63eef` |
+
+**N-11** The inviting device connects to the relay of the code with the temporary private key. The joining device derives the same temporary address and sends its request there. This is the only address that the code opens. Section 4 gives the steps.
+
+**N-12** The secret, the code and every value derived from them never reach a log, an error text, a crash report or a window title (SEC-V09, KR-128). KR-023 defines the proof of the secret and the additional encryption of the group key with a key from the secret. Both must use labels other than those of this document (`PEER_SPEC.md`, P-43), so that they never repeat a value of Table 4.
+
+## 3. Device records and exchange messages
+
+**N-13** A device record has the fields of Table 5. It has 132 bytes, plus 18 bytes for each address. At most 16 addresses are allowed, so a record has at most 420 bytes.
+
+Table 5. Fields of a device record.
+
+| Offset | Length | Field |
+|---|---|---|
+| 0 | 1 | Record version, 1 |
+| 1 | 32 | Device identifier |
+| 33 | 4 | Group key number |
+| 37 | 8 | Sequence number. 0 is refused |
+| 45 | 32 | Network public key |
+| 77 | 32 | Discovery key |
+| 109 | 16 | Tunnel address (N-03) |
+| 125 | 6 | Three relay regions, 2 bytes each, in order. Region 0 marks an unused slot |
+| 131 | 1 | Number of addresses, 0 to 16 |
+| 132 | 18 each | Addresses: the 16-byte IPv6 form, then the 2-byte port |
+
+An address is written in IPv6 form. An IPv4 address is written as `::ffff:a.b.c.d`. The vector addresses are 192.0.2.10 and 2001:db8::10, both on port 41641. The vector record has 168 bytes.
+
+**N-14** The three relay slots fill from the start. An unused slot (region 0) comes only after the used ones. A region appears at most once in the slots. The regions are those of the device's three relay regions (section 5) that it can reach now, in order.
+
+**N-15** Key number rules:
+
+- The key number is 0 only in `JOIN_REQUEST` and `JOIN_ANSWER`. In every other record it is at least 1, because group key numbers start at 1 (`PEER_SPEC.md`, P-47).
+- The sequence number starts at 1 and rises with each changed record. For one device and one key number, a device applies only a higher sequence number. The same number with other content is refused.
+- A message sealed under key number n carries only the network keys of number n.
+
+**N-16** Outside joining, a device record is signed with the transport key of the device. The signature is ML-DSA-65 in deterministic mode, over `info(device-record, record)` with an empty context. The signature has 3,309 bytes. A receiver applies a record only if the signature fits the transport key in the member list, or in a valid signed addition (KR-032 criterion 7, KR-144 criterion 6).
+
+**N-17** A device sends a new record to the members after each start of its node, because the discovery key changes at each start. It also sends one after each change of region or address.
+
+**N-18** A signed record payload has this form: the record length (2 bytes), the record, the signature (3,309 bytes) and an attachment. The attachment is the signed addition of KR-023 in `INTRODUCTION`. It is empty in `INTRODUCTION_ANSWER`.
+
+**N-19** An exchange message has this form: version (1 byte, value 1), kind (1 byte), nonce (12 bytes), ciphertext and tag (16 bytes). The cipher is AES-256-GCM. The additional data is the version byte and the kind byte. The overhead is 30 bytes. A message has at most 65,536 bytes. Its payload is never empty. The nonce is random in real code, and a new one is used for each message. A receiver refuses a message whose tag does not verify.
+
+Table 6. Kinds of exchange messages.
+
+| Kind byte | Name | Payload | Sealed with |
+|---|---|---|---|
+| `0x01` | `JOIN_REQUEST` | Device record, key number 0 | `join-request-key` |
+| `0x02` | `JOIN_ANSWER` | Device record, key number 0 | `join-answer-key` |
+| `0x03` | `INTRODUCTION` | Signed record payload with the signed addition | `contact-seal-key` of the recipient |
+| `0x04` | `INTRODUCTION_ANSWER` | Signed record payload, no attachment | `contact-seal-key` of the recipient |
+| `0x05` | `REMOVAL` | Signed removal (KR-023) | `contact-seal-key` of the recipient |
+
+The key for kinds `0x03` to `0x05` is `derive(session part, contact-seal-key, identifier of the recipient)`, an AES-256 key (vector 17). A receiver therefore opens a message with the key for its own identifier. An answer is sealed for the identifier of the device that asked. The signed addition and the signed removal are defined by KR-023. The vectors use placeholders of 34 and 33 bytes for them.
+
+**N-20** Carriers:
+
+- On a relay, one relay packet holds one exchange message.
+- On the local network, one TCP connection carries the length of the message (4 bytes) `||` the message. The receiver checks the length against the limit of 65,536 bytes before it reserves memory. At most one message goes in each direction. The connection closes after 10 s at the latest, counted from its opening, also when no complete message has arrived. It closes earlier when the message and its answer are done, or when the message is dropped (N-21).
+
+**N-21** A message that is damaged, too long, of an unknown version or kind, or wrongly signed is dropped without an answer. At most `ExchangeRate`, 20 messages per second, are processed for each address. The others are dropped.
+
+**N-22** KR-023 must keep the signed addition and the signed removal small enough to fit. The room left for the signed addition is 65,536 − 30 (header, nonce and tag) − 2 (length) − 420 (record) − 3,309 (signature) = 61,775 bytes.
+
+Table 7. Sizes of the vectors, in bytes.
+
+| Message or value | Size | Check |
+|---|---|---|
+| Device record | 168 | 132 + 2 × 18 |
+| `JOIN_REQUEST`, `JOIN_ANSWER` | 198 | 30 + 168 |
+| Signature | 3,309 | ML-DSA-65 |
+| `INTRODUCTION` | 3,543 | 30 + 2 + 168 + 3,309 + 34 |
+| `INTRODUCTION_ANSWER` | 3,509 | 30 + 2 + 168 + 3,309 |
+| `REMOVAL` | 63 | 30 + 33 |
+
+## 4. Procedures
+
+**N-23** Joining:
+
+1. The inviting device connects to the relay of the code with the temporary private key. It also announces itself on the local network (section 6).
+2. The new device uses a fresh random relay key as its sender key. It sends `JOIN_REQUEST` both by relay and on the local network at the same time. It repeats the request every `ExchangeWait`, 5 s, and takes the first valid `JOIN_ANSWER`.
+3. The inviting device answers only a valid request, and only to the sender of that request. It handles one new device at a time. It gives the record of the new device to its node, with the packet filter of the joining service (N-05). The new device gives the record from the answer to its own node.
+4. The inviting device leaves the temporary address within 5 s after use, after expiry (N-10), after a rejection, or after cancelling (NET-10).
+
+A person who holds the code can also occupy the temporary address first. The protection against this is the six-digit number that both devices show (SEC-V17, specified in KR-023, built in KR-036). It must match and be confirmed before the approval on the inviting device. The validity of N-10 also limits the window.
+
+**N-24** Introduction (NET-16). A device that joined through one member can introduce itself to a device that has not yet heard of it:
+
+1. The sender connects to the contact address of the receiver, with its own contact relay key.
+2. The receiver opens the message with `contact-seal-key` of its own identifier, the recipient (section 3). It tries each session part that it keeps.
+3. The receiver checks that the sender's address is the contact address of the identifier in the record. This check applies on a relay only.
+4. Then the receiver follows one case:
+   - **member** of the group: it checks the signature, applies the record, and answers with `INTRODUCTION_ANSWER`;
+   - **unknown** device: it checks the signed addition by the rules of KR-023, then the signature, then it does as for a member;
+   - **removed** device: it checks the signature and then answers only with `REMOVAL`, as N-25 sets out.
+5. Only after the checks of the first two cases does the receiver give the device to its node. A removed device is never given to it.
+
+**N-25** Removed device. A removed device is never given to a node, and its open connections end (KR-143 criterion 3). It learns of the removal only through the exchange:
+
+1. It introduces itself at the contact address of the old key number.
+2. An informed device first verifies the record signature of the `INTRODUCTION` with the transport key that it holds for the removed device, from the earlier member list or a valid signed addition. If the signature does not fit, or if it holds no such key, it drops the message without an answer (N-21). This check applies on a relay and on the local network. The record is not applied.
+3. If the signature fits, an informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds only the signed removal.
+4. The answer holds no network key, no region and no address.
+
+The identifier in a record proves nothing until the signature is checked. Without this check, any holder of the old session part could name a removed device on the local network and receive its signed removal. For this check, the informed device keeps that transport key at least as long as it keeps the old session part.
+
+Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another connection, and to a session that is open when the removal arrives. Rule P-40 of `PEER_SPEC.md` gives the same rule.
+
+**N-26** Limit: once all remaining devices have confirmed the new key, the old session part and the old contact address are erased (Q-24). After that the removed device gets no notice. It is then simply not reachable. KR-038 criterion 2 holds over the exchange only while the old session part is kept.
+
+**N-27** A device that is behind by a key change reaches the nodes and contact addresses of its old key number. Those exist until it has confirmed the new key.
+
+## 5. Relay list and regions
+
+**N-28** The default relay list is <https://controlplane.tailscale.com/derpmap/default> (VD-25). The app contains a copy of the list. It refreshes the list over HTTPS at most once in `ListRefresh`, 24 hours. A downloaded list has at most 1 MiB (1,048,576 bytes). The app stops reading a larger one at this limit and treats the refresh as failed. When a refresh fails for any reason, the last valid copy stays in use (NET-12) and the caller gets the reason (KR-045 criterion 3).
+
+**N-29** The address of the list is a signed setting of the group (Q-36). Only `https` addresses are accepted. A joining device whose group uses another address enters that address by hand, with the code. The first device stores the three nearest regions, in order, in the signed member list. Only the administering device changes them.
+
+**N-30** Relay order. Every device computes the same order of regions for a group:
+
+1. The regions of the group that are in the list come first, in the order of the group.
+2. The other regions of the list come next, in ascending order of their rank. The rank of a region is 32 bytes: `derive(session part, region-rank, region)`, with the region as 2 bytes. Region 0 has no rank.
+3. A device uses the first three regions of the order (`relaySlots`).
+
+This order also fills the places of regions that have left the list. If all three regions of a group are gone, the first three of the order give the replacement. The order uses the session part, because a locked device needs it. Two lists give the same order for the regions that they share.
+
+The rank of region 4 is `164817a83c02bc2a11ab4f6cf5cd2fa1c2ceedf2f814710ea8338deec9d25b63` (vector 22).
+
+**N-31** Each device keeps its contact address connected in each of its three regions that it can reach. The home region of its node is the first of them. A region that cannot be reached for `RegionTimeout`, 10 s, is skipped. A device that cannot reach any of its three regions reports "no relay" to its caller, and local sessions continue.
+
+**N-32** Meeting region. The meeting region of two devices is the first region of one device's record that is also in the other device's record. Both sides compute the same region, because both follow the one order of N-30. Each side tells its own node that this is the relay region of the other device. Both devices then send one packet to that region, so that both nodes are connected there.
+
+**N-33** To look for another device, a device tries the contact address of the other device in each of its own three regions, in order. It waits `ExchangeWait`, 5 s, for an answer in each region.
+
+**N-34** A device that has moved to a later region tries the earlier ones of its three regions again every `EarlierRegionRetry`, 10 min. It returns to an earlier region when that region can be reached again.
+
+**N-35** Members do not meet when none of the three regions of one device can be reached by the other. For example, a device whose list holds only region 7 cannot meet a device whose three regions are 10, 4 and 25.
+
+Worked examples. The group regions are 10, 4 and 25 in examples 1 and 2. The relay list of device A is 1, 2, 4, 5, 7, 10, 12, 15, 18, 21, 25. The values come from the vector `relay-order`.
+
+Table 8. Worked examples of N-30 to N-32.
+
+| Example | Device | List | Order | First three | Result |
+|---|---|---|---|---|---|
+| 1, they meet | A | 1, 2, 4, 5, 7, 10, 12, 15, 18, 21, 25 | 10, 4, 25, 21, 18, 15, 7, 2, 5, 12, 1 | 10, 4, 25 | The meeting region is 4 |
+| 1, they meet | B | The list of A without 10 | 4, 25, 21, 18, 15, 7, 2, 5, 12, 1 | 4, 25, 21 | The meeting region is 4 |
+| 2, they do not meet | B | New device. The code names region 10, which its list lacks | Not computed | Not computed | `REGION_NOT_IN_LIST` before any connection. A new code with region 4 works, and so does the local network (region 0) |
+| 3, all three gone | A and B | The group regions 10, 4 and 21 are not in the list 1, 2, 5, 7, 12, 15, 18, 25 | 18, 25, 15, 7, 2, 5, 12, 1 | 18, 25, 15 | Both use the replacement regions 18, 25 and 15 (vector `replacement-order`) |
+
+In example 1, B's three regions 4, 25 and 21 share region 4 with A's three regions 10, 4 and 25. Region 10 is not in B's list, so A's first region that B also holds is 4. Both sides compute 4. Example 2 is the case in which the joining fails before any connection. Example 3 uses the group regions 10, 4 and 21, because the vector `replacement-order` uses a list without them.
+
+## 6. Local network
+
+**N-36** On the local network a device announces itself with DNS-SD. The service type is `_krypton-peer._tcp`, in the domain `local.`. The port in the SRV record is the TCP port of the exchange listener, which the system chooses. Table 9 gives the fields.
+
+Table 9. Fields of a local announcement.
+
+| Field | Content |
+|---|---|
+| Instance name | `k-` followed by 16 lowercase hexadecimal digits, chosen at random |
+| Host name | `k-` followed by the same 16 digits, then `.local.`. The host name of the system is never published, because it often holds a person's name |
+| TXT `v` | `1` |
+| TXT `k` | `d` for a device, `j` for an invitation |
+| TXT `s` | The salt: 16 random bytes, written as 32 lowercase hexadecimal digits |
+| TXT `t` | The tag: 16 bytes, written as 32 lowercase hexadecimal digits. For a device (`k=d`): the first 16 bytes of `derive(session part, local-device-tag, salt \|\| device identifier)`, with the 16-byte salt first. For an invitation (`k=j`): see Table 4 |
+
+**N-37** A device sends no other TXT key. A receiver ignores keys that it does not know. The instance name, the salt and the tag are new at each start, after each change of address, and every `AnnounceInterval`, 60 s. No device identifier, group name or personal name appears in clear text (SECURITY-BULLETIN.md, section 6).
+
+**N-38** A receiver computes the tag of each member with each session part that it keeps, and compares it with the announced tag. A tag that matches no session part is ignored. A device with a newer key number recognises a device with an older number, so the newer device makes the first contact. After a match, the device sends `INTRODUCTION` to the exchange listener of the announcing device. The signed record in it brings the network key and the UDP addresses for `tsnet`.
+
+**N-39** An invitation announces the local tag of the joining code (Table 4). The joining device computes the same tag from the secret of its code and compares it. Without permission or multicast on the local network, a device uses its last known addresses and the addresses typed by the user (GAP-11).
+
+Example, made from the vectors `local-device-tag` and `join-local-tag`, with the salt of the test vectors `303132333435363738393a3b3c3d3e3f`. The instance name `k-5f0c2a7e91d34b86` is illustrative and not a vector.
+
+- A member device: `_krypton-peer._tcp`, instance `k-5f0c2a7e91d34b86`, TXT `v=1`, `k=d`, `s=303132333435363738393a3b3c3d3e3f`, `t=47a31fdc46fc9b1df34655a4f28a7dd4` (vector 21, under the test session part).
+- An invitation: the same service type and fields, with `k=j` and `t=cb3e234f35d5cacbe2b9a11106f63eef` (vector 7).
+
+An observer on the local network still sees that the Krypton service is present, the IP and MAC addresses of the device, and the times and sizes of the announcements (N-37).
+
+## 7. Paths and the control server
+
+**N-40** `tsnet` and `peer` decide different things. Table 10 divides them. `peer` gives `tsnet` the discovered, last known and typed addresses of each device, and the device's relay region. `peer` does not choose between local, direct and relay paths. `tsnet` makes that choice.
+
+Table 10. Who decides what.
+
+| Decided by `tsnet` | Decided by `peer` |
+|---|---|
+| Methods of direct paths (not described here) | Which devices exist, with their network keys |
+| Choice among the addresses and paths that it was given | Addresses, regions and the packet filter of each device |
+| Change of path inside one connection | When a relay may be used, and for how long it is stopped |
+| Keep-alives inside a connection | When a session is lost and opened again (`PathLost`) |
+| WireGuard, as built into `tsnet` | Order of regions (N-30) and local discovery (section 6) |
+
+**N-41** The control server runs inside the app, in memory. The node reaches it without a network. It answers these requests:
+
+Table 11. Requests of the control server.
+
+| Request | Answer |
+|---|---|
+| `GET /key` | The public key of the server |
+| `POST /ts2021` | Opens the encrypted control connection. The requests below travel inside it |
+| `POST /machine/register` | Authorised, with no account and no key expiry |
+| `POST /machine/map`, long-running form | The own node; the relay list; the packet filter; the member devices, each with network key, discovery key, tunnel address, addresses and region. Then changes, and a keep-alive every `ControlKeepAlive`, 50 s |
+| `POST /machine/map`, single update | The node reports its addresses, discovery key and region. `peer` builds the device record from them. The answer is empty |
+
+Every other request, for example for DNS, certificates, SSH, health, tailnet lock, client update, or log and audit upload, gets HTTP 404. The control server reports the method and the path to the logger of the caller, without content.
+
+The list is complete by rule. A request that is missing from it shows up in the tests of KR-143 with real nodes. The list comes from general knowledge of the control protocol. It was not checked against `tsnet` v1.106.8 (B-03).
+
+**N-42** One function opens every connection to the ordinary network, both those of `tsnet` and those that `peer` opens itself (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off.
+
+Table 12. Destinations allowed by the function of N-42.
+
+| Destination | Allowed |
+|---|---|
+| Relays of the group's list | Yes |
+| Address of the relay list (https) | Yes |
+| Addresses from valid device records | Yes |
+| Addresses with a valid local tag, and typed addresses | Yes |
+| Multicast, for local discovery | Yes. NET-15 does not name it (section 12) |
+| The local router, for port mapping | Yes. NET-15 does not name it (section 12) |
+| Log and control servers of Tailscale, and everything else | No. Refused with an error |
+
+A tunnel address is dialled only after the device record has been loaded. Until then the call waits. It never goes to the ordinary network.
+
+**N-43** The settings of `peer` are fields of one settings value. Table 13 gives their defaults. The value is defined once, in `peer`. The constructor accepts other values and a clock, so that a test can change each value. The app does not offer the settings to users.
+
+Table 13. Settings of `peer`, with the proposed defaults. A test checks each row of this table in this document.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `RetryFirst` | 1 s | First wait after a refusal, a rate message, or when no path works |
+| `RetryMax` | 5 min | Largest base of the wait. The random variation of N-46 is added on top, so a wait can be just under 6 min |
+| `RetryVariation` | 20% | Random variation added to each wait, upwards only (N-46) |
+| `RetryReset` | 1 min | A connection that lasted this long resets the wait to `RetryFirst` |
+| `ProbeInterval` | 10 s | Interval between probes of a path |
+| `PathLost` | 30 s | No answer to the probes for this long: the connection counts as lost and a new one is opened |
+| `RegionTimeout` | 10 s | A region that cannot be reached for this long is skipped (N-31) |
+| `EarlierRegionRetry` | 10 min | Interval for trying an earlier region again (N-34) |
+| `ExchangeWait` | 5 s | Wait for an answer in each region, and interval of the repeated `JOIN_REQUEST` |
+| `ExchangeRate` | 20 per second | Messages processed for each address (N-21) |
+| `AnnounceInterval` | 60 s | Interval of the local announcement (N-37) |
+| `CodeLifetime` | 10 min | Validity of a joining code (N-10) |
+| `ListRefresh` | 24 h | Interval for refreshing the relay list (N-28) |
+| `ControlKeepAlive` | 50 s | Keep-alive of the long-running control request (N-41) |
+| `RelayRate` | 256 KiB/s | Traffic of one group through the relays (N-47) |
+| `RelayWindow` | 10 s | Window over which `RelayRate` is measured (N-47) |
+| `AppName` | empty | Name sent to a relay (N-45) |
+
+**N-44** Three settings answer criterion 4 of KR-024, each with a value that a test can change:
+
+- the time between attempts: `RetryFirst` and `RetryMax`;
+- the time after which a path counts as lost: `PathLost`;
+- the time to try earlier regions again: `EarlierRegionRetry`.
+
+Check against the other values: a path that is lost after 30 s (`PathLost`), then three exchange waits of 5 s (`ExchangeWait`), takes 30 + 3 × 5 = 45 s. This is below the 60 s of KR-046 and KR-049.
+
+## 8. Use of relays
+
+**N-45** App name: none is sent. `tsnet` v1.106.8 has no setting for an app name (GAP-36). KR-008 has no result, so no other way to name the app is known. No name is sent on the connections that `peer` opens itself. `AppName` stays empty until `tsnet` offers a setting, or until Tailscale answers the owner's request (GAP-36). Then the name is Krypton.
+
+**N-46** Wait after a refusal or a rate message. The wait after the n-th refusal is:
+
+- base = min(1,000 × 2^(n − 1), 300,000) ms, for n from 1 to 16; the base is 300,000 ms for n above 16;
+- wait = base + floor(base × r / 327,680), where r is a random value from 0 to 65,535.
+
+The random term adds 0% to just under 20% of the base. The wait is never less than the base. Table 14 gives the bases.
+
+A device counts the refusals, n, separately for each group and each region. A connection to the region that lasted at least `RetryReset` (1 min) resets the count, so the next refusal has n = 1. After a restart of the app, no waiting time is shorter than `RetryFirst` (1 s).
+
+Table 14. Base of the wait, in milliseconds.
+
+| Refusal n | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 and above |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Base | 1,000 | 2,000 | 4,000 | 8,000 | 16,000 | 32,000 | 64,000 | 128,000 | 256,000 | 300,000 |
+
+The random term never shortens the wait. A variation below the base would let a device make more attempts in the first hour than KR-044 criterion 3 allows (at most 20). The variation therefore only adds time.
+
+The vector has n = 9 and r = 0x8000. Its wait is 256,000 + 25,600 = 281,600 ms (vector 25, `00044c00`).
+
+**N-47** Traffic limit. In any `RelayWindow` of 10 s, one group on one device sends and receives at most `RelayRate` through all its relay connections together. `RelayRate` is 256 KiB/s, which is 2,621,440 bytes in each window (Q-29). Traffic above the limit is delayed, not lost. Direct and local paths are not limited.
+
+**N-48** How `peer` stops `tsnet` from using a relay for a time:
+
+- The one function of N-42 returns an error at once for a relay of a region that is waiting. No packet leaves the device.
+- The relay list that the control server gives to the node leaves out a waiting region, while another of the three regions is usable.
+
+Both measures end when the wait ends. When all three regions wait, local and direct connections go on. The state of the group is then "waiting until" a time.
+
+**N-49** A group has at most one connection to a region for its node, and one connection to a region for its contact address. This holds for each key number that the device keeps. Two key numbers are kept only during a key change (Q-24). An open invitation adds one more connection.
+
+**N-50** If the relays refuse the app. KR-008 has no result, so this case is prepared and not established. The list to use instead is <https://tailcat.dev/derpmap.json>. It holds the four separate, rate-limited relays that Tailscale runs for its tool `tailcat` and may withdraw at any time (GAP-36; source [T2] in `README.md`). Whether Krypton may use them is not known.
+
+The other choice is an own list. The administering device changes the list address of the group (N-29). The app never switches to another list by itself. The default stays the list of VD-25, and it stays configurable.
+
+**N-51** Automated tests use relays on loopback only (NET-14). No automated test contacts a public relay.
+
+## 9. Not protected and open points
+
+- The relay operator sees the IP address of each device that uses its relay, the network keys, the contact and temporary addresses, the times, and the volumes (N-06, N-47).
+- A relay shared by two groups can link them by IP address and times, although the relay addresses differ (GAP-49).
+- A hostile relay can drop or delay messages. It cannot forge or change them (N-16).
+- The length of a message shows the number of addresses in the record.
+- A removed device gets no notice of its removal once the old session part is erased (N-26).
+- An observer on the local network sees that the app runs, and sees the times and sizes of the announcements (N-37).
+- Multicast and the local router's port mapping are allowed by the one function of N-42, but NET-15 does not name them (section 12).
+
+## 10. Assumptions not verified
+
+Table 15. Assumptions that have not been verified. Each choice is behind the settings of Table 13, or behind the small interface around `tsnet` (GAP-38).
+
+| No. | Assumption | Trial or test | What changes if it is wrong |
+|---|---|---|---|
+| B-01 | Bonjour works with this service type, with a random host name and with own TXT fields, on macOS and Windows | KR-006 | Local discovery needs another form of announcement (section 6) |
+| B-02 | Inbound TCP on the local network passes the firewall | KR-006 | The local connection fails. Relays remain |
+| B-03 | The requests of Table 11 are all that the node makes, and the keep-alive of 50 s works | KR-007, tests of KR-143 | Joining or the control channel fails. A request that is missing from the list gets HTTP 404 |
+| B-04 | The node reports a discovery key that other devices need | KR-007, tests of KR-143 | The devices cannot find each other's node |
+| B-05 | A tunnel works with IPv6 only and with the addresses of N-03 | KR-007, tests of KR-143 | The addressing of section 1 changes |
+| B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change |
+| B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 | Some connection bypasses the limit on destinations |
+| B-08 | The relays accept the app, the 256 KiB/s limit and the waits of N-46 | KR-008, deferred | The settings change. The fallback of N-50 is used |
+| B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes |
+| B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version |
+| B-11 | The owner answers Q-08, Q-20, Q-24, Q-29 and Q-36 as recorded in `doc/stories/README.md` | Owner decision | Sections 2, 4, 5, 7 and 8 change |
+
+## 11. Test vectors
+
+The file `doc/vectors/network.json` has three top-level keys: `spec`, `version` and `vectors`. Each vector has a `name`, a list of `inputs` (each with a `name` and `hex`), and an `output` in hex. The generator in `doc/vectors` makes the file. Its test compares the output with the committed file and checks that a changed input byte changes the result.
+
+**N-52** The inputs of every vector are public test values. They must never be used as real keys, seeds, secrets or codes. Vectors 18, 19 and 20 use placeholders for the signed addition and the signed removal. The placeholders are not valid objects of KR-023.
+
+Table 16. The 25 vectors, in order.
+
+| No. | Name | Inputs | Output |
+|---|---|---|---|
+| 1 | `join-code` | Relay region (2 bytes), secret (16) | 21 bytes |
+| 2 | `join-code-text` | Code (21) | 28 characters |
+| 3 | `join-relay-private-key` | Secret (16) | 32 bytes |
+| 4 | `join-relay-address` | Private key (32) | 32 bytes |
+| 5 | `join-request-key` | Secret (16) | 32 bytes |
+| 6 | `join-answer-key` | Secret (16) | 32 bytes |
+| 7 | `join-local-tag` | Secret (16), salt (16) | 16 bytes |
+| 8 | `network-public-key` | Private key (32) | 32 bytes |
+| 9 | `tunnel-address` | Network key (32), device identifier (32) | 16 bytes |
+| 10 | `device-record-join` | Device identifier, key number 0, sequence 1, network key, discovery key, regions 10, 4, 21, two addresses | 168 bytes |
+| 11 | `message-join-request` | Key (32), nonce (12), record of vector 10 | 198 bytes |
+| 12 | `message-join-answer` | Key (32), nonce (12), record of vector 10 | 198 bytes |
+| 13 | `device-record-member` | Device identifier, key number 5, sequence 2, network key, discovery key, regions, two addresses | 168 bytes |
+| 14 | `device-record-signature` | Seed (32), record of vector 13 | 3,309 bytes |
+| 15 | `contact-relay-private-key` | Session part (32), device identifier (32) | 32 bytes |
+| 16 | `contact-relay-address` | Private key (32) | 32 bytes |
+| 17 | `contact-seal-key` | Session part (32), recipient identifier (32) | 32 bytes |
+| 18 | `message-introduction` | Key (32), nonce (12), record of vector 13, signature of vector 14, placeholder addition (34) | 3,543 bytes |
+| 19 | `message-introduction-answer` | Key (32), nonce (12), record of vector 13, signature of vector 14 | 3,509 bytes |
+| 20 | `message-removal` | Key (32), nonce (12), placeholder removal (33) | 63 bytes |
+| 21 | `local-device-tag` | Session part (32), salt (16), device identifier (32) | 16 bytes |
+| 22 | `region-rank` | Session part (32), region 4 | 32 bytes |
+| 23 | `relay-order` | Session part (32), group regions 10, 4, 25, list of 11 regions | 22 bytes: 11 regions |
+| 24 | `replacement-order` | Session part (32), list of 8 regions, no group | 16 bytes: 8 regions |
+| 25 | `relay-wait` | Refusals 9 (4 bytes), random 0x8000 (2 bytes) | 4 bytes |
+
+The session part is that of the test group key. The two device identifiers are those of the test devices A and B, which come from the test transport seeds.
+
+## 12. Trace and checks
+
+Table 17. Requirements and gaps, with the sections and obligations that carry them.
+
+| ID | Sections and obligations |
+|---|---|
+| NET-03 | N-16 and N-19 (sealed messages, signed records); section 9 |
+| NET-05 | Section 7 (`PathLost`, Table 10); N-44 |
+| NET-06 | N-19, N-21 and N-24 (messages that do not open or whose sender does not fit are dropped); N-23 (open invitation); N-41 (the node knows only the devices of the group) |
+| NET-07 | N-29 (the address of the list is a setting of the group); N-31 (local sessions continue without a relay); section 6 (local discovery); N-50 |
+| NET-08 | Section 1 (Table 2); N-02 |
+| NET-10 | N-23 (temporary address left within 5 s) |
+| NET-11 | N-01 and N-02 (own key and addresses for each group); N-29 (own list address for each group) |
+| NET-12 | N-28 (default list, copy, daily refresh, size limit, last valid copy) |
+| NET-13 | N-30 to N-35 (the order fills the places of missing regions) |
+| NET-14 | N-45 to N-51 (app name, limits, waits, loopback tests) |
+| NET-15 | N-42 and Table 12 (one function); section 12, check against a related requirement |
+| NET-16 | N-24 (introduction, signed addition) |
+| GAP-11 | Section 6 (N-39); N-38 |
+| GAP-12 | Section 5 (N-30 to N-32); section 8 |
+| GAP-37 | N-06 (limit); N-02; N-16; N-19; N-24 |
+| GAP-40 | Section 2 (N-07 to N-12, Table 4); N-23 |
+| GAP-55 | N-41 (requests of the control server); B-03 |
+| GAP-56 | N-24 (introduction) |
+| GAP-57 | N-42 (one function, log upload off); N-41 |
+| Q-20 | N-46 and N-48 (the wait and the stop of the relay) |
+| Q-29 | N-47 (limit of 256 KiB/s in 10 s) |
+
+Check against a related requirement:
+
+- **NET-15.** It names only the group and the relay list as destinations. N-42 also allows multicast, for local discovery, and the local router, for port mapping. KR-025 decides whether NET-15 names them or N-42 drops them.
+
+Checks against related stories:
+
+- **KR-034.** A joining code expires after 10 minutes (N-09, N-10, N-23).
+- **KR-038 criterion 2.** The notice to a removed device holds only while the informed device keeps the old session part (N-25, N-26). Section 9 states this limit.
+- **KR-043.** Sessions through a relay are sealed (N-19), and limits apply to the relay traffic (N-47). The tests use loopback relays only (N-51).
+- **KR-044.** Naming, limits and waits: N-45 to N-49. The count of at most 20 attempts in an hour is set by N-46.
+- **KR-046.** Devices meet in the same region within 60 s (N-31 to N-35, N-44). The replacement regions follow N-30 and vector 24.
+- **KR-047.** Joining from another network (N-07 to N-12, N-23).
+- **KR-048.** Local discovery (section 6). N-37 sends a new announcement after each change of address. Whether that meets the 2-minute limit is decided by the test of KR-048.
+- **KR-143.** The control server requests (N-41), the one function (N-42), and the open points of section 10.
+- **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
+
+Nothing in this document has been tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.

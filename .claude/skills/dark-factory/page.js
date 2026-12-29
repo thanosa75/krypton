@@ -22,6 +22,12 @@ function draw(id, data, make) {  // touches the page only when its data changed,
   $(id).replaceChildren(...[make()].flat().filter(Boolean));
 }
 
+const MODEL = {haiku: ["H", "Haiku"], sonnet: ["S", "Sonnet"], opus: ["O", "Opus"]};
+function letter(m) { return (MODEL[m] || [m[0].toUpperCase()])[0]; }
+function modelName(m) { return (MODEL[m] || ["", m])[1]; }
+function badge(m) { return el("span", {class: `badge ${letter(m)}`, title: modelName(m)}, letter(m)); }
+function legend() { return el("div", {class: "legend"}, ...Object.keys(MODEL).map(m => el("span", {}, badge(m), ` ${modelName(m)}`)), el("span", {}, el("span", {class: "badge P"}, "\u2022"), " Program, no model")); }
+
 function drawNudges(s) {
   const nudges = Object.values(s.nudges).reverse();
   draw("nudges", nudges, () => nudges.map(n => el("li", {}, el("span", {class: n.state === "failed" ? "no" : n.state === "delivered" ? "yes" : "quiet"}, `${clock(n.t)} ${n.state} (${n.via})`), el("div", {}, n.text))));
@@ -44,7 +50,9 @@ async function tick() {
   try {
     const r = await fetch("/api/state");
     if (!r.ok) throw new Error(r.status);
-    render(await r.json());
+    const s = await r.json();
+    render(s);
+    $("fresh").textContent = `Page refreshed ${clock(s.now)}` + (s.looked ? `, GitHub read ${clock(s.looked)}` : "");
     $("gone").hidden = true;
   } catch (e) { $("gone").hidden = false; console.error(e); }
   setTimeout(tick, 1000);

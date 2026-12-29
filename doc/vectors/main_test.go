@@ -52,8 +52,10 @@ func TestRunWritesFile(t *testing.T) {
 // TestRunMissingDirectory checks that run reports an error when the directory
 // of the output does not exist.
 func TestRunMissingDirectory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing", outputPath)
-	if err := run(output{path: path, generate: generate}); err == nil {
-		t.Fatal("run into a missing directory succeeded")
+	for _, o := range outputs() {
+		path := filepath.Join(t.TempDir(), "missing", o.path)
+		if err := run(output{path: path, generate: o.generate}); err == nil {
+			t.Errorf("run of %s into a missing directory succeeded", o.path)
+		}
 	}
 }

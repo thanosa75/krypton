@@ -501,7 +501,7 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrongKey, err := deriveContext(pattern(0x1f, joinCodeLength), labelJoinProofKey, nil)
+	wrongKey, err := deriveContext(pattern(0x1f, joinSecretLength), labelJoinProofKey, nil)
 	if err != nil {
 		return nil, err
 	}

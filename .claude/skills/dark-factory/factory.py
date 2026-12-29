@@ -45,6 +45,9 @@ MAX_TICKETS = 5  # at work at once; a ticket that waits for a decision gives its
 MAX_WAITING = 5  # a flow starts nothing new while this many tickets wait for a decision
 MAX_LAUNCHES = 4  # of one ticket by one flow, when its runner dies
 LADDER = ["haiku", "sonnet", "opus"]
+REPAIR = "repair"  # stands for the task of findings that belong to no task of the plan
+CI_JUDGES = ("gate", "push gate", "CI")  # all three run the checks of 'make ci'
+CI_FAILS = 4  # failures of them in a row on sonnet, before a decision is needed
 # role: (first model, most agents at once)
 ROLES = {
     "explorer": ("haiku", 2),
@@ -75,8 +78,10 @@ UNION_FILES = ["CHANGELOG.md", "doc/MEMORY.md"]
 SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore): \S.{2,80}")
 
 READ_TOOLS = ["--tools", "Read,Grep,Glob", "--permission-mode", "manual"]
+# A hook of the user may put "rtk" before a command to shorten its output. These are commands that the agents may run without it too.
+RTK = [f"Bash(rtk {c} *)" for c in ("go", "gofmt", "make", "npm", "git status", "git diff", "git log", "git show", "ls", "grep", "read", "wc")] + ["Bash(rtk git status)", "Bash(rtk git diff)"]
 WRITE_TOOLS = ["--tools", "Read,Grep,Glob,Edit,Write,Bash,Skill", "--permission-mode", "acceptEdits",
-               "--allowedTools", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)",
+               "--allowedTools", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)", *RTK,
                "--disallowedTools", "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)", "Bash(git checkout *)", "Bash(gh *)"]
 
 
@@ -158,6 +163,7 @@ def new_state():
     return {"run": "", "ticket": "", "title": "", "issue": None, "branch": "", "tree": "", "url": "", "pid": 0,
             "phase": "setup", "phases": {p: {"visits": 0, "seconds": 0, "since": None} for p in PHASES},
             "agents": {}, "ladder": {}, "maps": {}, "plan": None, "built": [], "findings": [], "verified": False,
+            "head": None, "checked": None, "corrected": [],  # last commit, the one the verifiers last read, and the findings since then
             "verdicts": [], "notes": [], "pr": None, "waiting": None, "outcome": None, "status": "",
             "nudges": {}, "cost": 0.0, "started": None, "ended": None, "log": [], "board": None, "paused": None, "halted": False}
 
@@ -166,13 +172,51 @@ def role_of(lane):
     return lane.split("-")[0]
 
 
-def lanes(role):
-    """Lanes with their own count of rejections. All implementers share one, because their work is judged as a whole."""
+def lanes(role, plan):
+    """Lanes with their own count of rejections. Implementers have one for each task, so that only a task whose work is rejected moves up."""
+    if role == "implementer":
+        return [f"{role}-{t['id']}" for t in (plan or {"tasks": []})["tasks"]] + [f"{role}-{REPAIR}"]
     return [f"{role}-{i}" for i in range(1, ROLES[role][1] + 1)] if role in ("explorer", "verifier") else [role]
 
 
+def assign(findings, plan, tree=""):
+    """Gives each finding to the task that owns its file, so that tasks can be corrected at the same time. An empty task means the repair."""
+    tasks, taken, out = (plan or {"tasks": []})["tasks"], {}, []
+    for f in findings:
+        path = re.sub(r"(:\d[\d:-]*)?$", "", re.split(r"[\s,;]", f["file"].strip().strip("`"))[0], count=1).removeprefix(f"{tree}/")
+        task = next((t["id"] for t in tasks if path and owns(t["files"], path)), "")
+        if not task and f["task"] in [t["id"] for t in tasks]:
+            task = taken.setdefault(path, f["task"]) if path else f["task"]  # a file that the plan does not name still gets one owner
+        out.append({**f, "task": task})
+    return out
+
+
 def rung(state, lane):
-    return state["ladder"].get(lane) or {"model": ROLES[role_of(lane)][0], "rejects": 0, "exhausted": False}
+    return state["ladder"].get(lane) or {"model": ROLES[role_of(lane)][0], "rejects": 0, "exhausted": False, "ci_fails": 0, "top_fails": 0}
+
+
+def reject(r, lane, judge):
+    """Applies one rejection to a rung. Returns what it changes, for the log."""
+    at = LADDER.index(r["model"])
+    top = at + 1 == len(LADDER)
+    if role_of(lane) == "implementer":
+        if top:  # one correction on the highest model, then the one below it again
+            r.update(model=LADDER[at - 1], rejects=0, ci_fails=0, top_fails=r["top_fails"] + 1)
+            r["exhausted"] = r["top_fails"] == 2
+            return f"; work of {LADDER[at]} was rejected twice, a decision is needed" if r["exhausted"] else f"; {lane} goes back to {r['model']}"
+        if judge in CI_JUDGES and at + 2 == len(LADDER):  # failures of 'make ci' do not reach the highest model
+            r["ci_fails"] += 1
+            r["exhausted"] = r["ci_fails"] == CI_FAILS
+            return f"; {CI_FAILS} failed checks in a row on {r['model']}, a decision is needed" if r["exhausted"] else ""
+        r["ci_fails"] = 0
+    r["rejects"] += 1
+    if r["rejects"] < 2:
+        return ""
+    if top:
+        r["exhausted"] = True
+        return f"; {lane} is already on {r['model']}, a decision is needed"
+    r.update(model=LADDER[at + 1], rejects=0)
+    return f"; {lane} moves up to {r['model']}"
 
 
 def nudge_step(s, e):
@@ -230,35 +274,39 @@ def step(s, e):
     elif kind == "map":
         s["maps"][e["lane"]] = e["result"]
     elif kind == "plan":
-        s.update(plan=e["plan"], built=[], verified=False)
+        s.update(plan=e["plan"], built=[], verified=False, checked=None, corrected=[])
         log = f"Plan with {len(e['plan']['tasks'])} tasks: {e['plan']['summary']}"
     elif kind == "verdict":
-        r = s["ladder"][e["lane"]] = dict(rung(s, e["lane"]))
+        found, hit = e["findings"], [e["lane"]]
+        if e["lane"] == "implementer":
+            found = assign(found, s["plan"], s["tree"])
+            hit = lanes("implementer", s["plan"]) if e["approved"] else [f"implementer-{i}" for i in e.get("tasks") or sorted({f["task"] or REPAIR for f in found})]
+            if e["judge"] == "verify":  # 'make ci' passed before it
+                for r in s["ladder"].values():
+                    r["ci_fails"] = 0
         moved = ""
-        if e["approved"]:
-            r["rejects"] = 0
-        else:
-            r["rejects"] += 1
-            if r["rejects"] == 2:
-                at = LADDER.index(r["model"])
-                if at + 1 < len(LADDER):
-                    r.update(model=LADDER[at + 1], rejects=0)
-                    moved = f"; {e['lane']} moves up to {r['model']}"
-                else:
-                    r["exhausted"] = True
-                    moved = f"; {e['lane']} is already on {r['model']}, a decision is needed"
+        for lane in hit:
+            r = s["ladder"][lane] = dict(rung(s, lane))
+            if e["approved"]:
+                r.update(rejects=0, ci_fails=0, top_fails=0)
+            else:
+                moved += reject(r, lane, e["judge"])
         if role_of(e["lane"]) in ("planner", "implementer"):
-            s["findings"] = [] if e["approved"] else e["findings"]
+            s["findings"] = found
         if e["judge"] == "verify":
-            s["verified"] = e["approved"]
+            s.update(verified=e["approved"], checked=s["head"], corrected=found)
+        elif e["lane"] == "implementer" and e["judge"] != "result check":
+            s["corrected"] = s["corrected"] + found
         s["verdicts"].append({k: e[k] for k in ("t", "judge", "lane", "approved", "findings")})
         log = f"{e['judge']} {'approved' if e['approved'] else 'rejected'} {e['lane']}{moved}"
     elif kind == "conflict":
-        s["findings"] = e["findings"]
+        s["findings"] = assign(e["findings"], s["plan"], s["tree"])
+        s["corrected"] = s["corrected"] + s["findings"]
         log = "Merge conflict with " + BASE
     elif kind == "commit":
         if e["by"] == "implementer":
             s["verified"], s["findings"] = False, []
+        s["head"] = e["sha"]
         log = f"Commit {e['sha'][:9]}: {e['subject']}"
     elif kind == "pr":
         s["pr"] = {"number": e["number"], "url": e["url"]}
@@ -274,9 +322,9 @@ def step(s, e):
             s["notes"].append(e["note"])
         for r in s["ladder"].values():
             if r["exhausted"]:
-                r.update(rejects=0, exhausted=False)
+                r.update(rejects=0, exhausted=False, ci_fails=0, top_fails=0)
         if e["choice"] == "replan":
-            s.update(plan=None, built=[], findings=[], verified=False)
+            s.update(built=[], verified=False)  # the planner gets the old plan and the open findings
         log = f"Decision: {e['choice']}" + (f" ({e['note']})" if e["note"] else "")
     elif kind == "stopped":
         p = s["phases"][s["phase"]]
@@ -312,6 +360,21 @@ def read_events(path):
             break
         good += len(line)
     return events, good
+
+
+WORKERS = {"explore": "explorer", "plan": "planner", "review": "reviewer", "implement": "implementer", "verify": "verifier"}
+
+
+def progress(s):
+    """The phases of a run for the progress bars: where it is, and the models that work or last worked in each phase."""
+    at, out = PHASES.index(s["phase"]), []
+    for i, p in enumerate(PHASES):
+        mine = [a for a in s["agents"].values() if a["role"] == WORKERS.get(p)]
+        busy = [a["model"] for a in mine if a["state"] == "running"]
+        state = "past" if i < at or s["outcome"] == "merged" else "next" if i > at else "stuck" if s["waiting"] or s["outcome"] else "paused" if s["paused"] else "here"
+        out.append({"name": p, "state": state, "models": [] if state == "next" else busy or [a["model"] for a in mine[-1:]], "busy": bool(busy),
+                    "rounds": s["phases"][p]["visits"], "by": "agents" if p in WORKERS else "program"})
+    return out
 
 
 def load(run):
@@ -468,7 +531,7 @@ def check_plan(plan):
     most = ROLES["implementer"][1]
     if not 1 <= len(tasks) <= most:
         out.append(finding(f"The plan has {len(tasks)} tasks; it needs 1 to {most}."))
-    if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[a-z0-9-]{1,20}", i) for i in ids) or "repair" in ids:
+    if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[a-z0-9-]{1,20}", i) for i in ids) or REPAIR in ids:
         out.append(finding("Task ids must be unique, 1 to 20 characters of a-z, 0-9 and '-', and not 'repair'."))
     if not SUBJECT.fullmatch(plan["commit_subject"]):
         out.append(finding("commit_subject must be one line such as 'feat: add the sync module', at most 80 characters after the prefix."))
@@ -622,6 +685,12 @@ class Journal:
         return self.nudges.submit(deliver)
 
 
+def woken(since):
+    """True when 'wake' was called after this time."""
+    wake = HOME / "wake"
+    return wake.exists() and wake.stat().st_mtime > since
+
+
 class Runner(Journal):
     page = "ui.html"
 
@@ -636,7 +705,7 @@ class Runner(Journal):
         with self.lock:
             s = json.loads(json.dumps({k: v for k, v in self.state.items() if k != "maps"}))
         return {**s, "order": PHASES, "ladder_order": LADDER, "limits": {r: n for r, (_, n) in ROLES.items()}, "flow": flow_url(),
-                "rungs": {r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r)] for r in ROLES}, "others": others(self.run)}
+                "rungs": {r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r, s["plan"])] for r in ROLES}, "others": others(self.run), "steps": progress(s)}
 
     def board(self, status):
         """Shows the status on the project board. The board never holds up the work."""
@@ -683,13 +752,15 @@ class Runner(Journal):
 
     def agent(self, role, lane, label, prompt, task=None):
         """Runs one headless claude process and returns its structured result."""
-        model = rung(self.state, lane if role != "implementer" else "implementer")["model"]
+        model = rung(self.state, lane if role != "implementer" else f"implementer-{task}")["model"]
         cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
                "--strict-mcp-config", "--permission-prompts", "none", "--add-dir", str(self.dir),
                "--json-schema", json.dumps(SCHEMAS[role]), *(WRITE_TOOLS if role == "implementer" else READ_TOOLS)]
         # The pane and session variables would make the child report its state as the orchestrator's.
         drop = re.compile(r"HERDR_|TMUX|AI_AGENT$|CLAUDECODE$|CLAUDE_(PID|EFFORT)$|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SESSION|CHILD|MESSAGING|STARTER)")
         env = {k: v for k, v in os.environ.items() if not drop.match(k)}
+        if chrome := shutil.which("google-chrome") or shutil.which("chromium"):
+            env.setdefault("PUPPETEER_EXECUTABLE_PATH", chrome)  # mmdc renders with it when its own browser is not installed
         with self.lock:
             if self.stopping:
                 raise AgentError("the runner is stopping")
@@ -758,8 +829,8 @@ class Runner(Journal):
                     raise Blocked(f"claude is still at a usage limit after {LIMIT_PATIENCE // 3600} hours: {e}") from e
                 until = e.until if known else now + POLL * 40
                 self.emit("paused", until=round(until), reason=str(e))
-                while (left := until + POLL * 2 - time.time()) > 0:
-                    time.sleep(min(left, 60))  # in short pieces, because a sleeping computer stops the timer
+                while (left := until + POLL * 2 - time.time()) > 0 and not woken(now):
+                    time.sleep(min(left, POLL))  # in short pieces, because a sleeping computer stops the timer
                 if known:
                     since = time.time()
             except AgentError as e:
@@ -801,8 +872,8 @@ class Runner(Journal):
         text = (HERE / "prompts" / "common.md").read_text() + "\n" + (HERE / "prompts" / f"{name}.md").read_text()
         return re.sub(r"\{\{(\w+)\}\}", lambda m: values[m[1]], text)
 
-    def judge(self, judge, lane, findings):
-        self.emit("verdict", judge=judge, lane=lane, approved=not findings, findings=findings)
+    def judge(self, judge, lane, findings, **more):
+        self.emit("verdict", judge=judge, lane=lane, approved=not findings, findings=findings, **more)
         return not findings
 
     # ---- phases: each returns the next one and can be entered again after a stop
@@ -854,34 +925,35 @@ class Runner(Journal):
 
     def do_implement(self):
         s = self.state
-        if rung(s, "implementer")["exhausted"]:
+        if any(rung(s, lane)["exhausted"] for lane in lanes("implementer", s["plan"])):
             raise Blocked(f"The work was rejected twice in a row on the highest model. Last finding: {self.last_finding()}")
-        tasks = s["plan"]["tasks"]
-        found, ids = s["findings"], {t["id"] for t in tasks}
-        if not found:
-            rounds = waves(tasks, s["built"])
-        elif all(f["task"] in ids for f in found):
-            named = {f["task"] for f in found} | (ids - set(s["built"]))
-            rounds = waves([{**t, "depends_on": [d for d in t["depends_on"] if d in named]} for t in tasks if t["id"] in named], [])
-        else:  # a finding that belongs to no single task: one agent repairs the whole change
-            rounds = [[{"id": "repair", "title": "Repair the change", "instructions": "Correct every finding below.",
-                        "files": sorted({f for t in tasks for f in t["files"]} | {f["file"] for f in found if f["file"]})}]]
-        problems = []
+        tasks, found = s["plan"]["tasks"], s["findings"]
+        ids = {t["id"] for t in tasks}
+        of = lambda f: f["task"] or REPAIR
+        unbuilt = ids - set(s["built"])
+        todo = unbuilt | {of(f) for f in found} - {REPAIR}
+        # The order of tasks matters only while they are built. Corrections run together, because each task has its own files.
+        rounds = waves([{**t, "depends_on": [d for d in t["depends_on"] if d in unbuilt]} for t in tasks if t["id"] in todo], [])
+        if loose := [f for f in found if of(f) == REPAIR]:  # last and alone, because it may change every file
+            rounds.append([{"id": REPAIR, "title": "Repair the change", "instructions": "Correct every finding below.", "depends_on": [],
+                            "files": sorted({f for t in tasks for f in t["files"]} | {f["file"] for f in loose if f["file"]})}])
+        problems, finished = [], set()
 
         def job(slot, t):
-            mine = [f for f in found if f["task"] == t["id"] or t["id"] == "repair"]
-            others = [f for o in tasks if o["id"] != t["id"] for f in o["files"]] if t["id"] != "repair" else []
+            mine = [f for f in found if of(f) == t["id"]]
+            others = [f for o in tasks if o["id"] != t["id"] for f in o["files"]] if t["id"] != REPAIR else []
             try:
                 self.steady("implementer", f"implementer-{slot}", t["title"],
                             self.prompt("implementer", task=json.dumps(t, indent=1, ensure_ascii=False),
                                         others="\n".join(f"- {f}" for f in others) or "None.",
                                         findings=json.dumps(mine, indent=1, ensure_ascii=False) if mine else "None."), task=t["id"])
+                finished.add(t["id"])
             except BadOutput as e:
                 problems.append(finding(f"The implementer {e}.", t["id"] if t["id"] in ids else ""))
         for group in rounds:
             self.together([lambda i=i, t=t: job(i, t) for i, t in enumerate(group, 1)])
             if problems:
-                self.judge("result check", "implementer", found + problems)
+                self.judge("result check", "implementer", [f for f in found if of(f) not in finished] + problems, tasks=sorted({of(f) for f in problems}))
                 return "implement"
         left = [f for f in self.git("diff", "--name-only", "--diff-filter=U").stdout.split("\n") if f and
                 (self.tree / f).exists() and re.search(r"^(<{7}|>{7}) ", (self.tree / f).read_text(errors="replace"), re.M)]
@@ -938,16 +1010,26 @@ class Runner(Journal):
         return "publish" if self.state["verified"] else "verify"
 
     def do_verify(self):
-        planned = [f for t in self.state["plan"]["tasks"] for f in t["files"]]
-        (self.dir / "diff.patch").write_text(self.git("diff", f"origin/{BASE}...HEAD").stdout)
+        """Reads the whole change once. After that, only what was corrected since the verifiers last read it."""
+        s, diff = self.state, self.dir / "diff.patch"
+        planned = [f for t in s["plan"]["tasks"] for f in t["files"]]
         extra = [f for f in self.changed() if not owns(planned, f)]
-        focus = {"verifier-1": "Plan and story: every acceptance criterion and every task of the plan is met by the change, and nothing else was added.",
-                 "verifier-2": "Rules and tests: AGENTS.md is followed, tests fail without the change, no secret or personal data is added, documents agree with the code."}
+        values = {"diff": diff, "gate": self.dir / "gate.log", "extra": "\n".join(f"- {f}" for f in extra) or "None."}
+        if since := s["checked"]:
+            merged = self.git("rev-list", "--merges", f"{since}..HEAD").stdout.strip()
+            only = ["--", *self.changed()] if merged else []  # leaves out what came in from other tickets
+            diff.write_text(self.git("diff", since, "HEAD", *only).stdout)
+            name, values["findings"] = "recheck", json.dumps(s["corrected"], indent=1, ensure_ascii=False) if s["corrected"] else "None."
+            focus = {"verifier-1": "Findings: every finding below is corrected, in the files and not only in words.",
+                     "verifier-2": "Side effects: the corrections break nothing, follow the plan and AGENTS.md, and have tests where they change behaviour."}
+        else:
+            diff.write_text(self.git("diff", f"origin/{BASE}...HEAD").stdout)
+            name = "verifier"
+            focus = {"verifier-1": "Plan and story: every acceptance criterion and every task of the plan is met by the change, and nothing else was added.",
+                     "verifier-2": "Rules and tests: AGENTS.md is followed, tests fail without the change, no secret or personal data is added, documents agree with the code."}
         outs = self.together([lambda lane=lane: self.ask(
-            "verifier", lane, focus[lane].split(":")[0],
-            self.prompt("verifier", focus=focus[lane], diff=self.dir / "diff.patch", gate=self.dir / "gate.log",
-                        extra="\n".join(f"- {f}" for f in extra) or "None."),
-            lambda o: o["approved"] or o["findings"]) for lane in focus])
+            "verifier", lane, ("Corrections, " if since else "") + focus[lane].split(":")[0],
+            self.prompt(name, focus=focus[lane], **values), lambda o: o["approved"] or o["findings"]) for lane in focus])
         ok = self.judge("verify", "implementer", [f for o in outs if not o["approved"] for f in o["findings"]])
         return "publish" if ok else "implement"
 
@@ -1072,11 +1154,16 @@ class Runner(Journal):
     def finish(self, merged):
         self.end_turn()
         for tidy in (self.close_issue, lambda: self.delete_remote_branch(merged)):
-            try:
-                tidy()
-            except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:  # the merge stands; report what is left
-                self.leftovers.append(one_line(e, 200))
-                self.emit("status", text=f"Not tidied: {self.leftovers[-1]}")
+            for n in range(1, 4):  # one failed call to GitHub is not worth the attention of a person
+                try:
+                    tidy()
+                    break
+                except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:  # the merge stands; report what is left
+                    problem = one_line(e, 200)
+                time.sleep(min(POLL, 5))
+            else:
+                self.leftovers.append(problem)
+                self.emit("status", text=f"Not tidied: {problem}")
         sh("git", "worktree", "remove", "--force", str(self.tree), check=False)
         sh("git", "branch", "-D", self.state["branch"], check=False)
         return None
@@ -1302,6 +1389,7 @@ class Flow(Journal):
 
     def __init__(self, name):
         super().__init__(HOME / "flows" / name, flow_step, new_flow())
+        self.looked, self.steps = None, {}  # for the page only: when GitHub was read, and the progress of each ticket
         self.name, self.stories, self.github, self.scope = name, {}, None, []
         self.next_look, self.seen, self.cache = 0, set(), {}
 
@@ -1312,8 +1400,8 @@ class Flow(Journal):
             scope = list(self.scope)
         for t in scope:
             if t in s["rows"]:
-                s["rows"][t].update(title=stories[t]["title"], phase=stories[t]["phase"], issue=self.github["number"].get(t))
-        return {**s, "places": MAX_TICKETS, "repo": self.config["repo"]}
+                s["rows"][t].update(title=stories[t]["title"], phase=stories[t]["phase"], issue=self.github["number"].get(t), steps=self.steps.get(t))
+        return {**s, "order": PHASES, "looked": self.looked, "places": MAX_TICKETS, "repo": self.config["repo"]}
 
     def look(self):
         """Reads stories and issues again: when a run ended, and every few minutes, because people close issues too."""
@@ -1327,7 +1415,7 @@ class Flow(Journal):
             self.next_look = time.time() + POLL * 4
             return
         with self.lock:
-            self.stories, self.github, self.scope = stories, g, scope
+            self.stories, self.github, self.scope, self.looked = stories, g, scope, time.time()
         if self.state["note"]:
             self.emit("note", text="")
         self.next_look = time.time() + POLL * 20
@@ -1346,6 +1434,7 @@ class Flow(Journal):
                 s, live = self.load(run), alive(run)
             except (OSError, KeyError):
                 continue
+            self.steps[t] = progress(s)
             row = {"stage": s["phase"], "url": s["url"] if live else "", "pr": (s["pr"] or {}).get("url", ""), "cost": s["cost"], "why": ""}
             if s["outcome"] == "aborted" or (s["halted"] and not live):
                 if (s["ended"] or (s["log"][-1]["t"] if s["log"] else 0)) < (self.state["resumed"] or 0):
@@ -1869,6 +1958,12 @@ def cmd_decide(args):
     print(f"{run}: {args.choice}" + ("" if alive(run) else " (recorded; the runner is stopped, start the ticket to apply it)"))
 
 
+def cmd_wake(args):
+    HOME.mkdir(parents=True, exist_ok=True)
+    (HOME / "wake").touch()
+    print(f"Every ticket that waits at a usage limit tries again within {POLL:g} seconds")
+
+
 def cmd_stop(args):
     run = need_run(args.ticket)
     if not alive(run):
@@ -1908,6 +2003,7 @@ def main():
     p = add("decide", cmd_decide, "answer a run that waits", "ticket")
     p.add_argument("choice", choices=["retry", "replan", "abort"])
     p.add_argument("--note", default="", help="guidance passed to the agents")
+    add("wake", cmd_wake, "end the pause at a usage limit now, for example after credits were added")
     add("stop", cmd_stop, "stop a run; 'start' resumes it", "ticket")
     add("view", cmd_view, "show the page of a run, also after its end", "ticket").add_argument("--no-browser", action="store_true")
     add("board", cmd_board, "count the tickets in each status of the project board").add_argument("--add", action="store_true", help="add the columns that the factory uses")

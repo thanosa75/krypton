@@ -21,7 +21,8 @@ uv run $F flow start                 # resumes the last flow after a stop or a r
 ```
 
 A flow starts each ticket as soon as the tickets it depends on are complete, at most 5 at once, first the ticket that most others wait for. It ends when all
-tickets are complete. Its page shows the phases and links to the page of each ticket. Only the page of the flow opens in the browser. One flow runs at a time.
+tickets are complete. Its page shows a progress bar for each ticket, with H, S or O for the model in each phase, and links to the page of each ticket.
+Only the page of the flow opens in the browser. One flow runs at a time.
 Tell the user the address, then **end your turn**, as for a single ticket.
 
 - **Phases** are the milestones of the issues. Dependencies are those of the story together with the links "blocked by" on GitHub. An owner action holds a
@@ -33,7 +34,7 @@ Tell the user the address, then **end your turn**, as for a single ticket.
   to record what the missing trial leaves unverified.
 - **Waiting.** A ticket that needs a decision gives its place to another one. With 5 such tickets the flow starts nothing new. When nothing can start, the
   flow nudges once and goes on when an issue is closed on GitHub.
-- **Usage limits.** Agents pause until the reset of the limit and then continue. No decision is needed.
+- **Usage limits.** Agents pause until the reset of the limit and then continue. No decision is needed. When the user has added credits, run `uv run $F wake`.
 - **Stop.** `flow stop` launches nothing more and lets running tickets finish. `flow stop --all` stops them too.
 
 ## Status on the project board
@@ -86,7 +87,7 @@ To answer a decision:
 uv run $F decide KR-026 retry --note "guidance that every later agent of this run receives"
 ```
 
-- `retry` repeats the phase, `replan` makes a new plan, `abort` ends the run.
+- `retry` repeats the phase, `replan` makes a new plan from the old one and the open findings, `abort` ends the run.
 - Ask the user first when the answer is a product or design decision, weakens a check, needs an account or money, or changes the scope of the story.
   AGENTS.md reserves some of these for the owner.
 - If `develop` itself fails the gate, correct the cause and then use `retry`.
@@ -99,6 +100,7 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | `uv run $F flow status` | One line for each open ticket of the flow |
 | `uv run $F flow view` | Address of the page of the last flow |
 | `uv run $F view KR-026` | Address of the page, also after the end of the run |
+| `uv run $F wake` | Ends the pause of all tickets at a usage limit |
 | `uv run $F stop KR-026` | Stops the runner and its agents. `start KR-026` resumes at the same phase |
 | `uv run .claude/skills/dark-factory/test_factory.py` | Tests, in about 35 seconds, with stand-ins for claude, gh and herdr |
 
@@ -110,14 +112,21 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | explore | Maps the code and the rules | 2 explorers, haiku | |
 | plan | 1 to 4 tasks, each with its own files | 1 planner, opus | plan |
 | review | Sanity and feasibility | 1 reviewer, opus | plan |
-| implement | Tasks that do not depend on each other run together | up to 4 implementers, haiku | implement |
+| implement | Tasks that do not depend on each other run together; corrections of different tasks always do | up to 4 implementers, haiku | implement |
 | gate | `make ci`; protected files changed only if the plan names them | none | implement |
-| verify | Change against plan, story and AGENTS.md | 2 verifiers, sonnet | implement |
+| verify | First the whole change against plan, story and AGENTS.md; after a rejection only the corrections | 2 verifiers, sonnet | implement |
 | publish | Takes in `develop`, pushes through the pre-push gate, opens the pull request | none | implement |
 | checks | Waits for the required checks on GitHub, then merges | none | implement |
 
 - **Models.** Two rejections in a row move the rejected role to the next model: haiku, sonnet, opus. An approval sets the count back to zero. Two in a row
-  on opus need a decision. The four implementers share one count, because their work is judged as a whole.
+  on opus need a decision. For implementers each task has its own count and starts on haiku, so only a task whose work is rejected moves up. Opus is
+  limited further for them: failed checks of `make ci` move them to sonnet at most, and after one correction by opus the next one is on sonnet again. They
+  need a decision after four failed checks in a row on sonnet, or when work of opus is rejected a second time without an approval in between.
+- **Corrections.** Each finding goes to the task that owns its file, and the tasks are corrected at the same time. Findings that belong to no task, such as the
+  output of a failed `make ci`, go to one repair agent with its own count, which runs after the others.
+- **Later verifications.** After the first verification the verifiers get the open findings and the difference since the commit they last read, also after a
+  conflict or a failed check on GitHub. A fault outside the corrections that the first verification missed is therefore not searched for again. A new
+  plan is verified in full.
 - **Merges.** One ticket at a time is in publish and checks, so each is tested on top of the one merged before it. The repository does not allow GitHub's
   auto-merge, so the runner merges when the checks pass, and only the commit that was checked.
 - **After the merge.** The runner closes the issue of the ticket, unless a manual check is left, and deletes the branch `factory/KR-nnn` on GitHub and here. A branch with
