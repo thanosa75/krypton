@@ -15,7 +15,7 @@ Both programs use the same standard library, so this program is not a fully inde
 
 - `PEER_SPEC.md` and `peer.json`: version 2, 19 vectors recalculated.
 - `PEER_NETWORK_SPEC.md` and `network.json`: version 2, 25 vectors recalculated.
-- `PEER_GROUPS_SPEC.md` and `groups.json`: version 2, 46 vectors recalculated and 62 invalid examples judged.
+- `PEER_GROUPS_SPEC.md` and `groups.json`: version 2, 46 vectors recalculated and 63 invalid examples judged.
 
 The committed output is in `result.txt`. Its last line is `differences: 0`.
 
@@ -61,6 +61,6 @@ Note 5. Specification `PEER_GROUPS_SPEC.md`, rule G-55 and section 14. The order
 Note 6. Specification `PEER_GROUPS_SPEC.md`, section 3.1 and rule G-01. Example `link-create` and a create link whose last key number is not 0. Section 3.1 gives the last key number of a create link as 0, and G-01 says that an unused field is all zero. The text names no refusal for another value.
 - The first run of this program accepted any value up to the ceiling of G-21. That was an error of this program, found in review.
 - The generator refuses such a link as `MALFORMED_OBJECT`, and this program now does the same.
-- Assumed: `MALFORMED_OBJECT`. No invalid example in `groups.json` tests this case, so no vector differs. The text should name the refusal (RESOLVED.md, R-31).
+- Assumed: `MALFORMED_OBJECT`. Section 3.1 now names `MALFORMED_OBJECT` for this case (RESOLVED.md, R-31), and the example `link-create-with-key-number` in `groups.json` tests it.
 
 Answers to these notes, and to any note added later, go in [RESOLVED.md](RESOLVED.md).

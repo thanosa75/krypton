@@ -20,7 +20,6 @@ The push gate and CI are in place. The first module, `sync/`, and the vector gen
 | 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
 | 16 | After all remaining devices have confirmed a new key, a removed device can no longer get the notice, so its app does not learn that it should delete its data. KR-038 criterion 2 needs this limit in its text, or the group must keep a notice address longer than Q-24 allows. [PEER_SPEC.md](PEER_SPEC.md) P-40 names the limit | KR-038 |
 | 17 | Check the list of requests to the control server, the discovery key and the use of several regions against the pinned `tsnet` version. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) was written without reading that source | KR-143 |
-| 21 | Review findings R-02 (take-over names the last recovery link or creates a link; `STALE_LINK` after a skipped handover; 63 recoveries) and R-23 (drop rules for full lists of removed devices, cut-offs of 192 and 448 limits, fixed drop order) are not yet in [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) or `doc/vectors`. R-31 (no refusal for a create link with a last key number above 0) is open. KR-025 stays open until these close ([PEER_REVIEW.md](PEER_REVIEW.md)) | KR-025 |
 
 ## Dark factory
 

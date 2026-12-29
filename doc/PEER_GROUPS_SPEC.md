@@ -135,7 +135,7 @@ The relay list address is a text of 0 to 200 bytes, so the field takes 2 to 202 
 
 The `removed devices` entry keeps the record-signing key, because records that the device wrote before its removal are still checked with it. A removed person need not be in `people`. Every device entry's person and every access person must be in `people`. Vault names are not in the base. Personal vaults are not in the base. The person of a cut-off's device need not have access any more.
 
-**G-05 Base writing.** Each new base has the next version. Under a new link, the first base has the next version (also under a new link), or version 1 if the replaced base had version 2^64 − 1 (G-12). Each new base keeps every removed entry and every cut-off of the base it replaces, and never lowers a key number. The one exception is the first base under a recovery link, which may drop entries under the rule of section 10 for a recovery (R-23). A receiver does not check this against the base it holds, because the result would then depend on which base arrived first. Limit: an administering device that is restored from an old copy could break this rule. That limit is accepted (R-18).
+**G-05 Base writing.** Each new base has the next version. Under a new link, the first base has the next version, or version 1 if the replaced base had version 2^64 − 1 (G-12). Each new base keeps every removed entry and every cut-off of the base it replaces, and never lowers a key number. The one exception is the first base under a recovery link, which may drop entries under the rule of section 10 for a recovery (R-23). A receiver does not check this against the base it holds, because the result would then depend on which base arrived first. Limit: an administering device that is restored from an old copy could break this rule. That limit is accepted (R-18).
 
 ### 3.4 Addition (6,451 plus the name; signed at most 9,860)
 
@@ -396,7 +396,7 @@ A receiver does not refuse a recovery that names a handover link. G-10 alone dec
 The first base under a recovery link may drop entries (R-23). Every other base keeps all removed entries and cut-offs (G-05). The rules of the first base are these:
 
 - An entry of a device that the recovering device lists in the new base is always dropped. The new removed entries of this recovery (at most 64) are never dropped.
-- If the list of removed devices has more than 192 entries after this step, old entries are dropped in order until 192 remain: (1) devices that the recovering device knows from no base that listed them, which get no addition and no record; (2) entries of persons without a device in the new list; (3) others. Within each group, the device identifiers are taken in ascending order.
+- If the list of removed devices has more than 192 entries after this step, old entries are dropped in order until 192 remain: (1) devices that the recovering device knows from no base that listed them, from no addition and from no record; (2) entries of persons without a device in the new list; (3) others. Within each group, the device identifiers are taken in ascending order.
 - If there are more than 448 cut-offs, they are dropped in order until 448 remain: (1) cut-offs of devices that are neither in the new list nor in the new removed entries; (2) cut-offs of vaults that are not in the new base; (3) cut-offs with a resume number; (4) others. Within each group, the keys are taken in ascending order.
 - A person, a device entry or a shared vault need not be kept. A shared vault may be dropped only when no remaining person has access to it.
 
@@ -406,7 +406,7 @@ The rule leaves 64 free places in each list for the new entries of one recovery.
 - A recovery that replaces the kit is a recovery too, and follows the same rule.
 - Receivers do not check this rule, as with G-05.
 
-How two devices reach each other is set out in [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). A removed device is given to a node only in the exception of N-25 of that document, `Exception for a competing recovery`, which covers the session of ALPN `krypton-recovery` and nothing else. The receiver of that session checks the attachment in this order: the count (1 to 7), the length (10,492 bytes for one link and 61,726 bytes for seven), the transport key against the device identifier in the record, the links (which must connect to a held link and win under G-10), and the sender, which must be listed, removed, or the administering device of the last link.
+How two devices reach each other is set out in [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). A removed device is given to a node only in the exception of N-25 of that document, `Exception for a competing recovery`, which covers the session of ALPN `krypton-recovery` and nothing else. The receiver of that session checks the attachment with the checks of N-25, in the order given there.
 
 ## 11 Stage 2 of a session
 

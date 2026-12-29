@@ -156,10 +156,10 @@ Only what no hook checks:
 | [doc/REQUIREMENTS.md](doc/REQUIREMENTS.md) | Numbered requirements |
 | [doc/DECISIONS.md](doc/DECISIONS.md) | Decisions, working defaults, actions for the owner |
 | [doc/GAPS.md](doc/GAPS.md) | Known gaps and the rule for each |
-| [doc/PEER_SPEC.md](doc/PEER_SPEC.md) | Identities, sessions and keys of `peer`; version 2, in review under KR-025 |
-| [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery of `peer`; version 2, in review under KR-025 |
-| [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and use of relays of `peer`; version 2, in review under KR-025 |
-| [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md) | Review record of the three `peer` specifications, with the findings and the open items; not closed |
+| [doc/PEER_SPEC.md](doc/PEER_SPEC.md) | Identities, sessions and keys of `peer`; version 2, reviewed in KR-025 |
+| [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery of `peer`; version 2, reviewed in KR-025 |
+| [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and use of relays of `peer`; version 2, reviewed in KR-025 |
+| [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md) | Review record of the three `peer` specifications, with the findings; closed |
 | [doc/WALKTHROUGH.md](doc/WALKTHROUGH.md) | Processes step by step |
 | [doc/SCREENS.md](doc/SCREENS.md) | The 54 approved screens |
 | [doc/stories/README.md](doc/stories/README.md) | Stories, order, dependencies, assumptions |

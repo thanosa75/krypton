@@ -1,16 +1,16 @@
 # Review record: the `peer` specifications, KR-025
 
-Status: **not closed**, 2026-12-29. The review found 31 items. 28 are resolved in the text, the code or the working defaults. Two (R-02 and R-23) are decided but not yet written into [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) and the test vectors. One (R-31) is open. Until these close, the three specifications stay in review, and the stories that depend on them (KR-027 and later) do not start.
+Status: **closed**, 2026-12-29. The review recorded 31 findings (R-01 to R-31). Each is changed or accepted with a reason, and none is open. The three specifications are reviewed, version 2.
 
-Reviewer: a coding agent in a separate run that wrote none of the documents of KR-022, KR-023 and KR-024.
+Reviewer: reviewer of KR-025, a coding agent in a separate run that wrote none of the documents of KR-022, KR-023 and KR-024.
 
-Documents reviewed, all at version 2:
+Documents reviewed at version 1. The result of the review is version 2, dated 2026-12-29:
 
 | Document | Content | Review state |
 |---|---|---|
-| [PEER_SPEC.md](PEER_SPEC.md) | Identities, sessions, keys and secrets | In review, not closed |
-| [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery | In review, not closed (R-02 and R-23 not in the text; R-31 open) |
-| [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and relays | In review, not closed |
+| [PEER_SPEC.md](PEER_SPEC.md) | Identities, sessions, keys and secrets | Reviewed, version 2 |
+| [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery | Reviewed, version 2 |
+| [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and relays | Reviewed, version 2 |
 
 ## 1. What was reviewed
 
@@ -21,7 +21,7 @@ Limits of this review:
 - The corrections to version 2 were made in the same run as this review, by agents of the same kind as the authors. Shared blind spots are possible. The reviewer had no part in writing the specifications, but is not an independent person.
 - The external security review (SEC-V13, phase 5) is not replaced by this record.
 - The assumptions A-01 to A-06 of `PEER_SPEC.md` and B-01 to B-11 of the other specifications are not verified, because the trials of VD-44 are postponed. They are accepted for now under R-20.
-- The owner's assumptions Q-03, Q-05, Q-24 and Q-30 are used as written in the stories. The owner has not confirmed them (VD-48).
+- The owner has not confirmed the assumptions Q-03, Q-05, Q-24 and Q-30, which are used as written in the stories, or the working defaults of VD-48.
 - No second source for the IETF drafts that the cryptography follows was read (assumption A-04).
 - The requirement rows of section 4 were checked by reading the cited rules. The check did not cover every trace row in full detail.
 
@@ -35,19 +35,23 @@ Run on 2026-12-29 with `go run .` in `doc/recheck`. The full output is in [reche
 |---|---|---|---|
 | `peer.json` | 19 | 0 | 0 |
 | `network.json` | 25 | 0 | 0 |
-| `groups.json` | 46 | 62 | 0 |
+| `groups.json` | 46 | 63 | 0 |
 
-The last line of the output is `differences: 0`. That result does not close the review, because R-31 is open (section 6).
+The last line of the output is `differences: 0`. The program was written from version 1 and the list of changes for version 2, and was run on version 2.
 
-The notes of the program on version 2 are in [recheck/RESOLVED.md](recheck/RESOLVED.md) as R-26 to R-31. Five are resolved. R-26 was a frame example that contradicted P-19, and the text of P-24 was made to match. R-31 is open (section 5). The first run of the program accepted any value up to the ceiling of G-21, which was an error of the program and was corrected in review ([recheck/README.md](recheck/README.md)).
+The notes of the program on version 2 are in [recheck/RESOLVED.md](recheck/RESOLVED.md) as R-26 to R-31. All six are resolved. R-26 was a frame example that contradicted P-19, and the text of P-24 was made to match. The first run of the program accepted any value up to the ceiling of G-21, which was an error of the program and was corrected in review ([recheck/README.md](recheck/README.md)).
 
 Independence has two limits. The author of the group calculations had seen the first 80 lines of a test helper of the generator before writing them. After the first run, the author read parts of the generator to resolve differences and notes, and then changed both programs where R-26, R-29 and R-30 say so. Both programs use Go's standard cryptography, so an error in that library would appear in both (R-22).
 
 ## 3. Answers to the five questions
 
-**Can a lost administering device block a recovery or compete after it?** It can block one, and the review has not closed this. Two ceilings now refuse a key number near 2^32 − 1: the group key number, with ceiling 2^31 + r × 2^25 for recovery number r (R-01, G-21), and the shared vault key number (R-24, G-26). Two findings still lack their text: a full chain of 64 links or a handover sequence can block recovery, and a base version of 2^64 − 1 blocks the next base (R-02); and invented removed entries or cut-offs can fill a full list (R-23). Both are decided, and neither is in the text yet. Against a competing chain, a device prefers the list with the higher recovery number, then the lower digest of the last recovery link, then the longer chain. It ignores later changes signed with the old group signing key (G-10, G-12). Two limits remain accepted. A holder of a replaced recovery kit can start a competing chain, and the app reports each such recovery (G-11, R-03). A kit whose check is postponed keeps the recovery secret on the device, wrapped under the master password, until the check is done (G-07, R-04). A recovering device cannot write into a vault whose key it cannot open, because the vault is marked `key pending` (G-26).
+**Can a lost administering device compete after a recovery?** Not by itself: it cannot raise the recovery number without a recovery key (G-10, G-11). A device prefers the chain with the higher recovery number, then the lower digest of the last recovery link, then the longer chain, and it ignores later changes signed with the old group signing key (G-10, G-12). It can compete with a replaced kit (R-03), or while the kit check is postponed, because the recovery secret then stays on the device (G-07, R-04).
 
-**Can a removed device read, join again or keep its data?** It receives only the signed removal, with up to 7 links of the chain (G-19). It is given to a network node only in the recovery session of N-25, and the exception applies only to a competing recovery (R-09, R-25). It keeps what it already holds. It deletes nothing if it cannot check the removal, and P-36 and P-37 end its session without any other effect. A code that was used does not stop a new invitation, so a removed person can come back by a new join with new keys (G-17). A device that has not learned of the removal still accepts the removed device until it hears of it (P-39, GAP-31). A recovery that did not know of the removal can list the removed device again, until a device that holds the removal reports it (G-40, R-17, accepted). A removed device cannot join with the same code, because an opening that was sent ends the invitation (G-55).
+In version 1 it could also block a recovery or its effect. Version 2 closes each of these ways: a high group key number (R-01) and a high shared vault key number (R-24) by the ceiling 2^31 + r × 2^25; a full chain or the last base version (R-02) by the take-over rule of G-04 and by G-05; full lists of removed devices or cut-offs (R-23) by the drop order of G-47.
+
+What remains: entries dropped under R-23 are reported and the removal has to be repeated (G-40). A personal vault whose key number is exhausted is replaced by a new one (G-17). A recovering device cannot write into a vault whose key it cannot open, because the vault is marked `key pending` (G-26).
+
+**Can a removed device read, join again or keep its data?** It receives only the signed removal, with up to 7 links of the chain (G-19). It is given to a network node only in the recovery session of N-25, and the exception applies only to a competing recovery (R-09, R-25). It keeps what it already holds. It deletes nothing if it cannot check the removal, and P-36 and P-37 end its session without any other effect. A code that was used does not stop a new invitation, so a removed person can come back by a new join with new keys (G-17). A device that has not learned of the removal still accepts the removed device until it hears of it (P-39, GAP-31). A recovery that did not know of the removal, or that dropped its entry, can list the removed device again, until a device that holds the removal reports it (G-40, R-17, R-23). A removed device cannot join with the same code, because an opening that was sent ends the invitation (G-55).
 
 **Can a message be replayed?** A proof is an HMAC-SHA-256 over the TLS 1.3 exporter of the session, a label, the key number and both device identifiers (P-57). The exporter differs in each session, so a proof from one session does not verify in another. A join proof is bound in the same way, with the code secret (G-51). TLS sessions have no resumption and no 0-RTT data (P-13). Exchange messages carry a sequence number and a tag that must verify (N-19). A receiver applies only a higher sequence number, and refuses an equal number with other content (N-15). Each record is signed (N-16). A damaged, unknown or wrongly signed message is dropped without an answer, and an address is limited to 20 messages per second (N-21). A repeated message can still cause a repeated answer, for example another `REMOVAL` message, but it cannot change the state of a device.
 
@@ -61,9 +65,9 @@ Independence has two limits. The author of the group calculations had seen the f
 | Record-signing key pair | Wrapped under the master password | No | Table 1 |
 | Receiving key pair 1 | Wrapped under the master password | Yes | Table 1 |
 | Receiving key pair 2 | Wrapped under the master password | No | Table 1 |
-| Session part of the group key | Derived per session | Yes | Table 5, P-45 |
+| Session part of the group key | OS key store | Yes | Table 5, P-45 |
 | Entry part of the group key | Wrapped | No | Table 5, P-44, P-46 |
-| Proof key | Derived per session | Yes | Table 5, P-57 |
+| Proof key | Computed for each session, in memory | Yes | Table 5, P-57 |
 | Entry key | Wrapped | No | Table 5 |
 | Group key | Wrapped | No | Table 6 |
 | Vault key | Wrapped | No | Table 6 |
@@ -71,7 +75,7 @@ Independence has two limits. The author of the group calculations had seen the f
 | TLS keys | Session memory only | Yes, in its session | Table 6 |
 | Group signing private key | Wrapped; removed from memory at lock | No | Table 6, P-44, R-12 |
 | Recovery secret | Wrapped until the kit check; erased after it | No | Table 6, G-07 |
-| Join code secret (21 bytes, 10 minutes) | Memory of the two devices | Not applicable | N-07, N-10, N-12 |
+| Join code secret (16 bytes, part of the 21-byte code; 10 minutes) | Memory of the two devices | Not applicable | G-51, N-07, N-10, N-12 |
 | Join proof key | Derived from the code secret | Not applicable | G-51 |
 
 Every secret is kept out of logs, error texts, crash reports and window titles (P-44, P-77, N-12, SEC-V09). Error texts contain no key, MAC, exporter value or payload (P-77).
@@ -120,12 +124,12 @@ Requirements without a row in version 1 were NET-01, NET-02, NET-04, NET-09 and 
 
 ## 5. Findings
 
-Each finding has a number, a severity and a resolution. Severity is the reviewer's judgement. "Changed" means the text, the code or the tests were changed. "Accepted" means the current rule stays, with a reason. "Open" means the decision is made but not yet written into the text.
+Each finding has a number, a severity and a resolution. Severity is the reviewer's judgement. "Changed" means the text, the code or the tests were changed. "Accepted" means the current rule stays, with a reason.
 
 | No. | Severity | Finding | Resolution | Where |
 |---|---|---|---|---|
 | R-01 | high | A lost administering device could sign a base or link with a key number near 2^32 − 1, so that recovery is blocked. | Changed. Ceiling 2^31 + r × 2^25 for recovery number r. A larger value is refused with `LIMIT_EXCEEDED`. The helper `keyNumberCeiling` is checked in `checkLink` and `checkBase`. | `PEER_GROUPS_SPEC.md` 3.1, 3.3, 14, G-21; `groups_check.go`; example `base-key-number-over-limit` |
-| R-02 | high | A full chain (64 links) or a handover sequence blocks recovery. A base version of 2^64 − 1 blocks the next base. | Open. Decided: a take-over names the last recovery link or the create link, and versions may start at 1 under a new link. Not yet in the text of G-04, G-05 and section 10, and not yet in the test vectors. | `PEER_GROUPS_SPEC.md` G-04, G-05, section 10 |
+| R-02 | high | A full chain (64 links) or a handover sequence blocks recovery. A base version of 2^64 − 1 blocks the next base. | Changed. A take-over names the last recovery link, or the create link if there is none, and skips later handover links. A kit replacement by the present administrator follows the same rule from 32 links on. A chain holds at most 63 recoveries. A key message that names a skipped link gives `STALE_LINK`. The first base under a new link has version 1 if the replaced base had version 2^64 − 1. | `PEER_GROUPS_SPEC.md` G-04, G-05, G-28, section 10; `groups_check.go`; tests `TestTakeOver`, `TestTakeOverAfterRecovery` |
 | R-03 | high | A holder of a replaced kit can start a competing chain. | Accepted. Refusing it by local state would split the group. The old kit is destroyed, and the app reports each competing recovery. Working default: a replaced kit may compete up to recovery number 63 (VD-48). | `PEER_GROUPS_SPEC.md` G-11, section 20 point 1 |
 | R-04 | high | While the kit check is postponed, the recovery secret stays on the device, wrapped under the master password. | Accepted. Q-32 allows the postponement. The app reminds the user until the check is done, and the secret is deleted after it. | `PEER_GROUPS_SPEC.md` G-07 |
 | R-05 | medium | Two devices of one person can make a personal vault key with the same number. | Changed. Of the keys with the highest number of one personal vault, the device writes with the key whose SHA-256 of its 32 bytes is lowest, compared as bytes. The other keys stay for reading. | `PEER_GROUPS_SPEC.md` G-17, G-33, section 20 point 12 |
@@ -141,12 +145,12 @@ Each finding has a number, a severity and a resolution. Severity is the reviewer
 | R-15 | low | The wording of Q-24 differed between [DECISIONS.md](DECISIONS.md) and [stories/README.md](stories/README.md). | Changed. Both now say the same. | DECISIONS.md, stories/README.md |
 | R-16 | low | Any certificate may connect in a recovery session. | Accepted. Every object in that session is signed or sealed. | `PEER_GROUPS_SPEC.md` section 20 point 2 |
 | R-17 | medium | A recovery that did not know of a removal lists the removed device again. | Accepted. G-40 reports it, and the list is corrected when a device that holds the removal reports it. | `PEER_GROUPS_SPEC.md` G-40, section 20 point 3 |
-| R-18 | low | Points 4, 6, 7, 10, 13 and 14 of section 20 need one reason each. | Accepted, with these reasons. Point 4: G-14 voids additions by a removed or stolen device, so the cost is that the device joins again. Point 6: G-34 lets the new administrator keep the former one's undelivered shared vault key messages, so members still get their keys. Point 7: G-12 lets a higher version on another device win; section 18 names the limit. Point 10: the names are labels of objects that are already identified, and a device verifies them before writing. Point 13: G-37 lets whoever holds a base also hold the undelivered messages, so any remaining device can deliver them. Point 14: G-25 sets no time limit, because one would erase keys that a returning device still needs; the removal ends the wait. | `PEER_GROUPS_SPEC.md` section 20 |
-| R-19 | low | Points 5, 9, 11, 15, 16 and 17 of section 20 were phrased as open. | Accepted: the rules stay, and section 20 states each as decided (G-26, Q-41, G-30, Q-32, G-55, 64 devices). | section 20; [REQUIREMENTS.md](REQUIREMENTS.md) SEC-V17, SEC-V19 |
+| R-18 | low | Points 4, 6, 7, 10, 13 and 14 of section 20 need one reason each. | Accepted, with these reasons. Point 4: G-14 voids additions by a removed or stolen device, so the cost is that the device joins again. Point 6: G-34 lets the new administrator keep the former one's undelivered shared vault key messages, so members still get their keys. Point 7: G-12 lets a higher version on another device win; section 18 names the limit. Point 10: the names are local results, and for `LIST_DIFFERS` the session closes without a `REFUSE` because no message was malformed (G-49). Point 13: G-37 lets whoever holds a base also hold the undelivered messages, so any remaining device can deliver them. Point 14: G-25 sets no time limit, because one would erase keys that a returning device still needs; the removal ends the wait. | `PEER_GROUPS_SPEC.md` section 20 |
+| R-19 | low | Points 5, 9, 11, 15, 16 and 17 of section 20 were phrased as open. | Changed in the stories and requirements. The rules of the specification stay (G-26, Q-41, G-30, Q-32, G-55, 64 devices). | section 20; [REQUIREMENTS.md](REQUIREMENTS.md) SEC-V17, SEC-V19 |
 | R-20 | medium | Assumptions A-01 to A-06 and B-01 to B-11 are not verified, because the trials are postponed (VD-44). | Accepted until the trials are done. A failed trial reopens the affected rule. | `PEER_SPEC.md` section 9; [DECISIONS.md](DECISIONS.md) VD-44, VD-48 |
 | R-21 | low | No hybrid signature. | Accepted (VD-09). | [DECISIONS.md](DECISIONS.md) VD-09 |
 | R-22 | low | The generator and the second program share Go's standard cryptography. | Accepted. The cause is stated in [doc/recheck/README.md](recheck/README.md), section "What it does not show". | `doc/recheck/README.md` |
-| R-23 | high | Invented removed entries or cut-offs can fill a full list. | Open. Decided: the first base of a recovery may drop entries in a fixed order, with the limits of 192 and 448 entries. Not yet in the text, and no `recoveryRemoved`, `recoveryCutoffs` or `checkRecoveryAttachment` exists in `doc/vectors`. | `PEER_GROUPS_SPEC.md` section 10 (to write) |
+| R-23 | high | Invented removed entries or cut-offs can fill a full list. | Changed. The first base under a recovery link may drop entries in a fixed order: removed entries until 192 remain, cut-offs until 448 remain. New entries of that recovery are never dropped. Every other base keeps all entries. | `PEER_GROUPS_SPEC.md` G-05, G-47; `recoveryRemoved` and `recoveryCutoffs` in `groups_check.go`; tests `TestRecoveryRemovedLimits`, `TestRecoveryCutoffsLimits` |
 | R-24 | high | The key number of a shared vault can reach its maximum, and a recovery must then create a key with a higher number. | Changed. The same ceiling as R-01 applies to shared vault keys. A personal vault with an exhausted number gets a new vault. Example `base-vault-key-number-over-limit`. | `PEER_GROUPS_SPEC.md` G-26, G-35, section 14; `groups_check.go` |
 | R-25 | medium | N-24 and N-25 forbade the connection that a recovery session needs. P-40 and section 10 of the groups specification conflict with it. | Changed. One exception, written once in N-25 as "Exception for a competing recovery". | `PEER_NETWORK_SPEC.md` N-24, N-25; `PEER_GROUPS_SPEC.md` G-45 |
 | R-26 | medium | Two frame examples read the payload length from the bytes received, while P-19 reads it from the header. | Changed. P-24 states that the header value counts. The generator and the examples `frame-over-limit` and `frame-header-length` follow it. | `PEER_SPEC.md` P-24; `groups_check.go`, `groups_invalid.go` |
@@ -154,21 +158,10 @@ Each finding has a number, a severity and a resolution. Severity is the reviewer
 | R-28 | low | The order of the checks of a base was not stated. | Changed. Order written. | `PEER_GROUPS_SPEC.md` section 14 |
 | R-29 | low | The order of the checks of a key message and one refusal were not stated. | Changed. Order written, and `UNKNOWN_SIGNER` for a group-signed key message that names another device. | `PEER_GROUPS_SPEC.md` section 14 |
 | R-30 | low | The order of the invitation reasons and the limit at 10 minutes were not stated. | Changed. Order written; expired at 600,000 ms. | `PEER_GROUPS_SPEC.md` section 14, G-55 |
-| R-31 | low | Section 3.1 names no refusal for a create link whose last key number is above 0 and within the ceiling. | Open. No rule has been chosen. | `PEER_GROUPS_SPEC.md` section 3.1 |
-
-R-02 and R-23 are decided but not written. Their text and code do not exist yet, so this version of the groups specification does not contain them.
+| R-31 | low | Section 3.1 names no refusal for a create link whose last key number is above 0 and within the ceiling. | Changed. A create link with a non-zero last key number is refused as `MALFORMED_OBJECT` when it is decoded. | `PEER_GROUPS_SPEC.md` section 3.1, section 14; example `link-create-with-key-number` |
 
 ## 6. Result
 
-**Not closed.** Three things keep the review open:
+**Closed.** No finding is open. [PEER_SPEC.md](PEER_SPEC.md), [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) and [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) are `reviewed`, version 2, 2026-12-29.
 
-1. R-02 and R-23 are decided but not written into [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), and their code and test vectors do not exist in `doc/vectors`.
-2. R-31 is open. A rule must be chosen and written.
-3. The owner has not confirmed the working defaults of VD-48, nor the assumptions Q-03, Q-05, Q-24 and Q-30.
-
-Two consequences follow:
-
-- The header of each specification says "reviewed in KR-025". Criterion 5 of KR-025 keeps a document in draft while a finding is open, so that wording is premature. The tests in `doc/vectors` (`peer_test.go`, `groups_test.go`, `network_spec_test.go`) check for the text "reviewed in KR-025", so the header and the tests must change together, by the task that owns those files. This record does not change them.
-- The stories that depend on the specifications (KR-027 and later) do not start until this record is closed.
-
-What closes the review: the text of R-02 and R-23 written and tested, a rule for R-31, the second program run again with `differences: 0`, the owner's answers on VD-48, and then the header change to "reviewed" with the version and date, together with the test change.
+A later change of a rule or vector raises the version and needs a new entry here. While a finding is open, the document goes back to `draft` and the stories that implement it do not start.

@@ -1642,6 +1642,33 @@ func signLink(seed []byte, l link) ([]byte, error) {
 	return signObject(seed, labelSignLink, body)
 }
 
+// TestRecoveryCountLimit checks G-04: a chain holds at most 63 recoveries. A real
+// chain cannot reach a 64th recovery within 64 links, so the test raises the
+// recovery number of a held link. The link limit then is not what refuses it.
+func TestRecoveryCountLimit(t *testing.T) {
+	w := newTestWorld(t)
+	w.recover()
+	w.chain = slices.Clone(w.chain)
+	w.chain[len(w.chain)-1].RecoveryNumber = maxRecoveries - 1
+	w.recover()
+	if got := w.chain.last().RecoveryNumber; got != maxRecoveries {
+		t.Fatalf("recovery number %d, want %d", got, maxRecoveries)
+	}
+	l := w.nextLink(linkKindRecovery, w.chain.last().AdminID)
+	l.RecoveryNumber++
+	secret := pattern(0x50+w.secrets, recoverySecretLength)
+	signing := w.must(recoverySigningSeed(secret))
+	receiving := w.must(recoveryReceivingSeed(secret))
+	l.RecoverySigningPublic = w.signingPublic(signing)
+	l.RecoveryReceivingPublic = w.must(hpkePublicKey(receiving))
+	raw := w.sign(w.recoverySeed, labelSignLink, l.encode)
+	if len(w.chain) >= maxLinks {
+		t.Fatalf("chain of %d links", len(w.chain))
+	}
+	_, err := checkLink(w.chain, raw)
+	expectRefusal(t, err, refusalLimitExceeded)
+}
+
 // TestRecoveryRemovedLimits checks the rules that shorten the removed devices of R-23.
 func TestRecoveryRemovedLimits(t *testing.T) {
 	device := func(i int, person byte) removedDevice {
