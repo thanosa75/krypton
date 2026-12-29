@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented**, 2026-12-28. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely**, 2026-12-28. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for owner review.** This describes the proposed design. None of it is implemented. |
+| Status | **Draft for owner review.** This describes the proposed design. Only the joining code and the invitation are implemented, without a connection (KR-034). |
 | Version | 0.15, 2026-12-28 |
 | Audience | Project owner |
 | Companions | [README.md](README.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SCREENS.md](SCREENS.md) · [stories](stories/README.md) |
