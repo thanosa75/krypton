@@ -9,7 +9,7 @@
 | Test vectors | `doc/vectors/groups.json`, made by `cd doc/vectors && go run .` |
 | Not included | Screens; record formats (KR-050); code text format, temporary address and contact address ([PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)); kit text (KR-029, KR-111); backup file (KR-112) |
 
-Nothing in this specification is implemented. The `sync/` module has no protocol code. All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
+Nothing in this specification is implemented. The package `peer` in `sync/` has the device keys and the session of [PEER_SPEC.md](PEER_SPEC.md), and nothing of this specification. All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
 
 The sessions, the transport and the key derivation are those of [PEER_SPEC.md](PEER_SPEC.md). This document refers to them by their obligation numbers (P-nn) and does not repeat them.
 

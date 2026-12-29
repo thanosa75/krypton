@@ -1,14 +1,20 @@
-// Package peer will identify devices, join them and open encrypted sessions
-// between them. It is the only package of this module that may import
-// tailscale.com. Today it creates, stores and loads the keys of a device in a
-// group, and has no sessions yet.
+// Package peer identifies devices and opens encrypted sessions between them.
+// It is the only package of this module that may import tailscale.com. Today it
+// creates, stores and loads the keys of a device in a group, and opens sessions
+// over a connection of the caller. Joining and the group key proof (KR-030) do
+// not exist yet.
 package peer
+
+import (
+	"errors"
+	"fmt"
+)
 
 // Code identifies a kind of failure. The value of a code does not change between versions.
 type Code string
 
-// The codes below are local to this implementation. They are never sent to
-// another device, and they are not the numeric refusal codes of
+// The codes below are local to the store and the keys of this package. They are
+// never sent to another device, and they are not the numeric refusal codes of
 // PEER_SPEC.md, Table 10.
 const (
 	// CodeLocked: the group is locked and the key is usable only while open.
@@ -26,6 +32,56 @@ const (
 	// CodeKeyGeneration: the random source failed.
 	CodeKeyGeneration Code = "KEY_GENERATION_FAILED"
 )
+
+// The codes below are the names of PEER_SPEC.md, Table 10. A code that a REFUSE
+// frame may carry has its number in wireCode (frame.go).
+const (
+	// CodePeerClassicalOnly: the other side does not offer or select X25519MLKEM768 and TLS 1.3.
+	CodePeerClassicalOnly Code = "PEER_CLASSICAL_ONLY"
+	// CodeUnknownVersion: the frame version is not the one of this device.
+	CodeUnknownVersion Code = "UNKNOWN_VERSION"
+	// CodeWrongDeviceKey: the certificate is not one of the accepted device keys.
+	CodeWrongDeviceKey Code = "WRONG_DEVICE_KEY"
+	// CodeWrongGroupKey: a proof does not match the group key.
+	CodeWrongGroupKey Code = "WRONG_GROUP_KEY"
+	// CodeMessageTooLong: a payload or a certificate is above its limit.
+	CodeMessageTooLong Code = "MESSAGE_TOO_LONG"
+	// CodeMessageOutOfOrder: a known frame type is not allowed in the current stage.
+	CodeMessageOutOfOrder Code = "MESSAGE_OUT_OF_ORDER"
+	// CodeMalformedMessage: a frame has an unknown type, a wrong length or an invalid value.
+	CodeMalformedMessage Code = "MALFORMED_MESSAGE"
+	// CodeTimedOut: the other side did not answer in time.
+	CodeTimedOut Code = "TIMED_OUT"
+	// CodeHandshakeFailed: any other TLS failure.
+	CodeHandshakeFailed Code = "HANDSHAKE_FAILED"
+	// CodeDeviceRemoved: the other device is in the removed set of this group.
+	CodeDeviceRemoved Code = "DEVICE_REMOVED"
+)
+
+// The codes below are local to a session. They are never sent to another device.
+const (
+	// CodeCanceled: the context of the caller ended.
+	CodeCanceled Code = "CANCELED"
+	// CodeSessionClosed: either side closed the session in the normal way.
+	CodeSessionClosed Code = "SESSION_CLOSED"
+	// CodeConnectionFailed: the byte stream was changed, cut or failed.
+	CodeConnectionFailed Code = "CONNECTION_FAILED"
+	// CodeRefused: the other device refused with a reason that this package does not know (P-73).
+	CodeRefused Code = "REFUSED"
+)
+
+// ErrRefused is in the chain of an error that the other device reported with REFUSE.
+var ErrRefused = errors.New("refused by the other device")
+
+// VersionError is the cause of CodeUnknownVersion and names both versions (P-21).
+type VersionError struct {
+	Own, Other uint8
+}
+
+// Error returns the text with both versions.
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("the other device uses version %d, this device uses version %d", e.Other, e.Own)
+}
 
 // Error is a failure reported by this package. Callers find it with errors.As and decide by Code.
 // Neither field may hold a secret, because error texts reach logs.

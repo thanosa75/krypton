@@ -227,7 +227,9 @@ func (i Identity) Format(f fmt.State, _ rune) {
 // signingKey reads the seed of an ML-DSA-65 key (transport or record signing),
 // builds the key, checks it against the public half of the identity, and
 // overwrites the seed. The key is not kept, so that locking takes effect at once.
-// KR-028 uses it for the TLS certificate of the transport key.
+// session.go uses it for the TLS certificate of the transport key. The TLS stack
+// keeps a copy of that key for the life of the connection, which GAP-17 covers:
+// this package cannot overwrite it.
 func (i *Identity) signingKey(ctx context.Context, key Key) (*mldsa.PrivateKey, error) {
 	if i == nil || i.store == nil {
 		return nil, &Error{Code: CodeInvalidArgument, Err: errNotCreated}

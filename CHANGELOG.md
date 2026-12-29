@@ -15,6 +15,8 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Specification of joining, membership, removal and recovery of groups, [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md), version 2, with test vectors in `doc/vectors/groups.json`. Reviewed in KR-025.
 - Specification of how devices find and reach each other, [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md), version 2, with test vectors. Reviewed in KR-025.
 - Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The second program reports no difference for the three vector files.
-- Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code and not yet published. `make ci` checks
+- Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.
+- Encrypted sessions in `peer` between two devices that know each other's identifier. The session uses TLS 1.3 with hybrid key exchange (X25519MLKEM768) and works over any connection that the caller provides. A wrong device, a peer that offers only classical key exchange, an unknown version, and a changed or cut stream are refused with a code. The group key proof is not part of it yet.
+- CI runs the tests of `sync` on hosted macOS and Windows machines, in the job `desktop`.
 - `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.
