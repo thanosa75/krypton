@@ -9,7 +9,7 @@
 | Test vectors | `doc/vectors/groups.json`, made by `cd doc/vectors && go run .` |
 | Not included | Screens; record formats (KR-050); code text format, temporary address and contact address ([PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)); kit text (KR-029, KR-111); backup file (KR-112) |
 
-Nothing in this specification is implemented. The `sync/` module has no protocol code. All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
+Of this specification, `sync/peer` implements the invitation of G-55 and the newcomer's proof of G-51 (KR-034). Nothing else is implemented. All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
 
 The sessions, the transport and the key derivation are those of [PEER_SPEC.md](PEER_SPEC.md). This document refers to them by their obligation numbers (P-nn) and does not repeat them.
 
@@ -468,7 +468,7 @@ The inviter sends `JOIN_DECISION` 1 (approved) only after the person at the invi
 
 **G-54 Sealed keys.** The plaintext is the count (2) followed by the signed key messages. It is encrypted with AES-256-GCM. The key is `derive(code secret, "join-delivery-key", exporter)`. The nonce is the first 12 bytes of `derive(code secret, "join-delivery-nonce", exporter)`, and there are no additional data. There is one encryption for each session. The result is at most 1,048,576 bytes with the tag of 16 bytes.
 
-**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms; at 600,000 ms it has expired) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof.
+**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms; at 600,000 ms it has expired) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof. A cancel or the closing of the app also ends such a connection if it has not sent `JOIN_OPEN`; the expiry does not (VD-50).
 
 The local reasons are `INVITATION_USED`, `INVITATION_EXPIRED`, `TOO_MANY_ATTEMPTS` and `INVITATION_CANCELLED`. Nothing of the group (key, list or name) is sent before approval. A connection lost before `JOIN_OPEN` was sent leaves the code valid until it expires. After an opening was sent, the invitation ends. KR-047 criterion 7 allows the code to be used again until an opening was sent. This specification keeps the code valid until `JOIN_OPEN` is sent, and ends the invitation after it. This agrees with KR-047 criterion 7 and with KR-085 (section 19, item 8).
 

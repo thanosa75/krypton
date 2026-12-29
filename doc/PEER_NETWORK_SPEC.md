@@ -11,7 +11,7 @@
 
 ## 0. Scope, status and conventions
 
-This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. It describes planned behaviour. Only the relay list of N-28, and the check and separate storage of its address (N-29), are implemented, in `sync/peer` (KR-045, working default VD-49). Taking the address from the signed base is not implemented. The external security review (SEC-V13) follows in phase 5.
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. It describes planned behaviour. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The joining code (N-07 to N-09) and its validity (N-10) are implemented there too (KR-034). The relay list of N-28, and the check and separate storage of its address (N-29), are implemented too (KR-045, working default VD-51). Taking the address from the signed base and the announcement are not. The rest is planned behaviour. The external security review (SEC-V13) follows in phase 5.
 
 - Every number is a proposed value.
 - The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. None is verified.
@@ -531,4 +531,4 @@ Checks against related stories:
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
-Only the relay list of N-28 and the address rules of N-29 have been tested in code; nothing else in this document has. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
+Of this document, the network key pair (N-01, KR-027), the joining code (N-07 to N-09) and its validity (N-10, KR-034), and the relay list of N-28 with the address rules of N-29 (KR-045), have been tested in code, in `sync/peer`. Nothing else has. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.

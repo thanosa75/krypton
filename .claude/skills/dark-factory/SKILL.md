@@ -102,7 +102,7 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | `uv run $F view KR-026` | Address of the page, also after the end of the run |
 | `uv run $F wake` | Ends the pause of all tickets at a usage limit |
 | `uv run $F stop KR-026` | Stops the runner and its agents. `start KR-026` resumes at the same phase |
-| `uv run .claude/skills/dark-factory/test_factory.py` | Tests, in about 35 seconds, with stand-ins for claude, gh and herdr |
+| `uv run .claude/skills/dark-factory/test_factory.py` | Tests, in about 35 seconds, with stand-ins for claude, rtk, gh and herdr |
 
 ## What a run does
 
@@ -113,8 +113,8 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | plan | 1 to 4 tasks, each with its own files | 1 planner, opus | plan |
 | review | Sanity and feasibility | 1 reviewer, opus | plan |
 | implement | Tasks that do not depend on each other run together; corrections of different tasks always do | up to 4 implementers, haiku | implement |
-| gate | `make ci`; protected files changed only if the plan names them | none | implement |
-| verify | First the whole change against plan, story and AGENTS.md; after a rejection only the corrections | 2 verifiers, sonnet | implement |
+| gate | `make ci`; protected files (checks, CI, `.claude/`, CLAUDE.md) changed only if the plan names them | none | implement |
+| verify | First the whole change against plan, story and AGENTS.md; after a rejection only the corrections. Facts in AGENTS.md may be corrected, its rules not | 2 verifiers, sonnet | implement |
 | publish | Takes in `develop`, pushes through the pre-push gate, opens the pull request | none | implement |
 | checks | Waits for the required checks on GitHub, then merges | none | implement |
 
@@ -137,8 +137,12 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 ## Limits
 
 - The implementers' tool list is not a sandbox. `go`, `make`, `npm` and `python3` can run any program with the user's rights.
+- All agents can use WebSearch, WebFetch and Claude in Chrome, and implementers `curl`. Chrome is the user's own browser with its accounts signed in. That agents
+  open only public pages there is a rule in `prompts/common.md`, not a technical limit. Without a connected browser the other tools still work.
+- A change to the tools reaches a running ticket only after `stop` and `start`.
 - The agents work on this computer only. A story that needs macOS, Windows, a phone or a real account cannot be proved here.
 - A runner that is killed with SIGKILL, or by a restart of the computer, sends no nudge. `status` shows it as stopped, and `start` resumes it.
 - A nudge is not typed while this session shows a question. It is tried again for about 5 minutes; after that only the page shows it.
   For tmux the question is recognised from its text on the screen.
+- Every agent is started with `rtk claude`, or with `claude` where rtk is not installed.
 - The amount on the page is the API price reported by `claude`. A subscription is not billed that way.

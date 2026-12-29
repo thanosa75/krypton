@@ -1,6 +1,6 @@
 # User stories for Krypton
 
-Status: **draft for owner review**, 2026-12-28. 132 stories for the Mac and Windows release: 48 user stories and 84 technical stories. No code exists yet.
+Status: **draft for owner review**, 2026-12-28. 132 stories for the Mac and Windows release: 48 user stories and 84 technical stories. No application code exists yet.
 The approved screen design is the canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea) (VD-42), which is private to its owner. Its Checklist page lists all 54 screens.
 They follow the plan in [../README.md](../README.md), version 0.15, and the rules in [../USER-STORIES-PROMPT.md](../USER-STORIES-PROMPT.md).
 
@@ -246,7 +246,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 |---|---|---|---|
 | Q-01 | What are the module paths? | `github.com/thanosa75/krypton/sync` for `peer` and `replica`, `github.com/thanosa75/krypton/app` for the app (VD-02). | KR-026, KR-143, KR-065, KR-142 |
 | Q-02 | Does the recovery kit hold a secret or a key pair? | The kit holds the secret. Every device knows only the public half derived from it. | KR-023, KR-029, KR-040, KR-042, KR-076, KR-111, KR-112, KR-121 |
-| Q-03 | What stays usable while a group is locked? | The transport key and the session part of the group key, from the system key store. The entry part does not (SEC-V15). | KR-022, KR-027, KR-030, KR-071, KR-072, KR-073, KR-080, KR-086, KR-107 |
+| Q-03 | What stays usable while a group is locked? | The transport key and the session part of the group key, from the system key store. The entry part does not (SEC-V15). The network key and receiving key 1 are also available while locked (KR-027, VD-49). | KR-022, KR-027, KR-030, KR-071, KR-072, KR-073, KR-080, KR-086, KR-107 |
 | Q-04 | Which keys change after a removal? | Removing a person or device from the group: vault keys and group key. Removing a person from one shared vault: only the key of that vault (SEC-V07). | KR-023, KR-038, KR-039, KR-079, KR-098, KR-101, KR-102 |
 | Q-05 | Must the session cipher have 256 bits? | No. It may be AES-128-GCM (VD-08, GAP-16). Entries are encrypted with AES-256-GCM. | KR-007, KR-022, KR-028, KR-074 |
 | Q-06 | How is the reader role enforced? | Other devices refuse records signed by a reader's device. A reader holds the vault key, so this is not an encryption limit. The administrator is the person with the administering device. | KR-031, KR-050, KR-058, KR-088, KR-092, KR-097, KR-098, KR-099, KR-100, KR-101, KR-123 |

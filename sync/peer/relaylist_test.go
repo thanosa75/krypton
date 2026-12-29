@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// wantCode checks that err is an *Error with the given code, or that err is nil when code is empty.
-func wantCode(t *testing.T, err error, code Code) {
+// checkRelayCode checks that err is an *Error with the given code, or that err is nil when code is empty.
+func checkRelayCode(t *testing.T, err error, code Code) {
 	t.Helper()
 	if code == "" {
 		if err != nil {
@@ -169,7 +169,7 @@ func TestParseRelayList(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			regions, err := parseRelayList([]byte(tt.raw))
-			wantCode(t, err, tt.code)
+			checkRelayCode(t, err, tt.code)
 			if tt.code != "" {
 				return
 			}

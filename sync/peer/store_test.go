@@ -1,0 +1,387 @@
+package peer
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"testing"
+)
+
+// secretMarker is a visible value of 32 bytes. Tests use it as a seed and as a
+// session part, and search the output of logs and errors for it.
+const secretMarker = "KRYPTON-MARKER-0123456789-ABCDEF"
+
+// memoryStore is a Store in memory for the tests. It obeys S-1 to S-7: it
+// keeps one group, checks all names before it stores one item (S-2, S-3), copies
+// values (S-4, S-5), refuses OnlyOpen items while locked (S-6) and locks itself
+// with a mutex (S-7). It also records the secret slices that it receives and returns,
+// so that the tests can check that peer overwrote them.
+type memoryStore struct {
+	mu     sync.Mutex
+	locked bool
+	items  map[Name][]byte
+	avail  map[Name]Availability
+
+	getErr    map[Name]error // errors of Get for one name
+	getAllErr error          // error of every Get, when set
+	putErr    error          // error of every Put, when set
+
+	puts      int          // number of calls to Put, failing ones included
+	received  [][]byte     // secret slices that Put received, in every call
+	returned  [][]byte     // secret slices that Get returned
+	formatted []string     // text of the items and the slices, formatted by Put while the values are live
+	logger    *slog.Logger // when set, Put logs its items while their values are live, as a careless caller could
+}
+
+// newMemoryStore returns an empty store that is not locked.
+func newMemoryStore() *memoryStore {
+	return &memoryStore{
+		items:  map[Name][]byte{},
+		avail:  map[Name]Availability{},
+		getErr: map[Name]error{},
+	}
+}
+
+// Put stores all items or none (S-2), never replaces (S-3) and copies the values (S-4).
+func (s *memoryStore) Put(_ context.Context, items []Item) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.puts++
+	if s.logger != nil {
+		s.logger.Info("put", "items", items)
+	}
+	s.formatted = append(s.formatted, renderAll(items))
+	for _, it := range items {
+		s.formatted = append(s.formatted, renderAll(it))
+		if !it.Name.Public {
+			s.received = append(s.received, it.Bytes())
+		}
+	}
+	if s.putErr != nil {
+		return s.putErr
+	}
+	for _, it := range items {
+		if _, ok := s.items[it.Name]; ok {
+			return fmt.Errorf("%s: %w", it.Name.String(), ErrExists)
+		}
+		if s.locked && it.Availability == OnlyOpen {
+			return ErrLocked
+		}
+	}
+	for _, it := range items {
+		s.items[it.Name] = bytes.Clone(it.Bytes())
+		s.avail[it.Name] = it.Availability
+	}
+	return nil
+}
+
+// Get returns a copy of the value (S-5), or the errors of S-6.
+func (s *memoryStore) Get(_ context.Context, name Name) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.getAllErr != nil {
+		return nil, s.getAllErr
+	}
+	if err := s.getErr[name]; err != nil {
+		return nil, err
+	}
+	v, ok := s.items[name]
+	if !ok {
+		return nil, fmt.Errorf("%s: %w", name.String(), ErrNotFound)
+	}
+	if s.locked && s.avail[name] == OnlyOpen {
+		return nil, ErrLocked
+	}
+	out := bytes.Clone(v)
+	if !name.Public {
+		s.returned = append(s.returned, out)
+	}
+	return out, nil
+}
+
+// lock makes the group locked, and unlock opens it.
+func (s *memoryStore) lock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.locked = true
+}
+
+func (s *memoryStore) unlock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.locked = false
+}
+
+// set replaces the stored value of a name without any check. Tests use it to damage the store.
+func (s *memoryStore) set(name Name, value []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[name] = bytes.Clone(value)
+}
+
+// remove deletes a stored item, as a store that lost it would.
+func (s *memoryStore) remove(name Name) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.items, name)
+}
+
+// raw returns a copy of the stored value of a name, or nil.
+func (s *memoryStore) raw(name Name) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bytes.Clone(s.items[name])
+}
+
+// putCount returns the number of calls to Put.
+func (s *memoryStore) putCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.puts
+}
+
+// availabilities returns the availability of every stored name.
+func (s *memoryStore) availabilities() map[Name]Availability {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[Name]Availability, len(s.avail))
+	for n, a := range s.avail {
+		out[n] = a
+	}
+	return out
+}
+
+// secrets returns every secret slice that the store received or returned, and that has to be overwritten.
+func (s *memoryStore) secrets() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]byte, 0, len(s.received)+len(s.returned))
+	out = append(out, s.received...)
+	return append(out, s.returned...)
+}
+
+// renderAll formats a value with every verb that a caller may use.
+func renderAll(v any) string {
+	return fmt.Sprintf("%v|%+v|%#v|%s|%x|%X|%d|%q", v, v, v, v, v, v, v, v)
+}
+
+// partialStore returns a value together with an error from Get, as a faulty store could.
+type partialStore struct {
+	value []byte
+	err   error
+}
+
+func (s partialStore) Put(context.Context, []Item) error { return nil }
+
+func (s partialStore) Get(context.Context, Name) ([]byte, error) {
+	return s.value, s.err
+}
+
+func TestNameString(t *testing.T) {
+	tests := []struct {
+		name Name
+		want string
+	}{
+		{name: Name{Key: KeyTransport}, want: "transport/secret"},
+		{name: Name{Key: KeyTransport, Public: true}, want: "transport/public"},
+		{name: Name{Key: KeyRecordSigning}, want: "record-signing/secret"},
+		{name: Name{Key: KeyReceiving1, Public: true}, want: "receiving-1/public"},
+		{name: Name{Key: KeyReceiving2}, want: "receiving-2/secret"},
+		{name: Name{Key: KeyNetwork, KeyNumber: 5}, want: "network/secret/5"},
+		{name: Name{Key: KeyNetwork, Public: true, KeyNumber: 5}, want: "network/public/5"},
+		{name: Name{Key: KeySessionPart, KeyNumber: 5}, want: "session-part/secret/5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			if got := tt.name.String(); got != tt.want {
+				t.Errorf("String() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAvailabilityString(t *testing.T) {
+	tests := []struct {
+		a    Availability
+		want string
+	}{
+		{a: Public, want: "public"},
+		{a: WhileLocked, want: "available while locked"},
+		{a: OnlyOpen, want: "only while open"},
+		{a: 0, want: "invalid"},
+		{a: 9, want: "invalid"},
+	}
+	for _, tt := range tests {
+		if got := tt.a.String(); got != tt.want {
+			t.Errorf("Availability(%d).String() = %q, want %q", uint8(tt.a), got, tt.want)
+		}
+	}
+}
+
+func TestItemFormatHidesValue(t *testing.T) {
+	item := Item{Name: Name{Key: KeyTransport}, Availability: WhileLocked, value: []byte(secretMarker)}
+	want := "peer.Item(transport/secret, available while locked)"
+	for _, text := range []string{renderAll(item), renderAll(&item), renderAll([]Item{item})} {
+		if bytes.Contains([]byte(text), []byte(secretMarker)) {
+			t.Errorf("the text of an item holds the value: %s", text)
+		}
+	}
+	if got := fmt.Sprintf("%v", item); got != want {
+		t.Errorf("%%v = %q, want %q", got, want)
+	}
+	if got := string(item.Bytes()); got != secretMarker {
+		t.Errorf("Bytes() = %q, want the value", got)
+	}
+}
+
+func TestStoreErrorHidesCause(t *testing.T) {
+	cause := fmt.Errorf("the disk refused %s", secretMarker)
+	err := storeFailure("get", Name{Key: KeyNetwork, KeyNumber: 3}, cause)
+	if err.Code != CodeStoreFailed {
+		t.Errorf("Code = %q, want %q", err.Code, CodeStoreFailed)
+	}
+	if bytes.Contains([]byte(err.Error()), []byte(secretMarker)) {
+		t.Errorf("Error() holds the text of the cause: %s", err.Error())
+	}
+	if want := "peer: STORE_FAILED: store get network/secret/3 failed"; err.Error() != want {
+		t.Errorf("Error() = %q, want %q", err.Error(), want)
+	}
+	if !errors.Is(err, cause) {
+		t.Error("errors.Is does not reach the cause")
+	}
+	if noName := storeFailure("put", Name{}, cause).Error(); noName != "peer: STORE_FAILED: store put failed" {
+		t.Errorf("Error() without a name = %q", noName)
+	}
+}
+
+// TestStoreFailureCodes pins S-6: the store's ErrLocked, ErrNotFound and ErrExists get their own codes, and the rest are STORE_FAILED.
+func TestStoreFailureCodes(t *testing.T) {
+	tests := []struct {
+		name  string
+		cause error
+		want  Code
+	}{
+		{name: "locked", cause: fmt.Errorf("x: %w", ErrLocked), want: CodeLocked},
+		{name: "not found", cause: fmt.Errorf("x: %w", ErrNotFound), want: CodeKeyMissing},
+		{name: "exists", cause: fmt.Errorf("x: %w", ErrExists), want: CodeKeyExists},
+		{name: "context canceled", cause: context.Canceled, want: CodeStoreFailed},
+		{name: "other", cause: errors.New("disk"), want: CodeStoreFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := storeFailure("get", Name{Key: KeyTransport}, tt.cause)
+			if err.Code != tt.want {
+				t.Errorf("Code = %q, want %q", err.Code, tt.want)
+			}
+			if !errors.Is(err, tt.cause) {
+				t.Errorf("errors.Is does not reach %v", tt.cause)
+			}
+		})
+	}
+}
+
+func TestReadItemClearsSecretOnError(t *testing.T) {
+	value := []byte(secretMarker)
+	store := partialStore{value: value, err: errors.New("broken")}
+	got, err := readItem(t.Context(), store, Name{Key: KeyTransport}, seedLength)
+	if got != nil {
+		t.Errorf("value = %v, want nil", got)
+	}
+	if err == nil || codeOf(err) != CodeStoreFailed {
+		t.Fatalf("error = %v, want %s", err, CodeStoreFailed)
+	}
+	if !bytes.Equal(value, make([]byte, len(value))) {
+		t.Error("the secret bytes returned with the error were not overwritten")
+	}
+}
+
+func TestReadItemKeepsPublicOnError(t *testing.T) {
+	value := []byte("public half, not a secret")
+	store := partialStore{value: value, err: errors.New("broken")}
+	if _, err := readItem(t.Context(), store, Name{Key: KeyTransport, Public: true}, 1); err == nil {
+		t.Fatal("no error")
+	}
+	if string(value) != "public half, not a secret" {
+		t.Error("a public value was overwritten")
+	}
+}
+
+func TestReadItemWrongLength(t *testing.T) {
+	value := []byte(secretMarker)
+	store := partialStore{value: value}
+	_, err := readItem(t.Context(), store, Name{Key: KeyNetwork, KeyNumber: 2}, 31)
+	if codeOf(err) != CodeKeyMismatch {
+		t.Fatalf("error = %v, want %s", err, CodeKeyMismatch)
+	}
+	if want := "peer: KEY_MISMATCH: item network/secret/2 has 32 bytes, want 31"; err.Error() != want {
+		t.Errorf("Error() = %q, want %q", err.Error(), want)
+	}
+	if !bytes.Equal(value, make([]byte, len(value))) {
+		t.Error("a secret of the wrong length was not overwritten")
+	}
+}
+
+func TestReadItemCodes(t *testing.T) {
+	tests := []struct {
+		name  string
+		store Store
+		want  Code
+	}{
+		{name: "missing", store: newMemoryStore(), want: CodeKeyMissing},
+		{name: "locked", store: lockedStore(), want: CodeLocked},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := readItem(t.Context(), tt.store, Name{Key: KeyReceiving2}, seedLength)
+			if codeOf(err) != tt.want {
+				t.Errorf("error = %v, want %s", err, tt.want)
+			}
+		})
+	}
+}
+
+// lockedStore returns a store in which the only item is OnlyOpen and the group is locked.
+func lockedStore() *memoryStore {
+	s := newMemoryStore()
+	s.items[Name{Key: KeyReceiving2}] = []byte(secretMarker)
+	s.avail[Name{Key: KeyReceiving2}] = OnlyOpen
+	s.locked = true
+	return s
+}
+
+// TestPutItemsOverwritesSecrets pins S-4: whatever the outcome of Put, the caller overwrites the secrets it gave.
+func TestPutItemsOverwritesSecrets(t *testing.T) {
+	tests := []struct {
+		name    string
+		putErr  error
+		wantErr bool
+	}{
+		{name: "success", wantErr: false},
+		{name: "failure", putErr: errors.New("disk full"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newMemoryStore()
+			store.putErr = tt.putErr
+			secret := []byte(secretMarker)
+			public := []byte("public half")
+			items := []Item{
+				{Name: Name{Key: KeyTransport}, Availability: WhileLocked, value: secret},
+				{Name: Name{Key: KeyTransport, Public: true}, Availability: Public, value: public},
+			}
+			err := putItems(t.Context(), store, items)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("putItems error = %v, want error %t", err, tt.wantErr)
+			}
+			if !bytes.Equal(secret, make([]byte, len(secret))) {
+				t.Error("the secret was not overwritten")
+			}
+			if string(public) != "public half" {
+				t.Error("the public value was overwritten")
+			}
+		})
+	}
+}
