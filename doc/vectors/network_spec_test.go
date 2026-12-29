@@ -185,6 +185,28 @@ func TestSpecFixedValues(t *testing.T) {
 	}
 }
 
+// TestSpecInputLimits checks that the obligations on input from outside state
+// their limits: the size of a relay list, and the size and time of a local
+// exchange connection.
+func TestSpecInputLimits(t *testing.T) {
+	doc := readSpecDoc(t)
+	for _, c := range []struct{ obligation, limit string }{
+		{"N-20", "65,536 bytes"},
+		{"N-20", "closes after 10 s at the latest"},
+		{"N-28", "at most 1 MiB (1,048,576 bytes)"},
+	} {
+		_, rest, found := strings.Cut(doc, "**"+c.obligation+"**")
+		if !found {
+			t.Errorf("obligation %s is missing", c.obligation)
+			continue
+		}
+		body, _, _ := strings.Cut(rest, "\n**N-")
+		if !strings.Contains(body, c.limit) {
+			t.Errorf("obligation %s does not contain %q", c.obligation, c.limit)
+		}
+	}
+}
+
 // TestSpecSettingsRows checks that each setting of Table 13 starts with its name
 // and default, as the specification writes them.
 func TestSpecSettingsRows(t *testing.T) {

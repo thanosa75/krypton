@@ -34,7 +34,7 @@ Table 1. Terms.
 | Discovery key | A second X25519 public key. A `tsnet` node makes a new one at each start and sends it in the device record |
 | Contact address | The address at which a device listens at a relay for messages from devices that may not know it yet (section 1) |
 | Temporary address | The address at which an inviting device waits for a joining device. It is derived from the joining code (section 2) |
-| Device record | The signed description of one device: keys, tunnel address, relay regions and addresses (section 3) |
+| Device record | The description of one device: keys, tunnel address, relay regions and addresses. Outside joining it is signed (section 3) |
 | Relay region | A region of the relay list. Each region has one or more relays |
 | Exchange message | A sealed message that carries a device record, a removal or an introduction between devices (section 3) |
 
@@ -103,9 +103,9 @@ Table 4. Values derived from the secret. The secret is `202122232425262728292a2b
 | Answer key | `derive(secret, join-answer-key)`, AES-256 key | 6 | `0969ce9ac2c354c307d93f475c321f43888d5d29c2afca0c28fa10bef132a9a4` |
 | Local tag of an invitation | First 16 bytes of `derive(secret, join-local-tag, salt)` | 7 | `cb3e234f35d5cacbe2b9a11106f63eef` |
 
-**N-11** The inviting device connects to the relay of the code with the temporary private key. The joining device uses the same temporary address. This is the only address that the code opens. Section 4 gives the steps.
+**N-11** The inviting device connects to the relay of the code with the temporary private key. The joining device derives the same temporary address and sends its request there. This is the only address that the code opens. Section 4 gives the steps.
 
-**N-12** The secret, the code and every value derived from them never reach a log, an error text, a crash report or a window title (SEC-V09, KR-128). A later derivation must take a new label (`PEER_SPEC.md`, P-43), so that it never repeats a value of Table 4.
+**N-12** The secret, the code and every value derived from them never reach a log, an error text, a crash report or a window title (SEC-V09, KR-128). KR-023 defines the proof of the secret and the additional encryption of the group key with a key from the secret. Both must use labels other than those of this document (`PEER_SPEC.md`, P-43), so that they never repeat a value of Table 4.
 
 ## 3. Device records and exchange messages
 
@@ -159,7 +159,7 @@ The key for kinds `0x03` to `0x05` is `derive(session part, contact-seal-key, id
 **N-20** Carriers:
 
 - On a relay, one relay packet holds one exchange message.
-- On the local network, one TCP connection carries the length of the message (4 bytes) `||` the message. The receiver checks the length against the limit of 65,536 bytes before it reserves memory. At most one message goes in each direction. The connection closes when the message is sent.
+- On the local network, one TCP connection carries the length of the message (4 bytes) `||` the message. The receiver checks the length against the limit of 65,536 bytes before it reserves memory. At most one message goes in each direction. The connection closes after 10 s at the latest, counted from its opening, also when no complete message has arrived. It closes earlier when the message and its answer are done, or when the message is dropped (N-21).
 
 **N-21** A message that is damaged, too long, of an unknown version or kind, or wrongly signed is dropped without an answer. At most `ExchangeRate`, 20 messages per second, are processed for each address. The others are dropped.
 
@@ -182,7 +182,7 @@ Table 7. Sizes of the vectors, in bytes.
 
 1. The inviting device connects to the relay of the code with the temporary private key. It also announces itself on the local network (section 6).
 2. The new device uses a fresh random relay key as its sender key. It sends `JOIN_REQUEST` both by relay and on the local network at the same time. It repeats the request every `ExchangeWait`, 5 s, and takes the first valid `JOIN_ANSWER`.
-3. The inviting device answers only a valid request, and only to the sender of that request. It handles one new device at a time. It gives the record of the new device to its node, with the packet filter of the joining service (N-05).
+3. The inviting device answers only a valid request, and only to the sender of that request. It handles one new device at a time. It gives the record of the new device to its node, with the packet filter of the joining service (N-05). The new device gives the record from the answer to its own node.
 4. The inviting device leaves the temporary address within 5 s after use, after expiry (N-10), after a rejection, or after cancelling (NET-10).
 
 A person who holds the code can also occupy the temporary address first. The protection against this is the six-digit number that both devices show (SEC-V17, specified in KR-023, built in KR-036). It must match and be confirmed before the approval on the inviting device. The validity of N-10 also limits the window.
@@ -196,7 +196,7 @@ A person who holds the code can also occupy the temporary address first. The pro
    - **member** of the group: it checks the signature, applies the record, and answers with `INTRODUCTION_ANSWER`;
    - **unknown** device: it checks the signed addition by the rules of KR-023, then the signature, then it does as for a member;
    - **removed** device: it follows N-25.
-5. Only then does the receiver give the device to its node.
+5. Only after the checks of the first two cases does the receiver give the device to its node. A removed device is never given to it.
 
 **N-25** Removed device. A removed device is never given to a node, and its open connections end (KR-143 criterion 3). It learns of the removal only through the exchange:
 
@@ -212,7 +212,7 @@ Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another 
 
 ## 5. Relay list and regions
 
-**N-28** The default relay list is <https://controlplane.tailscale.com/derpmap/default> (VD-25). The app contains a copy of the list. It refreshes the list over HTTPS at most once in `ListRefresh`, 24 hours. When a refresh fails, the app keeps the last valid copy (NET-12).
+**N-28** The default relay list is <https://controlplane.tailscale.com/derpmap/default> (VD-25). The app contains a copy of the list. It refreshes the list over HTTPS at most once in `ListRefresh`, 24 hours. A downloaded list has at most 1 MiB (1,048,576 bytes). The app stops reading a larger one at this limit and treats the refresh as failed. When a refresh fails for any reason, the last valid copy stays in use (NET-12) and the caller gets the reason (KR-045 criterion 3).
 
 **N-29** The address of the list is a signed setting of the group (Q-36). Only `https` addresses are accepted. A joining device whose group uses another address enters that address by hand, with the code. The first device stores the three nearest regions, in order, in the signed member list. Only the administering device changes them.
 
@@ -230,9 +230,9 @@ The rank of region 4 is `164817a83c02bc2a11ab4f6cf5cd2fa1c2ceedf2f814710ea8338de
 
 **N-32** Meeting region. The meeting region of two devices is the first region of one device's record that is also in the other device's record. Both sides compute the same region, because both follow the one order of N-30. Each side tells its own node that this is the relay region of the other device. Both devices then send one packet to that region, so that both nodes are connected there.
 
-**N-33** To look for a device, a device tries its contact address in each of its own three regions in order. It waits `ExchangeWait`, 5 s, for an answer in each region.
+**N-33** To look for another device, a device tries the contact address of the other device in each of its own three regions, in order. It waits `ExchangeWait`, 5 s, for an answer in each region.
 
-**N-34** A device that has moved to a later region returns to an earlier one of its three regions every `EarlierRegionRetry`, 10 min, when that region can be reached again.
+**N-34** A device that has moved to a later region tries the earlier ones of its three regions again every `EarlierRegionRetry`, 10 min. It returns to an earlier region when that region can be reached again.
 
 **N-35** Members do not meet when none of the three regions of one device can be reached by the other. For example, a device whose list holds only region 7 cannot meet a device whose three regions are 10, 4 and 25.
 
@@ -261,8 +261,8 @@ Table 9. Fields of a local announcement.
 | Host name | `k-` followed by the same 16 digits, then `.local.`. The host name of the system is never published, because it often holds a person's name |
 | TXT `v` | `1` |
 | TXT `k` | `d` for a device, `j` for an invitation |
-| TXT `s` | The salt: 16 random bytes, written as 32 hexadecimal digits |
-| TXT `t` | The tag: 16 bytes, written as 32 hexadecimal digits. For a device (`k=d`): the first 16 bytes of `derive(session part, local-device-tag, salt \|\| device identifier)`, with the 16-byte salt first. For an invitation (`k=j`): see Table 4 |
+| TXT `s` | The salt: 16 random bytes, written as 32 lowercase hexadecimal digits |
+| TXT `t` | The tag: 16 bytes, written as 32 lowercase hexadecimal digits. For a device (`k=d`): the first 16 bytes of `derive(session part, local-device-tag, salt \|\| device identifier)`, with the 16-byte salt first. For an invitation (`k=j`): see Table 4 |
 
 **N-37** A device sends no other TXT key. A receiver ignores keys that it does not know. The instance name, the salt and the tag are new at each start, after each change of address, and every `AnnounceInterval`, 60 s. No device identifier, group name or personal name appears in clear text (SECURITY-BULLETIN.md, section 6).
 
@@ -307,7 +307,7 @@ Every other request, for example for DNS, certificates, SSH, health, tailnet loc
 
 The list is complete by rule. A request that is missing from it shows up in the tests of KR-143 with real nodes. The list comes from general knowledge of the control protocol. It was not checked against `tsnet` v1.106.8 (B-03).
 
-**N-42** One function opens every connection that `tsnet` makes to the ordinary network (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off.
+**N-42** One function opens every connection to the ordinary network, both those of `tsnet` and those that `peer` opens itself (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off.
 
 Table 12. Destinations allowed by the function of N-42.
 
@@ -378,7 +378,7 @@ The random term never shortens the wait. A variation below the base would let a 
 
 The vector has n = 9 and r = 0x8000. Its wait is 256,000 + 25,600 = 281,600 ms (vector 25, `00044c00`).
 
-**N-47** Traffic limit. In any `RelayWindow` of 10 s, one group on one device sends and receives at most `RelayRate` through all its relay connections together. `RelayRate` is 256 KiB/s, which is 2,621,440 bytes in each window (Q-29). Traffic above the limit is delayed, not lost. Direct and local paths are not limited. A device sends at most `ExchangeRate` messages per second to a relay (N-21).
+**N-47** Traffic limit. In any `RelayWindow` of 10 s, one group on one device sends and receives at most `RelayRate` through all its relay connections together. `RelayRate` is 256 KiB/s, which is 2,621,440 bytes in each window (Q-29). Traffic above the limit is delayed, not lost. Direct and local paths are not limited.
 
 **N-48** How `peer` stops `tsnet` from using a relay for a time:
 
@@ -401,6 +401,7 @@ The other choice is an own list. The administering device changes the list addre
 - A relay shared by two groups can link them by IP address and times, although the relay addresses differ (GAP-49).
 - A hostile relay can drop or delay messages. It cannot forge or change them (N-16).
 - The length of a message shows the number of addresses in the record.
+- A removed device gets no notice of its removal once the old session part is erased (N-26).
 - An observer on the local network sees that the app runs, and sees the times and sizes of the announcements (N-37).
 - Multicast and the local router's port mapping are allowed by the one function of N-42, but NET-15 does not name them (section 12).
 
@@ -468,19 +469,19 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 |---|---|
 | NET-03 | N-16 and N-19 (sealed messages, signed records); section 9 |
 | NET-05 | Section 7 (`PathLost`, Table 10); N-44 |
-| NET-06 | N-21 and N-42 (refused messages and destinations) |
+| NET-06 | N-19, N-21 and N-24 (messages that do not open or whose sender does not fit are dropped); N-23 (open invitation); N-41 (the node knows only the devices of the group) |
 | NET-07 | N-29 (the address of the list is a setting of the group); N-31 (local sessions continue without a relay); section 6 (local discovery); N-50 |
 | NET-08 | Section 1 (Table 2); N-02 |
 | NET-10 | N-23 (temporary address left within 5 s) |
-| NET-11 | N-01 and N-02 (own key and addresses for each group) |
-| NET-12 | N-28 (default list, copy, daily refresh, last valid copy) |
+| NET-11 | N-01 and N-02 (own key and addresses for each group); N-29 (own list address for each group) |
+| NET-12 | N-28 (default list, copy, daily refresh, size limit, last valid copy) |
 | NET-13 | N-30 to N-35 (the order fills the places of missing regions) |
-| NET-14 | N-46 to N-51 (limits, waits, loopback tests) |
+| NET-14 | N-45 to N-51 (app name, limits, waits, loopback tests) |
 | NET-15 | N-42 and Table 12 (one function); section 12, check against a related requirement |
 | NET-16 | N-24 (introduction, signed addition) |
 | GAP-11 | Section 6 (N-39); N-38 |
 | GAP-12 | Section 5 (N-30 to N-32); section 8 |
-| GAP-37 | N-06 (limit); N-02; N-16; N-48 |
+| GAP-37 | N-06 (limit); N-02; N-16; N-19; N-24 |
 | GAP-40 | Section 2 (N-07 to N-12, Table 4); N-23 |
 | GAP-55 | N-41 (requests of the control server); B-03 |
 | GAP-56 | N-24 (introduction) |
