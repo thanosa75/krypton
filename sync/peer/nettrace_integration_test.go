@@ -72,7 +72,7 @@ func TestOrdinaryNetworkDestinations(t *testing.T) {
 		t.Fatalf("build the probe: %v\n%s", err, out)
 	}
 
-	regions, err := json.Marshal([]RelayRegion{relay})
+	regions, err := json.Marshal([]NetRelayRegion{relay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ var socketMarkProbe = endpoint{addr: netip.AddrFrom4([4]byte{127, 0, 0, 1}), por
 // allowedDestinations returns what an ordinary destination may be: the DERP and STUN
 // endpoints of the test relay, the reported addresses and the socket-mark probe as exact
 // ip:port pairs, and the default routers as IP only.
-func allowedDestinations(relay RelayRegion, reported []string) (allowance, error) {
+func allowedDestinations(relay NetRelayRegion, reported []string) (allowance, error) {
 	allow := allowance{exact: map[endpoint]bool{socketMarkProbe: true}, routers: map[netip.Addr]bool{}}
 	for _, r := range relay.Relays {
 		for _, a := range []netip.Addr{r.IPv4, r.IPv6} {

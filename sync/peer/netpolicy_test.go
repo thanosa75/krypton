@@ -47,13 +47,13 @@ func testPolicy(t *testing.T) (*netPolicy, *dialRecorder) {
 	n := newNetPolicy()
 	rec := &dialRecorder{}
 	n.dialer = rec.dial
-	regions := []RelayRegion{
-		{ID: 1, Code: "test-a", Relays: []Relay{{
+	regions := []NetRelayRegion{
+		{ID: 1, Code: "test-a", Relays: []NetRelay{{
 			Host: "relay-a.test",
 			IPv4: netip.MustParseAddr("192.0.2.10"),
 			IPv6: netip.MustParseAddr("2001:db8::10"),
 		}}},
-		{ID: 2, Code: "test-b", Relays: []Relay{{
+		{ID: 2, Code: "test-b", Relays: []NetRelay{{
 			Host:     "relay-b.test",
 			IPv4:     netip.MustParseAddr("198.51.100.20"),
 			DERPPort: 8443,
@@ -66,7 +66,7 @@ func testPolicy(t *testing.T) (*netPolicy, *dialRecorder) {
 	if err := n.setListAddress("https://list.test/relays.json"); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.setDevices([]Device{testDevice()}); err != nil {
+	if err := n.setDevices([]NetDevice{testDevice()}); err != nil {
 		t.Fatal(err)
 	}
 	n.setRouters([]netip.Addr{netip.MustParseAddr("192.168.1.1")})
@@ -74,8 +74,8 @@ func testPolicy(t *testing.T) (*netPolicy, *dialRecorder) {
 }
 
 // testDevice returns a device with one IPv4 and one IPv6 address.
-func testDevice() Device {
-	return Device{
+func testDevice() NetDevice {
+	return NetDevice{
 		ID:           DeviceID{1},
 		NetworkKey:   [32]byte{2},
 		DiscoveryKey: [32]byte{3},
@@ -235,7 +235,7 @@ func TestTailscaleServersRefused(t *testing.T) {
 func TestTunnelAddressRefused(t *testing.T) {
 	n, rec := testPolicy(t)
 	inTunnel := netip.MustParseAddrPort("[fd7a:115c:a1e0::1]:7410")
-	if err := n.setDevices([]Device{{
+	if err := n.setDevices([]NetDevice{{
 		ID:           DeviceID{4},
 		NetworkKey:   [32]byte{5},
 		DiscoveryKey: [32]byte{6},
@@ -266,7 +266,7 @@ func TestRemovedDeviceRefused(t *testing.T) {
 	if _, err := n.dial(t.Context(), purposeDevice, "tcp", "192.0.2.50:41641"); codeOf(err) != CodeDestinationRefused {
 		t.Errorf("removed device: %v, want %s", err, CodeDestinationRefused)
 	}
-	if err := n.setDevices([]Device{testDevice()}); err != nil {
+	if err := n.setDevices([]NetDevice{testDevice()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := n.dial(t.Context(), purposeDevice, "tcp", "192.0.2.50:41641"); err != nil {
@@ -282,7 +282,7 @@ func TestSetDevicesKeepsOldOnError(t *testing.T) {
 	n, _ := testPolicy(t)
 	bad := testDevice()
 	bad.Addresses = []netip.AddrPort{netip.MustParseAddrPort("224.0.0.1:1")}
-	err := n.setDevices([]Device{bad})
+	err := n.setDevices([]NetDevice{bad})
 	if codeOf(err) != CodeInvalidArgument {
 		t.Fatalf("setDevices with a multicast address: %v, want %s", err, CodeInvalidArgument)
 	}
@@ -295,15 +295,15 @@ func TestSetDevicesKeepsOldOnError(t *testing.T) {
 func TestSetRelaysValidation(t *testing.T) {
 	tests := []struct {
 		name    string
-		regions []RelayRegion
+		regions []NetRelayRegion
 	}{
-		{"region ID 0", []RelayRegion{{ID: 0, Relays: []Relay{{Host: "relay.test"}}}}},
-		{"repeated region ID", []RelayRegion{{ID: 1, Relays: []Relay{{Host: "a.test"}}}, {ID: 1, Relays: []Relay{{Host: "b.test"}}}}},
-		{"relay without host", []RelayRegion{{ID: 1, Relays: []Relay{{}}}}},
-		{"DERP port below 0", []RelayRegion{{ID: 1, Relays: []Relay{{Host: "a.test", DERPPort: -1}}}}},
-		{"DERP port above 65535", []RelayRegion{{ID: 1, Relays: []Relay{{Host: "a.test", DERPPort: 70000}}}}},
-		{"STUN port -2", []RelayRegion{{ID: 1, Relays: []Relay{{Host: "a.test", STUNPort: -2}}}}},
-		{"STUN port above 65535", []RelayRegion{{ID: 1, Relays: []Relay{{Host: "a.test", STUNPort: 70000}}}}},
+		{"region ID 0", []NetRelayRegion{{ID: 0, Relays: []NetRelay{{Host: "relay.test"}}}}},
+		{"repeated region ID", []NetRelayRegion{{ID: 1, Relays: []NetRelay{{Host: "a.test"}}}, {ID: 1, Relays: []NetRelay{{Host: "b.test"}}}}},
+		{"relay without host", []NetRelayRegion{{ID: 1, Relays: []NetRelay{{}}}}},
+		{"DERP port below 0", []NetRelayRegion{{ID: 1, Relays: []NetRelay{{Host: "a.test", DERPPort: -1}}}}},
+		{"DERP port above 65535", []NetRelayRegion{{ID: 1, Relays: []NetRelay{{Host: "a.test", DERPPort: 70000}}}}},
+		{"STUN port -2", []NetRelayRegion{{ID: 1, Relays: []NetRelay{{Host: "a.test", STUNPort: -2}}}}},
+		{"STUN port above 65535", []NetRelayRegion{{ID: 1, Relays: []NetRelay{{Host: "a.test", STUNPort: 70000}}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -325,7 +325,7 @@ func TestSetRelaysValidation(t *testing.T) {
 // TestSetRelaysAcceptsPorts checks the special values of the ports: 0 is the default and -1 means no STUN.
 func TestSetRelaysAcceptsPorts(t *testing.T) {
 	n := newNetPolicy()
-	err := n.setRelays([]RelayRegion{{ID: 1, Relays: []Relay{{Host: "a.test", DERPPort: 0, STUNPort: -1}}}})
+	err := n.setRelays([]NetRelayRegion{{ID: 1, Relays: []NetRelay{{Host: "a.test", DERPPort: 0, STUNPort: -1}}}})
 	if err != nil {
 		t.Fatalf("setRelays: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestPolicyConcurrentUse(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range 200 {
-			devices := []Device{testDevice()}
+			devices := []NetDevice{testDevice()}
 			if i%2 == 0 {
 				devices = nil
 			}

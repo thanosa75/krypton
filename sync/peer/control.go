@@ -101,8 +101,8 @@ type controlServer struct {
 	expected    key.MachinePublic
 	hasExpected bool
 	conns       map[*trackedConn]struct{}
-	relays      []RelayRegion
-	devices     []Device
+	relays      []NetRelayRegion
+	devices     []NetDevice
 	nodeIDs     map[DeviceID]tailcfg.NodeID
 	nextNodeID  tailcfg.NodeID
 	peers       map[tailcfg.NodeID]*tailcfg.Node
@@ -647,7 +647,7 @@ func (s *controlServer) fullResponseLocked() tailcfg.MapResponse {
 // update replaces the relay regions and the member devices of the group. Every
 // open stream gets the changes. Devices with the own network key, a duplicate
 // network key or a duplicate identifier are refused.
-func (s *controlServer) update(relays []RelayRegion, devices []Device) error {
+func (s *controlServer) update(relays []NetRelayRegion, devices []NetDevice) error {
 	if err := validateRegions(relays); err != nil {
 		return err
 	}
@@ -752,7 +752,7 @@ func (s *controlServer) ownNode() *tailcfg.Node {
 }
 
 // peerNode is the node of a member device. Its only allowed address is its tunnel address.
-func (s *controlServer) peerNode(d Device) *tailcfg.Node {
+func (s *controlServer) peerNode(d NetDevice) *tailcfg.Node {
 	addr, _ := d.TunnelAddress()
 	prefix := netip.PrefixFrom(addr, 128)
 	return &tailcfg.Node{
@@ -773,7 +773,7 @@ func (s *controlServer) peerNode(d Device) *tailcfg.Node {
 // filterFor returns the packet filter of the own node: one TCP rule per member
 // device, from its tunnel address to the own tunnel address on the port of its
 // Access. An empty list blocks everything.
-func (s *controlServer) filterFor(devices []Device) map[string][]tailcfg.FilterRule {
+func (s *controlServer) filterFor(devices []NetDevice) map[string][]tailcfg.FilterRule {
 	own := netip.PrefixFrom(s.cfg.address, 128).String()
 	rules := []tailcfg.FilterRule{}
 	for _, d := range devices {
@@ -792,7 +792,7 @@ func (s *controlServer) filterFor(devices []Device) map[string][]tailcfg.FilterR
 }
 
 // derpMap returns the relay list as a DERP map with no default regions (N-42, Table 12).
-func derpMap(regions []RelayRegion) *tailcfg.DERPMap {
+func derpMap(regions []NetRelayRegion) *tailcfg.DERPMap {
 	m := &tailcfg.DERPMap{OmitDefaultRegions: true, Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{}}
 	for _, region := range regions {
 		id := tailcfg.DERPRegionID(region.ID)

@@ -32,7 +32,7 @@ type side struct {
 }
 
 // newSide starts the control server and prepares the engine of one device.
-func newSide(t *testing.T, relays []RelayRegion, seed byte, logs *syncBuffer) *side {
+func newSide(t *testing.T, relays []NetRelayRegion, seed byte, logs *syncBuffer) *side {
 	t.Helper()
 	secret := make([]byte, networkSecretLength)
 	if _, err := rand.Read(secret); err != nil {
@@ -95,8 +95,8 @@ func newSide(t *testing.T, relays []RelayRegion, seed byte, logs *syncBuffer) *s
 
 // device is the record of this side as the other side knows it. It needs the
 // discovery key and the region that the node has reported.
-func (s *side) device() Device {
-	return Device{
+func (s *side) device() NetDevice {
+	return NetDevice{
 		ID:           s.id,
 		NetworkKey:   s.pub,
 		DiscoveryKey: s.last.DiscoveryKey,
@@ -218,7 +218,7 @@ func exchange(t *testing.T, from, to *side) {
 // TestEnginesConnect runs two nodes, each with its own control server, through
 // the test relay. Each node loads the other, and data goes both ways on the session port.
 func TestEnginesConnect(t *testing.T) {
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	logs := &syncBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -239,16 +239,16 @@ func TestEnginesConnect(t *testing.T) {
 	a.waitLocal(t)
 	b.waitLocal(t)
 
-	if err := a.control.update(relays, []Device{b.device()}); err != nil {
+	if err := a.control.update(relays, []NetDevice{b.device()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.control.update(relays, []Device{a.device()}); err != nil {
+	if err := b.control.update(relays, []NetDevice{a.device()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.policy.setDevices([]Device{b.device()}); err != nil {
+	if err := a.policy.setDevices([]NetDevice{b.device()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.policy.setDevices([]Device{a.device()}); err != nil {
+	if err := b.policy.setDevices([]NetDevice{a.device()}); err != nil {
 		t.Fatal(err)
 	}
 

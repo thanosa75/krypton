@@ -8,9 +8,9 @@ import (
 )
 
 // deviceFromVector returns the device of the tunnel-address vector of network.json.
-func deviceFromVector(t *testing.T) Device {
+func deviceFromVector(t *testing.T) NetDevice {
 	t.Helper()
-	var d Device
+	var d NetDevice
 	copy(d.NetworkKey[:], vectorBytes(t, "network.json", "tunnel-address", "network_key"))
 	copy(d.ID[:], vectorBytes(t, "network.json", "tunnel-address", "device_id"))
 	d.DiscoveryKey[0] = 1
@@ -64,7 +64,7 @@ func TestTunnelAddressWrongKeyLength(t *testing.T) {
 
 func TestAccessPort(t *testing.T) {
 	tests := []struct {
-		access Access
+		access NetAccess
 		want   uint16
 	}{
 		{AccessMember, 7410},
@@ -93,23 +93,23 @@ func TestDeviceValidate(t *testing.T) {
 	}
 	tests := []struct {
 		name   string
-		mutate func(d *Device)
+		mutate func(d *NetDevice)
 		ok     bool
 	}{
-		{"at the address limit", func(d *Device) { d.Addresses = many[:maxDeviceAddresses] }, true},
-		{"no addresses", func(d *Device) { d.Addresses = nil }, true},
-		{"joining access", func(d *Device) { d.Access = AccessJoining }, true},
-		{"recovery access", func(d *Device) { d.Access = AccessRecovery }, true},
-		{"all-zero ID", func(d *Device) { d.ID = DeviceID{} }, false},
-		{"all-zero network key", func(d *Device) { d.NetworkKey = [32]byte{} }, false},
-		{"all-zero discovery key", func(d *Device) { d.DiscoveryKey = [32]byte{} }, false},
-		{"unknown access", func(d *Device) { d.Access = Access(3) }, false},
-		{"negative access", func(d *Device) { d.Access = Access(-1) }, false},
-		{"too many addresses", func(d *Device) { d.Addresses = many }, false},
-		{"invalid address", func(d *Device) { d.Addresses = []netip.AddrPort{{}} }, false},
-		{"unspecified address", func(d *Device) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:7410")} }, false},
-		{"multicast address", func(d *Device) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("224.0.0.251:5353")} }, false},
-		{"port 0", func(d *Device) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:0")} }, false},
+		{"at the address limit", func(d *NetDevice) { d.Addresses = many[:maxDeviceAddresses] }, true},
+		{"no addresses", func(d *NetDevice) { d.Addresses = nil }, true},
+		{"joining access", func(d *NetDevice) { d.Access = AccessJoining }, true},
+		{"recovery access", func(d *NetDevice) { d.Access = AccessRecovery }, true},
+		{"all-zero ID", func(d *NetDevice) { d.ID = DeviceID{} }, false},
+		{"all-zero network key", func(d *NetDevice) { d.NetworkKey = [32]byte{} }, false},
+		{"all-zero discovery key", func(d *NetDevice) { d.DiscoveryKey = [32]byte{} }, false},
+		{"unknown access", func(d *NetDevice) { d.Access = NetAccess(3) }, false},
+		{"negative access", func(d *NetDevice) { d.Access = NetAccess(-1) }, false},
+		{"too many addresses", func(d *NetDevice) { d.Addresses = many }, false},
+		{"invalid address", func(d *NetDevice) { d.Addresses = []netip.AddrPort{{}} }, false},
+		{"unspecified address", func(d *NetDevice) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:7410")} }, false},
+		{"multicast address", func(d *NetDevice) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("224.0.0.251:5353")} }, false},
+		{"port 0", func(d *NetDevice) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:0")} }, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

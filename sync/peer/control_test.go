@@ -42,13 +42,16 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// fakeClock runs the timers of the keep-alive only when a test fires them.
-type fakeClock struct {
+// manualClock runs the timers of the keep-alive only when a test fires them.
+type manualClock struct {
 	mu     sync.Mutex
 	timers []func()
 }
 
-func (c *fakeClock) AfterFunc(d time.Duration, f func()) func() bool {
+// Now returns a fixed time, because the tests of the keep-alive do not depend on the time.
+func (c *manualClock) Now() time.Time { return time.Unix(0, 0) }
+
+func (c *manualClock) AfterFunc(d time.Duration, f func()) func() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.timers = append(c.timers, f)
@@ -56,14 +59,14 @@ func (c *fakeClock) AfterFunc(d time.Duration, f func()) func() bool {
 }
 
 // pending returns the number of armed timers.
-func (c *fakeClock) pending() int {
+func (c *manualClock) pending() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.timers)
 }
 
 // fire runs and removes every armed timer.
-func (c *fakeClock) fire() {
+func (c *manualClock) fire() {
 	c.mu.Lock()
 	timers := c.timers
 	c.timers = nil
@@ -92,7 +95,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // testControl is a control server for tests, with its clock and its log.
 type testControl struct {
 	srv    *controlServer
-	clock  *fakeClock
+	clock  *manualClock
 	logs   *syncBuffer
 	locals chan Local
 	netKey key.NodePublic
@@ -109,7 +112,7 @@ func newTestControl(t *testing.T) *testControl {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc := &testControl{clock: &fakeClock{}, logs: &syncBuffer{}, locals: make(chan Local, 16), netKey: network}
+	tc := &testControl{clock: &manualClock{}, logs: &syncBuffer{}, locals: make(chan Local, 16), netKey: network}
 	logger := slog.New(slog.NewTextHandler(tc.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	cfg := controlConfig{
 		networkKey: raw,
@@ -137,11 +140,11 @@ func rawNode(k key.NodePublic) [32]byte {
 }
 
 // testRelays is one region with one relay at a loopback address.
-func testRelays() []RelayRegion {
-	return []RelayRegion{{
+func testRelays() []NetRelayRegion {
+	return []NetRelayRegion{{
 		ID:   1,
 		Code: "test",
-		Relays: []Relay{{
+		Relays: []NetRelay{{
 			Host:     "relay.test",
 			IPv4:     netip.MustParseAddr("127.0.0.1"),
 			DERPPort: 443,
@@ -152,9 +155,9 @@ func testRelays() []RelayRegion {
 }
 
 // ctlDevice returns a member device with a new network key and discovery key.
-func ctlDevice(t *testing.T, seed byte, access Access) Device {
+func ctlDevice(t *testing.T, seed byte, access NetAccess) NetDevice {
 	t.Helper()
-	return Device{
+	return NetDevice{
 		ID:           DeviceID{seed},
 		NetworkKey:   rawNode(key.NewNode().Public()),
 		DiscoveryKey: discoRaw(key.NewDisco().Public()),
@@ -453,7 +456,7 @@ func TestControlFilterPerAccess(t *testing.T) {
 	member := ctlDevice(t, 0x10, AccessMember)
 	joining := ctlDevice(t, 0x11, AccessJoining)
 	recovery := ctlDevice(t, 0x12, AccessRecovery)
-	if err := tc.srv.update(testRelays(), []Device{member, joining, recovery}); err != nil {
+	if err := tc.srv.update(testRelays(), []NetDevice{member, joining, recovery}); err != nil {
 		t.Fatal(err)
 	}
 	client, _ := connect(t, tc)
@@ -469,7 +472,7 @@ func TestControlFilterPerAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	devices := []Device{member, joining, recovery}
+	devices := []NetDevice{member, joining, recovery}
 	wantPort := []uint16{SessionPort, JoinPort, SessionPort}
 	for i, d := range devices {
 		addr, err := d.TunnelAddress()
@@ -497,7 +500,7 @@ func TestControlStreamChanges(t *testing.T) {
 	tc := newTestControl(t)
 	d1 := ctlDevice(t, 0x10, AccessMember)
 	d2 := ctlDevice(t, 0x11, AccessMember)
-	if err := tc.srv.update(testRelays(), []Device{d1, d2}); err != nil {
+	if err := tc.srv.update(testRelays(), []NetDevice{d1, d2}); err != nil {
 		t.Fatal(err)
 	}
 	client, _ := connect(t, tc)
@@ -516,7 +519,7 @@ func TestControlStreamChanges(t *testing.T) {
 	// Change d1, remove d2, add d3.
 	d1.Addresses = []netip.AddrPort{netip.MustParseAddrPort("198.51.100.8:41641")}
 	d3 := ctlDevice(t, 0x12, AccessMember)
-	if err := tc.srv.update(testRelays(), []Device{d1, d3}); err != nil {
+	if err := tc.srv.update(testRelays(), []NetDevice{d1, d3}); err != nil {
 		t.Fatal(err)
 	}
 	change, _ := stream.next()
@@ -554,7 +557,7 @@ func TestControlUpdateRefusesBadDevices(t *testing.T) {
 	dupKey := ctlDevice(t, 0x11, AccessMember)
 	dupKey.NetworkKey = base.NetworkKey
 	dupID := ctlDevice(t, 0x13, AccessMember)
-	cases := map[string][]Device{
+	cases := map[string][]NetDevice{
 		"own network key": {own},
 		"duplicate key":   {base, dupKey},
 		"duplicate ID":    {base, dupID},

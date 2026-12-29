@@ -185,7 +185,7 @@ func testNodeConfig(t *testing.T, clock Clock) NodeConfig {
 }
 
 // startTestNode starts a node with the fake engine and closes it at the end of the test.
-func startTestNode(t *testing.T, eng *fakeEngine, clock *fakeClock) *Node {
+func startTestNode(t *testing.T, eng *fakeEngine, clock *manualClock) *Node {
 	t.Helper()
 	n, err := startNode(t.Context(), testNodeConfig(t, clock), func(engineConfig) (engine, error) { return eng, nil })
 	if err != nil {
@@ -195,8 +195,8 @@ func startTestNode(t *testing.T, eng *fakeEngine, clock *fakeClock) *Node {
 	return n
 }
 
-// wantCode fails the test unless err has the code.
-func wantCode(t *testing.T, err error, code Code) {
+// wantNodeCode fails the test unless err has the code.
+func wantNodeCode(t *testing.T, err error, code Code) {
 	t.Helper()
 	if codeOf(err) != code {
 		t.Fatalf("error %v has code %q, want %q", err, codeOf(err), code)
@@ -222,13 +222,13 @@ func served(n *Node, id DeviceID) bool {
 }
 
 // memberDevice returns a member device that the fake engine can load.
-func memberDevice(t *testing.T, seed byte, access Access) Device {
+func memberDevice(t *testing.T, seed byte, access NetAccess) NetDevice {
 	t.Helper()
 	return ctlDevice(t, seed, access)
 }
 
 // devicesOf returns its arguments as a list of devices.
-func devicesOf(devs ...Device) []Device { return devs }
+func devicesOf(devs ...NetDevice) []NetDevice { return devs }
 
 func TestStartNodeRefusesBadConfig(t *testing.T) {
 	cases := map[string]func(*NodeConfig){
@@ -236,24 +236,24 @@ func TestStartNodeRefusesBadConfig(t *testing.T) {
 		"no logger":       func(c *NodeConfig) { c.Logger = nil },
 		"relative folder": func(c *NodeConfig) { c.Dir = "relative" },
 		"bad settings":    func(c *NodeConfig) { c.Settings = Settings{} },
-		"bad relays":      func(c *NodeConfig) { c.Relays = []RelayRegion{{}} },
+		"bad relays":      func(c *NodeConfig) { c.Relays = []NetRelayRegion{{}} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			cfg := testNodeConfig(t, &fakeClock{})
+			cfg := testNodeConfig(t, &manualClock{})
 			mutate(&cfg)
 			_, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) {
 				t.Error("engine built for a bad configuration")
 				return nil, errors.New("unexpected")
 			})
-			wantCode(t, err, CodeInvalidArgument)
+			wantNodeCode(t, err, CodeInvalidArgument)
 		})
 	}
 }
 
 func TestStartNodeAddressAndFolder(t *testing.T) {
 	eng := newFakeEngine()
-	cfg := testNodeConfig(t, &fakeClock{})
+	cfg := testNodeConfig(t, &manualClock{})
 	var gotDir string
 	n, err := startNode(t.Context(), cfg, func(c engineConfig) (engine, error) {
 		gotDir = c.dir
@@ -295,10 +295,10 @@ func TestStartNodeFolderIsAFile(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := testNodeConfig(t, &fakeClock{})
+	cfg := testNodeConfig(t, &manualClock{})
 	cfg.Dir = file
 	_, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) { return newFakeEngine(), nil })
-	wantCode(t, err, CodeNodeFailed)
+	wantNodeCode(t, err, CodeNodeFailed)
 }
 
 // newTestIdentity returns a new identity of the given group with its own store.
@@ -318,7 +318,7 @@ func TestStartNodeTwoGroupsSeparate(t *testing.T) {
 	var engineDirs []string
 	var addrs []netip.Addr
 	for _, id := range []*Identity{newTestIdentity(t, 1), newTestIdentity(t, 2)} {
-		cfg := testNodeConfig(t, &fakeClock{})
+		cfg := testNodeConfig(t, &manualClock{})
 		cfg.Identity = id
 		cfg.Dir = dir
 		var engineDir string
@@ -355,14 +355,14 @@ func TestStartNodeSecretReadFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.getErr[nameOf(KeyNetwork, false, 1)] = errors.New("disk read failed")
-	cfg := testNodeConfig(t, &fakeClock{})
+	cfg := testNodeConfig(t, &manualClock{})
 	cfg.Identity = id
 	built := false
 	_, err = startNode(t.Context(), cfg, func(engineConfig) (engine, error) {
 		built = true
 		return newFakeEngine(), nil
 	})
-	wantCode(t, err, CodeNodeFailed)
+	wantNodeCode(t, err, CodeNodeFailed)
 	if built {
 		t.Fatal("the engine was built without the network secret")
 	}
@@ -370,16 +370,16 @@ func TestStartNodeSecretReadFails(t *testing.T) {
 
 func TestStartNodeEngineFailures(t *testing.T) {
 	t.Run("constructor", func(t *testing.T) {
-		_, err := startNode(t.Context(), testNodeConfig(t, &fakeClock{}), func(engineConfig) (engine, error) {
+		_, err := startNode(t.Context(), testNodeConfig(t, &manualClock{}), func(engineConfig) (engine, error) {
 			return nil, errors.New("no engine")
 		})
-		wantCode(t, err, CodeNodeFailed)
+		wantNodeCode(t, err, CodeNodeFailed)
 	})
 	t.Run("start", func(t *testing.T) {
 		eng := newFakeEngine()
 		eng.startErr = errors.New("no start")
-		_, err := startNode(t.Context(), testNodeConfig(t, &fakeClock{}), func(engineConfig) (engine, error) { return eng, nil })
-		wantCode(t, err, CodeNodeFailed)
+		_, err := startNode(t.Context(), testNodeConfig(t, &manualClock{}), func(engineConfig) (engine, error) { return eng, nil })
+		wantNodeCode(t, err, CodeNodeFailed)
 		if _, closed, _ := eng.counts(); closed != 1 {
 			t.Fatalf("engine closed %d times after a failed start, want 1", closed)
 		}
@@ -389,7 +389,7 @@ func TestStartNodeEngineFailures(t *testing.T) {
 func TestStartNodeStopsWhenContextEnds(t *testing.T) {
 	eng := newFakeEngine()
 	ctx, cancel := context.WithCancel(t.Context())
-	n, err := startNode(ctx, testNodeConfig(t, &fakeClock{}), func(engineConfig) (engine, error) { return eng, nil })
+	n, err := startNode(ctx, testNodeConfig(t, &manualClock{}), func(engineConfig) (engine, error) { return eng, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestStartNodeStopsWhenContextEnds(t *testing.T) {
 
 func TestCloseIsIdempotent(t *testing.T) {
 	eng := newFakeEngine()
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	if err := n.Close(); err != nil {
 		t.Fatal(err)
@@ -419,7 +419,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 func TestCloseReturnsEngineError(t *testing.T) {
 	eng := newFakeEngine()
 	eng.closeErr = errors.New("engine did not close cleanly")
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	if err := n.Close(); err == nil {
 		t.Fatal("Close returned nil, want the engine error")
 	}
@@ -428,20 +428,20 @@ func TestCloseReturnsEngineError(t *testing.T) {
 func TestCloseTimesOut(t *testing.T) {
 	eng := newFakeEngine()
 	eng.closeGate = make(chan struct{})
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	result := make(chan error, 1)
 	go func() { result <- n.Close() }()
 	waitFor(t, "the stop deadline", func() bool { return clock.pending() > 0 })
 	clock.fire()
-	wantCode(t, <-result, CodeTimeout)
+	wantNodeCode(t, <-result, CodeTimeout)
 	close(eng.closeGate)
 	waitDone(t, n)
 }
 
 func TestCloseClosesConnections(t *testing.T) {
 	eng := newFakeEngine()
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
@@ -464,42 +464,42 @@ func TestCloseClosesConnections(t *testing.T) {
 }
 
 func TestSetDevicesRefusesInvalidLists(t *testing.T) {
-	cases := map[string]func(t *testing.T, n *Node, good Device) []Device{
-		"own identifier": func(t *testing.T, n *Node, good Device) []Device {
+	cases := map[string]func(t *testing.T, n *Node, good NetDevice) []NetDevice{
+		"own identifier": func(t *testing.T, n *Node, good NetDevice) []NetDevice {
 			d := good
 			d.ID = n.id
 			return devicesOf(d)
 		},
-		"own network key": func(t *testing.T, n *Node, good Device) []Device {
+		"own network key": func(t *testing.T, n *Node, good NetDevice) []NetDevice {
 			d := good
 			d.NetworkKey = n.netKey
 			return devicesOf(d)
 		},
-		"duplicate identifier": func(t *testing.T, n *Node, good Device) []Device {
+		"duplicate identifier": func(t *testing.T, n *Node, good NetDevice) []NetDevice {
 			other := memberDevice(t, 3, AccessMember)
 			other.ID = good.ID
 			return devicesOf(good, other)
 		},
-		"duplicate network key": func(t *testing.T, n *Node, good Device) []Device {
+		"duplicate network key": func(t *testing.T, n *Node, good NetDevice) []NetDevice {
 			other := memberDevice(t, 4, AccessMember)
 			other.NetworkKey = good.NetworkKey
 			return devicesOf(good, other)
 		},
-		"invalid device": func(t *testing.T, n *Node, good Device) []Device {
-			return devicesOf(Device{})
+		"invalid device": func(t *testing.T, n *Node, good NetDevice) []NetDevice {
+			return devicesOf(NetDevice{})
 		},
 	}
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {
 			eng := newFakeEngine()
-			n := startTestNode(t, eng, &fakeClock{})
+			n := startTestNode(t, eng, &manualClock{})
 			good := memberDevice(t, 2, AccessMember)
 			eng.setLoaded(good.NetworkKey, true)
 			if err := n.SetDevices(t.Context(), devicesOf(good)); err != nil {
 				t.Fatal(err)
 			}
 			err := n.SetDevices(t.Context(), build(t, n, good))
-			wantCode(t, err, CodeInvalidArgument)
+			wantNodeCode(t, err, CodeInvalidArgument)
 			if !served(n, good.ID) {
 				t.Fatal("refused list changed the served devices")
 			}
@@ -508,16 +508,16 @@ func TestSetDevicesRefusesInvalidLists(t *testing.T) {
 }
 
 func TestSetDevicesAfterCloseRefused(t *testing.T) {
-	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
 	if err := n.Close(); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, n.SetDevices(t.Context(), nil), CodeNodeStopped)
+	wantNodeCode(t, n.SetDevices(t.Context(), nil), CodeNodeStopped)
 }
 
 func TestSetDevicesAddsWithoutWaiting(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -530,7 +530,7 @@ func TestSetDevicesAddsWithoutWaiting(t *testing.T) {
 
 func TestSetDevicesRemovalTimesOutAndClosesConnections(t *testing.T) {
 	eng := newFakeEngine()
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
@@ -545,7 +545,7 @@ func TestSetDevicesRemovalTimesOutAndClosesConnections(t *testing.T) {
 	go func() { result <- n.SetDevices(t.Context(), nil) }()
 	waitFor(t, "the removal deadline", func() bool { return clock.pending() > 0 })
 	clock.fire()
-	wantCode(t, <-result, CodeTimeout)
+	wantNodeCode(t, <-result, CodeTimeout)
 	if !c.(*Conn).Conn.(*trackConn).closed.Load() {
 		t.Fatal("connection of the removed device is still open")
 	}
@@ -556,7 +556,7 @@ func TestSetDevicesRemovalTimesOutAndClosesConnections(t *testing.T) {
 
 func TestSetDevicesRemovalCompletesWhenEngineUnloads(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -570,7 +570,7 @@ func TestSetDevicesRemovalCompletesWhenEngineUnloads(t *testing.T) {
 
 func TestSetDevicesRemovalKeyChangeClosesConnection(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -593,7 +593,7 @@ func TestSetDevicesRemovalKeyChangeClosesConnection(t *testing.T) {
 
 func TestSetDevicesAccessChangeClosesConnection(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -615,7 +615,7 @@ func TestSetDevicesAccessChangeClosesConnection(t *testing.T) {
 func TestSetDevicesWaitEnds(t *testing.T) {
 	t.Run("context", func(t *testing.T) {
 		eng := newFakeEngine()
-		n := startTestNode(t, eng, &fakeClock{})
+		n := startTestNode(t, eng, &manualClock{})
 		dev := memberDevice(t, 2, AccessMember)
 		eng.setLoaded(dev.NetworkKey, true)
 		if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -630,7 +630,7 @@ func TestSetDevicesWaitEnds(t *testing.T) {
 	})
 	t.Run("engine error", func(t *testing.T) {
 		eng := newFakeEngine()
-		n := startTestNode(t, eng, &fakeClock{})
+		n := startTestNode(t, eng, &manualClock{})
 		dev := memberDevice(t, 2, AccessMember)
 		eng.setLoaded(dev.NetworkKey, true)
 		if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -645,7 +645,7 @@ func TestSetDevicesWaitEnds(t *testing.T) {
 	})
 	t.Run("node stops", func(t *testing.T) {
 		eng := newFakeEngine()
-		clock := &fakeClock{}
+		clock := &manualClock{}
 		n := startTestNode(t, eng, clock)
 		dev := memberDevice(t, 2, AccessMember)
 		eng.setLoaded(dev.NetworkKey, true)
@@ -658,22 +658,22 @@ func TestSetDevicesWaitEnds(t *testing.T) {
 		if err := n.Close(); err != nil {
 			t.Fatal(err)
 		}
-		wantCode(t, <-result, CodeNodeStopped)
+		wantNodeCode(t, <-result, CodeNodeStopped)
 	})
 }
 
 func TestDialRefusesBadArguments(t *testing.T) {
-	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	_, err := n.Dial(t.Context(), dev.ID, 80)
-	wantCode(t, err, CodeInvalidArgument)
+	wantNodeCode(t, err, CodeInvalidArgument)
 	_, err = n.Dial(t.Context(), n.id, SessionPort)
-	wantCode(t, err, CodeInvalidArgument)
+	wantNodeCode(t, err, CodeInvalidArgument)
 }
 
 func TestDialUnlistedWaitsForContext(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := n.Dial(ctx, memberDevice(t, 2, AccessMember).ID, SessionPort)
@@ -687,7 +687,7 @@ func TestDialUnlistedWaitsForContext(t *testing.T) {
 
 func TestDialWaitsForListedDeviceThenConnects(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
 	result := make(chan error, 1)
@@ -705,7 +705,7 @@ func TestDialWaitsForListedDeviceThenConnects(t *testing.T) {
 
 func TestDialWaitsForEngineToLoad(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
 		t.Fatal(err)
@@ -723,7 +723,7 @@ func TestDialWaitsForEngineToLoad(t *testing.T) {
 
 func TestDialEngineErrors(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -746,17 +746,17 @@ func TestDialEngineErrors(t *testing.T) {
 }
 
 func TestDialAfterCloseRefused(t *testing.T) {
-	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
 	if err := n.Close(); err != nil {
 		t.Fatal(err)
 	}
 	_, err := n.Dial(t.Context(), memberDevice(t, 2, AccessMember).ID, SessionPort)
-	wantCode(t, err, CodeNodeStopped)
+	wantNodeCode(t, err, CodeNodeStopped)
 }
 
 func TestRecoveryOneConnection(t *testing.T) {
 	eng := newFakeEngine()
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	rec := memberDevice(t, 2, AccessRecovery)
 	eng.setLoaded(rec.NetworkKey, true)
@@ -774,7 +774,7 @@ func TestRecoveryOneConnection(t *testing.T) {
 		t.Fatalf("device %v, want %v", got, rec.ID)
 	}
 	_, err = n.Dial(t.Context(), rec.ID, SessionPort)
-	wantCode(t, err, CodeDeviceRemoved)
+	wantNodeCode(t, err, CodeDeviceRemoved)
 
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
@@ -803,7 +803,7 @@ func TestRecoveryOneConnection(t *testing.T) {
 
 func TestRecoveryExpiresWithoutConnection(t *testing.T) {
 	eng := newFakeEngine()
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	rec := memberDevice(t, 2, AccessRecovery)
 	eng.setLoaded(rec.NetworkKey, true)
@@ -827,7 +827,7 @@ func TestRecoveryExpiresWithoutConnection(t *testing.T) {
 
 func TestRecoveryConnectedIsNotExpired(t *testing.T) {
 	eng := newFakeEngine()
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	rec := memberDevice(t, 2, AccessRecovery)
 	eng.setLoaded(rec.NetworkKey, true)
@@ -849,7 +849,7 @@ func TestRecoveryConnectedIsNotExpired(t *testing.T) {
 
 func TestRecoveryDialReservationAndErrors(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	rec := memberDevice(t, 2, AccessRecovery)
 	eng.setLoaded(rec.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
@@ -877,7 +877,7 @@ func TestRecoveryDialReservationAndErrors(t *testing.T) {
 	}()
 	<-entered
 	_, err := n.Dial(t.Context(), rec.ID, SessionPort)
-	wantCode(t, err, CodeDeviceRemoved)
+	wantNodeCode(t, err, CodeDeviceRemoved)
 	close(gate)
 	if err := <-first; err == nil {
 		t.Fatal("first dial returned nil after the engine error")
@@ -890,7 +890,7 @@ func TestRecoveryDialReservationAndErrors(t *testing.T) {
 
 func TestRecoveryRemovedDuringDial(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	rec := memberDevice(t, 2, AccessRecovery)
 	eng.setLoaded(rec.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
@@ -918,7 +918,7 @@ func TestRecoveryRemovedDuringDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(gate)
-	wantCode(t, <-result, CodeDeviceRemoved)
+	wantNodeCode(t, <-result, CodeDeviceRemoved)
 	if !conn.closed.Load() {
 		t.Fatal("connection made for a removed device is still open")
 	}
@@ -926,7 +926,7 @@ func TestRecoveryRemovedDuringDial(t *testing.T) {
 
 func TestDialRemovedDeviceDuringDialIsClosed(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	dev := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(dev.NetworkKey, true)
 	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
@@ -953,7 +953,7 @@ func TestDialRemovedDeviceDuringDialIsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(gate)
-	wantCode(t, <-result, CodeDeviceRemoved)
+	wantNodeCode(t, <-result, CodeDeviceRemoved)
 	if !conn.closed.Load() {
 		t.Fatal("connection to a removed device is still open")
 	}
@@ -961,7 +961,7 @@ func TestDialRemovedDeviceDuringDialIsClosed(t *testing.T) {
 
 func TestListenAdmitsOnlyListedDevices(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	member := memberDevice(t, 2, AccessMember)
 	joining := memberDevice(t, 3, AccessJoining)
 	recovery := memberDevice(t, 4, AccessRecovery)
@@ -975,7 +975,7 @@ func TestListenAdmitsOnlyListedDevices(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 
-	addrOf := func(d Device) net.Addr {
+	addrOf := func(d NetDevice) net.Addr {
 		a, err := d.TunnelAddress()
 		if err != nil {
 			t.Fatal(err)
@@ -1030,7 +1030,7 @@ func TestListenAdmitsOnlyListedDevices(t *testing.T) {
 
 func TestListenJoinPortAdmitsJoining(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	joining := memberDevice(t, 3, AccessJoining)
 	if err := n.SetDevices(t.Context(), devicesOf(joining)); err != nil {
 		t.Fatal(err)
@@ -1056,9 +1056,9 @@ func TestListenJoinPortAdmitsJoining(t *testing.T) {
 
 func TestListenErrors(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	_, err := n.Listen(80)
-	wantCode(t, err, CodeInvalidArgument)
+	wantNodeCode(t, err, CodeInvalidArgument)
 
 	eng.mu.Lock()
 	eng.listenErr = errors.New("port busy")
@@ -1084,11 +1084,11 @@ func TestListenErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = n.Listen(SessionPort)
-	wantCode(t, err, CodeNodeStopped)
+	wantNodeCode(t, err, CodeNodeStopped)
 }
 
 func TestLocalReportsChanges(t *testing.T) {
-	n := startTestNode(t, newFakeEngine(), &fakeClock{})
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
 	first, ch := n.Local()
 	if len(first.Addresses) != 0 {
 		t.Fatal("new node reports addresses")
@@ -1120,7 +1120,7 @@ func TestLocalReportsChanges(t *testing.T) {
 
 func TestPublishedListIsSortedAndRemovalsAreDetected(t *testing.T) {
 	eng := newFakeEngine()
-	n := startTestNode(t, eng, &fakeClock{})
+	n := startTestNode(t, eng, &manualClock{})
 	a := memberDevice(t, 9, AccessMember)
 	b := memberDevice(t, 2, AccessMember)
 	eng.setLoaded(a.NetworkKey, true)
@@ -1134,11 +1134,11 @@ func TestPublishedListIsSortedAndRemovalsAreDetected(t *testing.T) {
 	if compareIDs(b.ID, a.ID) >= 0 {
 		t.Fatal("compareIDs does not order the identifiers")
 	}
-	devs := sortedDevices(map[DeviceID]Device{a.ID: a, b.ID: b})
+	devs := sortedDevices(map[DeviceID]NetDevice{a.ID: a, b.ID: b})
 	if devs[0].ID != b.ID {
 		t.Fatal("sortedDevices is not in identifier order")
 	}
-	removed := removedKeys(map[DeviceID]Device{a.ID: a, b.ID: b}, map[DeviceID]Device{b.ID: b})
+	removed := removedKeys(map[DeviceID]NetDevice{a.ID: a, b.ID: b}, map[DeviceID]NetDevice{b.ID: b})
 	if len(removed) != 1 || removed[0] != a.NetworkKey {
 		t.Fatalf("removedKeys = %v", removed)
 	}
@@ -1146,7 +1146,7 @@ func TestPublishedListIsSortedAndRemovalsAreDetected(t *testing.T) {
 
 func TestRecoveryTimerAfterCloseDoesNothing(t *testing.T) {
 	eng := newFakeEngine()
-	clock := &fakeClock{}
+	clock := &manualClock{}
 	n := startTestNode(t, eng, clock)
 	rec := memberDevice(t, 2, AccessRecovery)
 	if err := n.SetDevices(t.Context(), devicesOf(rec)); err != nil {
@@ -1161,7 +1161,7 @@ func TestRecoveryTimerAfterCloseDoesNothing(t *testing.T) {
 
 func TestStartNodeRefusesMissingIdentity(t *testing.T) {
 	_, err := StartNode(t.Context(), NodeConfig{})
-	wantCode(t, err, CodeInvalidArgument)
+	wantNodeCode(t, err, CodeInvalidArgument)
 }
 
 func TestStartNodeClockDefaultsToSystem(t *testing.T) {

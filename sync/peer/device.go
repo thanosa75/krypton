@@ -25,13 +25,13 @@ const maxDeviceAddresses = 16
 // tunnelNetwork is the prefix of every tunnel address (N-03). Nothing in it may reach the ordinary network.
 var tunnelNetwork = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 
-// Access says which ports of the tunnel a device may reach (N-05, N-25).
-type Access int
+// NetAccess says which ports of the tunnel a device may reach (N-05, N-25).
+type NetAccess int
 
 const (
 	// AccessMember is the access of a device of the group. It is the zero value.
 	// A member reaches only SessionPort.
-	AccessMember Access = iota
+	AccessMember NetAccess = iota
 	// AccessJoining is the access of a device that is not yet approved. It reaches only JoinPort.
 	AccessJoining
 	// AccessRecovery is the access of a removed device in the one recovery session of N-25.
@@ -40,38 +40,38 @@ const (
 )
 
 // port returns the only port that the access allows.
-func (a Access) port() uint16 {
+func (a NetAccess) port() uint16 {
 	if a == AccessJoining {
 		return JoinPort
 	}
 	return SessionPort
 }
 
-// known reports whether a is one of the Access values of this package.
-func (a Access) known() bool {
+// known reports whether a is one of the NetAccess values of this package.
+func (a NetAccess) known() bool {
 	return a == AccessMember || a == AccessJoining || a == AccessRecovery
 }
 
-// Device is a device of a group as a node knows it. The device record that
+// NetDevice is a device of a group as a node knows it. The device record that
 // carries it is built elsewhere; this type holds the values after the record was checked.
-type Device struct {
+type NetDevice struct {
 	ID           DeviceID
 	NetworkKey   [32]byte // public network key of the group (N-01)
 	DiscoveryKey [32]byte
 	Region       uint16
 	Addresses    []netip.AddrPort
-	Access       Access
+	Access       NetAccess
 }
 
 // TunnelAddress returns the tunnel address of the device (N-03).
-func (d Device) TunnelAddress() (netip.Addr, error) {
+func (d NetDevice) TunnelAddress() (netip.Addr, error) {
 	return tunnelAddress(d.NetworkKey[:], d.ID)
 }
 
 // validate refuses a device with an all-zero identifier or key, an unknown
 // Access, more than 16 addresses, or an address that is invalid, unspecified or
 // multicast, or a port 0. Its errors name the field and do not print the values.
-func (d Device) validate() error {
+func (d NetDevice) validate() error {
 	if d.ID == (DeviceID{}) {
 		return invalidDevice("device ID is all zero")
 	}

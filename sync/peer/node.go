@@ -41,7 +41,7 @@ import (
 type NodeConfig struct {
 	Identity *Identity
 	Dir      string // absolute folder; the node makes its own folder inside it
-	Relays   []RelayRegion
+	Relays   []NetRelayRegion
 	Logger   *slog.Logger
 	Settings Settings
 	Clock    Clock // nil means the system clock
@@ -69,7 +69,7 @@ type Node struct {
 	logger   *slog.Logger
 	settings Settings
 	clock    Clock
-	relays   []RelayRegion
+	relays   []NetRelayRegion
 	dir      string
 	id       DeviceID
 	netKey   [32]byte
@@ -82,8 +82,8 @@ type Node struct {
 
 	mu        sync.Mutex
 	closed    bool
-	listed    map[DeviceID]Device // the list that the caller gave
-	effective map[DeviceID]Device // the list that the node serves
+	listed    map[DeviceID]NetDevice // the list that the caller gave
+	effective map[DeviceID]NetDevice // the list that the node serves
 	recov     map[DeviceID]*recovery
 	conns     map[*Conn]struct{}
 	local     Local
@@ -102,7 +102,7 @@ type Conn struct {
 	net.Conn
 	node       *Node
 	device     DeviceID
-	access     Access
+	access     NetAccess
 	networkKey [32]byte
 	once       sync.Once
 }
@@ -111,7 +111,7 @@ type Conn struct {
 func (c *Conn) Device() DeviceID { return c.device }
 
 // Access returns the access of the device when the connection was made.
-func (c *Conn) Access() Access { return c.access }
+func (c *Conn) Access() NetAccess { return c.access }
 
 // Close ends the connection and releases its place in the node. For a device
 // with AccessRecovery the session is then over, and the node removes the device.
@@ -157,8 +157,8 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 		clock:     clock,
 		relays:    cfg.Relays,
 		id:        cfg.Identity.DeviceID(),
-		listed:    map[DeviceID]Device{},
-		effective: map[DeviceID]Device{},
+		listed:    map[DeviceID]NetDevice{},
+		effective: map[DeviceID]NetDevice{},
 		recov:     map[DeviceID]*recovery{},
 		conns:     map[*Conn]struct{}{},
 		localCh:   make(chan struct{}),
@@ -277,7 +277,7 @@ func cloneLocal(l Local) Local {
 // keeps the old one. Connections to devices that are gone, or whose Access or
 // network key changed, close first. Then it waits, for at most Settings.RemovalClose,
 // until the engine no longer loads the removed devices; otherwise it returns CodeTimeout.
-func (n *Node) SetDevices(ctx context.Context, devices []Device) error {
+func (n *Node) SetDevices(ctx context.Context, devices []NetDevice) error {
 	listed, err := checkList(n.id, n.netKey, devices)
 	if err != nil {
 		return err
@@ -305,8 +305,8 @@ func (n *Node) SetDevices(ctx context.Context, devices []Device) error {
 
 // checkList validates a list of devices: every device, the own identifier and
 // key, and duplicate identifiers and keys. Its errors name the problem.
-func checkList(own DeviceID, ownKey [32]byte, devices []Device) (map[DeviceID]Device, error) {
-	listed := make(map[DeviceID]Device, len(devices))
+func checkList(own DeviceID, ownKey [32]byte, devices []NetDevice) (map[DeviceID]NetDevice, error) {
+	listed := make(map[DeviceID]NetDevice, len(devices))
 	keys := make(map[[32]byte]bool, len(devices))
 	for _, d := range devices {
 		if err := d.validate(); err != nil {
@@ -331,7 +331,7 @@ func checkList(own DeviceID, ownKey [32]byte, devices []Device) (map[DeviceID]De
 
 // removedKeys returns the network keys of the devices of old that are gone from next,
 // or whose network key changed. The engine loads these keys until it has removed them.
-func removedKeys(old, next map[DeviceID]Device) [][32]byte {
+func removedKeys(old, next map[DeviceID]NetDevice) [][32]byte {
 	var keys [][32]byte
 	for id, d := range old {
 		if nd, ok := next[id]; ok && nd.NetworkKey == d.NetworkKey {
@@ -425,8 +425,8 @@ func (n *Node) expireRecovery(id DeviceID, r *recovery) {
 // served list first; if either refuses it, both keep the old one and the node is
 // unchanged. It returns the connections that must close, because their device is
 // gone or changed. The caller holds n.mu and closes them after unlocking.
-func (n *Node) publishLocked(listed map[DeviceID]Device) ([]*Conn, error) {
-	next := make(map[DeviceID]Device, len(listed))
+func (n *Node) publishLocked(listed map[DeviceID]NetDevice) ([]*Conn, error) {
+	next := make(map[DeviceID]NetDevice, len(listed))
 	for id, d := range listed {
 		if r := n.recov[id]; d.Access == AccessRecovery && r != nil && r.spent {
 			continue
@@ -457,12 +457,12 @@ func (n *Node) publishLocked(listed map[DeviceID]Device) ([]*Conn, error) {
 }
 
 // sortedDevices returns the devices in the order of their identifiers.
-func sortedDevices(m map[DeviceID]Device) []Device {
-	out := make([]Device, 0, len(m))
+func sortedDevices(m map[DeviceID]NetDevice) []NetDevice {
+	out := make([]NetDevice, 0, len(m))
 	for _, d := range m {
 		out = append(out, d)
 	}
-	slices.SortFunc(out, func(a, b Device) int {
+	slices.SortFunc(out, func(a, b NetDevice) int {
 		return compareIDs(a.ID, b.ID)
 	})
 	return out
@@ -530,7 +530,7 @@ func (n *Node) Dial(ctx context.Context, id DeviceID, port uint16) (net.Conn, er
 
 // dialLoaded dials a device that the engine loads. A device removed during the
 // dial gives CodeDeviceRemoved and its connection is closed.
-func (n *Node) dialLoaded(ctx context.Context, dev Device, port uint16) (net.Conn, error) {
+func (n *Node) dialLoaded(ctx context.Context, dev NetDevice, port uint16) (net.Conn, error) {
 	addr, err := dev.TunnelAddress()
 	if err != nil {
 		return nil, err
@@ -578,13 +578,13 @@ func (n *Node) dialLoaded(ctx context.Context, dev Device, port uint16) (net.Con
 }
 
 // sameLocked reports whether the device is still served with the same network key and Access.
-func (n *Node) sameLocked(dev Device) bool {
+func (n *Node) sameLocked(dev NetDevice) bool {
 	cur, ok := n.effective[dev.ID]
 	return ok && cur.NetworkKey == dev.NetworkKey && cur.Access == dev.Access
 }
 
 // recoveryLocked returns the entry of a recovery device, or nil for another device.
-func (n *Node) recoveryLocked(dev Device) *recovery {
+func (n *Node) recoveryLocked(dev NetDevice) *recovery {
 	if dev.Access != AccessRecovery {
 		return nil
 	}
@@ -593,7 +593,7 @@ func (n *Node) recoveryLocked(dev Device) *recovery {
 
 // trackLocked wraps a new connection and counts it until it is closed. For a
 // recovery device the entry records the one connection. The caller holds n.mu.
-func (n *Node) trackLocked(c net.Conn, dev Device, r *recovery) *Conn {
+func (n *Node) trackLocked(c net.Conn, dev NetDevice, r *recovery) *Conn {
 	conn := &Conn{Conn: c, node: n, device: dev.ID, access: dev.Access, networkKey: dev.NetworkKey}
 	n.conns[conn] = struct{}{}
 	if r != nil {
@@ -671,13 +671,13 @@ func (n *Node) admit(c net.Conn, port uint16) (*Conn, bool) {
 }
 
 // deviceAtLocked returns the served device whose tunnel address is addr. The caller holds n.mu.
-func (n *Node) deviceAtLocked(addr netip.Addr) (Device, bool) {
+func (n *Node) deviceAtLocked(addr netip.Addr) (NetDevice, bool) {
 	for _, d := range n.effective {
 		if a, err := d.TunnelAddress(); err == nil && a == addr {
 			return d, true
 		}
 	}
-	return Device{}, false
+	return NetDevice{}, false
 }
 
 // sourceAddr returns the address of the other end of an accepted connection.
@@ -698,7 +698,7 @@ func (n *Node) release(c *Conn) {
 	n.mu.Lock()
 	delete(n.conns, c)
 	var toClose []*Conn
-	if r := n.recoveryLocked(Device{ID: c.device, Access: c.access}); r != nil && r.connected && !r.spent && !n.closed {
+	if r := n.recoveryLocked(NetDevice{ID: c.device, Access: c.access}); r != nil && r.connected && !r.spent && !n.closed {
 		r.spent = true
 		if r.cancel != nil {
 			r.cancel()

@@ -78,6 +78,29 @@ func (s *memStore) Get(_ context.Context, name peer.Name) ([]byte, error) {
 	return bytes.Clone(v), nil
 }
 
+// Replace stores all items or none, and accepts only public items.
+func (s *memStore) Replace(_ context.Context, items []peer.Item) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range items {
+		if !it.Name.Public {
+			return fmt.Errorf("%s: only public items can be replaced", it.Name.String())
+		}
+	}
+	for _, it := range items {
+		s.items[it.Name] = bytes.Clone(it.Bytes())
+	}
+	return nil
+}
+
+// Delete removes the item; an absent item is not an error.
+func (s *memStore) Delete(_ context.Context, name peer.Name) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.items, name)
+	return nil
+}
+
 func main() {
 	if len(os.Args) != 3 {
 		os.Exit(2)
@@ -105,7 +128,7 @@ func run(regionsPath string) (res result) {
 	if err != nil {
 		return fail(err)
 	}
-	var regions []peer.RelayRegion
+	var regions []peer.NetRelayRegion
 	if err := json.Unmarshal(data, &regions); err != nil {
 		return fail(err)
 	}
@@ -159,10 +182,10 @@ func run(regionsPath string) (res result) {
 	}
 	devA := deviceOf(idA, localA)
 	devB := deviceOf(idB, localB)
-	if err := nodeA.SetDevices(ctx, []peer.Device{devB}); err != nil {
+	if err := nodeA.SetDevices(ctx, []peer.NetDevice{devB}); err != nil {
 		return fail(err)
 	}
-	if err := nodeB.SetDevices(ctx, []peer.Device{devA}); err != nil {
+	if err := nodeB.SetDevices(ctx, []peer.NetDevice{devA}); err != nil {
 		return fail(err)
 	}
 
@@ -263,10 +286,10 @@ func waitLocal(ctx context.Context, n *peer.Node) (peer.Local, error) {
 }
 
 // deviceOf returns the record of the device as the other node needs it.
-func deviceOf(id *peer.Identity, l peer.Local) peer.Device {
+func deviceOf(id *peer.Identity, l peer.Local) peer.NetDevice {
 	var netKey [32]byte
 	copy(netKey[:], id.PublicKey(peer.KeyNetwork))
-	return peer.Device{
+	return peer.NetDevice{
 		ID:           id.DeviceID(),
 		NetworkKey:   netKey,
 		DiscoveryKey: l.DiscoveryKey,

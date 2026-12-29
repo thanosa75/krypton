@@ -40,8 +40,8 @@ var (
 	errListURL    = errors.New("relay list address must be an https URL with a host and a valid port")
 )
 
-// Relay is one relay of a region, as the group's relay list gives it.
-type Relay struct {
+// NetRelay is one relay of a region, as the group's relay list gives it.
+type NetRelay struct {
 	Host     string     // host name, or the text of an IP literal
 	IPv4     netip.Addr // literal IPv4 address, invalid when none is given
 	IPv6     netip.Addr // literal IPv6 address, invalid when none is given
@@ -52,7 +52,7 @@ type Relay struct {
 }
 
 // derpPort returns the TCP port of the relay.
-func (r Relay) derpPort() int {
+func (r NetRelay) derpPort() int {
 	if r.DERPPort == 0 {
 		return defaultDERPPort
 	}
@@ -60,7 +60,7 @@ func (r Relay) derpPort() int {
 }
 
 // stunPort returns the UDP port of the relay, or -1 when it has none.
-func (r Relay) stunPort() int {
+func (r NetRelay) stunPort() int {
 	switch r.STUNPort {
 	case 0:
 		return defaultSTUNPort
@@ -70,7 +70,7 @@ func (r Relay) stunPort() int {
 }
 
 // literal returns the literal IP address of the relay for a network family ("4", "6" or "" for any).
-func (r Relay) literal(family string) (netip.Addr, bool) {
+func (r NetRelay) literal(family string) (netip.Addr, bool) {
 	switch {
 	case family == "6":
 		return r.IPv6.Unmap(), r.IPv6.IsValid()
@@ -85,23 +85,23 @@ func (r Relay) literal(family string) (netip.Addr, bool) {
 
 // hasAddress reports whether the relay is the destination: by its literal IP
 // address, when the destination has one, or else by its host name.
-func (r Relay) hasAddress(d destination) bool {
+func (r NetRelay) hasAddress(d destination) bool {
 	if d.ip.IsValid() {
 		return sameAddr(d.ip, r.IPv4) || sameAddr(d.ip, r.IPv6)
 	}
 	return d.host == normalizeHost(r.Host)
 }
 
-// RelayRegion is one region of the relay list of a group.
-type RelayRegion struct {
+// NetRelayRegion is one region of the relay list of a group.
+type NetRelayRegion struct {
 	ID     uint16 // 0 is not valid; each ID is used once
 	Code   string
-	Relays []Relay
+	Relays []NetRelay
 }
 
 // validateRegions refuses a region with ID 0, a repeated ID, a relay without a
 // host, or a port outside its range. The errors name the position of the relay.
-func validateRegions(regions []RelayRegion) error {
+func validateRegions(regions []NetRelayRegion) error {
 	seen := make(map[uint16]bool, len(regions))
 	for i, reg := range regions {
 		if reg.ID == 0 {
@@ -152,7 +152,7 @@ type dialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 // netPolicy holds what the destination policy allows. It is safe for concurrent use.
 type netPolicy struct {
 	mu       sync.Mutex
-	relays   []Relay
+	relays   []NetRelay
 	devices  map[netip.AddrPort]struct{} // exact addresses of the devices
 	listHost string                      // normalised host of the relay list; "" when none is set
 	listPort uint16
@@ -170,11 +170,11 @@ func newNetPolicy() *netPolicy {
 }
 
 // setRelays replaces the relays of the group. It refuses an invalid list and keeps the old one.
-func (n *netPolicy) setRelays(regions []RelayRegion) error {
+func (n *netPolicy) setRelays(regions []NetRelayRegion) error {
 	if err := validateRegions(regions); err != nil {
 		return err
 	}
-	var relays []Relay
+	var relays []NetRelay
 	for _, reg := range regions {
 		relays = append(relays, reg.Relays...)
 	}
@@ -185,7 +185,7 @@ func (n *netPolicy) setRelays(regions []RelayRegion) error {
 }
 
 // setDevices replaces the device addresses. It validates every device first and keeps the old list when one fails.
-func (n *netPolicy) setDevices(devices []Device) error {
+func (n *netPolicy) setDevices(devices []NetDevice) error {
 	set := make(map[netip.AddrPort]struct{})
 	for _, d := range devices {
 		if err := d.validate(); err != nil {

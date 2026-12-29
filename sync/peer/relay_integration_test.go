@@ -19,7 +19,7 @@ import (
 // startTestRelay runs a DERP server with a self-signed TLS certificate and a STUN
 // server, both on 127.0.0.1, and returns them as one relay region. Both are
 // stopped by t.Cleanup. The certificate is pinned by its hash in CertName.
-func startTestRelay(t *testing.T) RelayRegion {
+func startTestRelay(t *testing.T) NetRelayRegion {
 	t.Helper()
 	// The DERP server logs nothing: t.Logf must not be called after the test ends.
 	derpSrv := derpserver.New(key.NewNode(), func(string, ...any) {})
@@ -38,10 +38,10 @@ func startTestRelay(t *testing.T) RelayRegion {
 	stunAddr, stopSTUN := stuntest.Serve(t)
 	t.Cleanup(stopSTUN)
 
-	return RelayRegion{
+	return NetRelayRegion{
 		ID:   1,
 		Code: "test",
-		Relays: []Relay{{
+		Relays: []NetRelay{{
 			Host:     "127.0.0.1",
 			IPv4:     netip.MustParseAddr("127.0.0.1"),
 			DERPPort: derpPort,

@@ -33,7 +33,7 @@ func deviceIdentity(t *testing.T) *Identity {
 
 // startNodeIn starts a node of the identity in the folder dir, with the relays and the
 // log of the test. The node stops at the end of the test.
-func startNodeIn(t *testing.T, dir string, id *Identity, relays []RelayRegion, logs *syncBuffer) *Node {
+func startNodeIn(t *testing.T, dir string, id *Identity, relays []NetRelayRegion, logs *syncBuffer) *Node {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -53,7 +53,7 @@ func startNodeIn(t *testing.T, dir string, id *Identity, relays []RelayRegion, l
 }
 
 // startIntegrationNode starts a node of the identity in a new folder.
-func startIntegrationNode(t *testing.T, id *Identity, relays []RelayRegion, logs *syncBuffer) *Node {
+func startIntegrationNode(t *testing.T, id *Identity, relays []NetRelayRegion, logs *syncBuffer) *Node {
 	t.Helper()
 	return startNodeIn(t, t.TempDir(), id, relays, logs)
 }
@@ -76,13 +76,13 @@ func nodeLocal(t *testing.T, n *Node) Local {
 	}
 }
 
-// deviceOf returns the record of the device of id as the other nodes need it, as a
+// nodeDeviceOf returns the record of the device of id as the other nodes need it, as a
 // member. Addresses are included only when withAddresses is set; without them the
 // peers reach the device through the relay.
-func deviceOf(id *Identity, l Local, withAddresses bool) Device {
+func nodeDeviceOf(id *Identity, l Local, withAddresses bool) NetDevice {
 	var netKey [32]byte
 	copy(netKey[:], id.PublicKey(KeyNetwork))
-	d := Device{
+	d := NetDevice{
 		ID:           id.DeviceID(),
 		NetworkKey:   netKey,
 		DiscoveryKey: l.DiscoveryKey,
@@ -97,7 +97,7 @@ func deviceOf(id *Identity, l Local, withAddresses bool) Device {
 
 // connectPair starts two nodes of one group, gives each the other device, and returns
 // the nodes with their identities. The lists hold the addresses only when withAddresses is set.
-func connectPair(t *testing.T, relays []RelayRegion, withAddresses bool, logs *syncBuffer) (a, b *Node, ida, idb *Identity) {
+func connectPair(t *testing.T, relays []NetRelayRegion, withAddresses bool, logs *syncBuffer) (a, b *Node, ida, idb *Identity) {
 	t.Helper()
 	ida, idb = deviceIdentity(t), deviceIdentity(t)
 	a = startIntegrationNode(t, ida, relays, logs)
@@ -105,10 +105,10 @@ func connectPair(t *testing.T, relays []RelayRegion, withAddresses bool, logs *s
 	la, lb := nodeLocal(t, a), nodeLocal(t, b)
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
-	if err := a.SetDevices(ctx, []Device{deviceOf(idb, lb, withAddresses)}); err != nil {
+	if err := a.SetDevices(ctx, []NetDevice{nodeDeviceOf(idb, lb, withAddresses)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetDevices(ctx, []Device{deviceOf(ida, la, withAddresses)}); err != nil {
+	if err := b.SetDevices(ctx, []NetDevice{nodeDeviceOf(ida, la, withAddresses)}); err != nil {
 		t.Fatal(err)
 	}
 	return a, b, ida, idb
@@ -246,7 +246,7 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 // reaches only the session port, so the join port refuses it.
 func TestNodesConnect(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, true, logs)
 	serve(t, a, SessionPort, answerPing)
 	serve(t, b, SessionPort, answerPing)
@@ -260,7 +260,7 @@ func TestNodesConnect(t *testing.T) {
 // lists, so that the devices can reach each other only through the relay.
 func TestNodesConnectThroughRelay(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, false, logs)
 	serve(t, a, SessionPort, answerPing)
 	serve(t, b, SessionPort, answerPing)
@@ -273,7 +273,7 @@ func TestNodesConnectThroughRelay(t *testing.T) {
 // that holds the record of the node of group 1 cannot connect to it.
 func TestTwoGroupsAreSeparate(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	group1 := deviceIdentity(t) // the device in group 1
 	group2 := deviceIdentity(t) // the same device in group 2
 	member := deviceIdentity(t) // another device of group 1
@@ -313,17 +313,17 @@ func TestTwoGroupsAreSeparate(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
-	if err := n1.SetDevices(ctx, []Device{deviceOf(member, lm, true)}); err != nil {
+	if err := n1.SetDevices(ctx, []NetDevice{nodeDeviceOf(member, lm, true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := nm.SetDevices(ctx, []Device{deviceOf(group1, l1, true)}); err != nil {
+	if err := nm.SetDevices(ctx, []NetDevice{nodeDeviceOf(group1, l1, true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := n2.SetDevices(ctx, []Device{deviceOf(outsider, lx, true)}); err != nil {
+	if err := n2.SetDevices(ctx, []NetDevice{nodeDeviceOf(outsider, lx, true)}); err != nil {
 		t.Fatal(err)
 	}
 	// The outsider holds the record of its own group and the record of the node of group 1.
-	if err := nx.SetDevices(ctx, []Device{deviceOf(group2, l2, true), deviceOf(group1, l1, true)}); err != nil {
+	if err := nx.SetDevices(ctx, []NetDevice{nodeDeviceOf(group2, l2, true), nodeDeviceOf(group1, l1, true)}); err != nil {
 		t.Fatal(err)
 	}
 	serve(t, n1, SessionPort, answerPing)
@@ -359,7 +359,7 @@ func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
 // directions. Given back as a recovery device, it gets exactly one connection (N-25).
 func TestRemovedDevice(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, idb := connectPair(t, relays, true, logs)
 	held := make(chan net.Conn, 1)
 	serve(t, b, SessionPort, func(c net.Conn) { holdOrAnswer(c, held) })
@@ -405,9 +405,9 @@ func TestRemovedDevice(t *testing.T) {
 	expectRefused(t, b, a.id, SessionPort, 10*time.Second)
 
 	// The removed device comes back as a recovery device: one connection in total.
-	rec := deviceOf(idb, nodeLocal(t, b), true)
+	rec := nodeDeviceOf(idb, nodeLocal(t, b), true)
 	rec.Access = AccessRecovery
-	if err := a.SetDevices(ctx, []Device{rec}); err != nil {
+	if err := a.SetDevices(ctx, []NetDevice{rec}); err != nil {
 		t.Fatal(err)
 	}
 	pingPong(t, b, a.id, SessionPort)
@@ -421,7 +421,7 @@ func TestRemovedDevice(t *testing.T) {
 // never listed gives the error of the context.
 func TestDialWaitsForDevice(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
 	idc := deviceIdentity(t)
 	a := startIntegrationNode(t, ida, relays, logs)
@@ -439,10 +439,10 @@ func TestDialWaitsForDevice(t *testing.T) {
 		}
 		result <- err
 	}()
-	if err := b.SetDevices(ctx, []Device{deviceOf(ida, la, true)}); err != nil {
+	if err := b.SetDevices(ctx, []NetDevice{nodeDeviceOf(ida, la, true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetDevices(ctx, []Device{deviceOf(idb, lb, true)}); err != nil {
+	if err := a.SetDevices(ctx, []NetDevice{nodeDeviceOf(idb, lb, true)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-result; err != nil {
@@ -504,7 +504,7 @@ func tailnetGoroutines() map[string]string {
 // not there before the start, so both counts are back at their values from before.
 func TestCancelStopsNode(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	goroutinesBefore := tailnetGoroutines()
 	socketsBefore := openSockets(t)
 
@@ -532,10 +532,10 @@ func TestCancelStopsNode(t *testing.T) {
 
 	work, stopWork := context.WithTimeout(t.Context(), integrationTimeout)
 	defer stopWork()
-	if err := a.SetDevices(work, []Device{deviceOf(ids[1], lb, true)}); err != nil {
+	if err := a.SetDevices(work, []NetDevice{nodeDeviceOf(ids[1], lb, true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetDevices(work, []Device{deviceOf(ids[0], la, true)}); err != nil {
+	if err := b.SetDevices(work, []NetDevice{nodeDeviceOf(ids[0], la, true)}); err != nil {
 		t.Fatal(err)
 	}
 	held := make(chan net.Conn, 1)
@@ -641,7 +641,7 @@ func secretEncodings(secret []byte) [][]byte {
 // the logs of the nodes nor in any file of their folders, in any of the forms of secretEncodings.
 func TestNoKeyInLogsOrFiles(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
 	aDir, bDir := t.TempDir(), t.TempDir()
 	a := startNodeIn(t, aDir, ida, relays, logs)
@@ -649,10 +649,10 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 	la, lb := nodeLocal(t, a), nodeLocal(t, b)
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
-	if err := a.SetDevices(ctx, []Device{deviceOf(idb, lb, true)}); err != nil {
+	if err := a.SetDevices(ctx, []NetDevice{nodeDeviceOf(idb, lb, true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetDevices(ctx, []Device{deviceOf(ida, la, true)}); err != nil {
+	if err := b.SetDevices(ctx, []NetDevice{nodeDeviceOf(ida, la, true)}); err != nil {
 		t.Fatal(err)
 	}
 	serve(t, b, SessionPort, answerPing)
@@ -701,7 +701,7 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 // of Tailscale: the control server and the log servers are refused with an error.
 func TestNodeRefusesTailscaleServers(t *testing.T) {
 	logs := &syncBuffer{}
-	relays := []RelayRegion{startTestRelay(t)}
+	relays := []NetRelayRegion{startTestRelay(t)}
 	n := startIntegrationNode(t, deviceIdentity(t), relays, logs)
 	for _, addr := range []string{
 		"controlplane.tailscale.com:443",
@@ -712,6 +712,6 @@ func TestNodeRefusesTailscaleServers(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		_, err := n.policy.dial(ctx, purposeDevice, "tcp", addr)
 		cancel()
-		wantCode(t, err, CodeDestinationRefused)
+		wantNodeCode(t, err, CodeDestinationRefused)
 	}
 }
