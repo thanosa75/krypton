@@ -141,13 +141,30 @@ def plan(*tasks, subject="feat: add a thing"):
 
 class Rules(unittest.TestCase):
     def test_two_rejections_in_a_row_move_up_one_model(self):
-        seen = [f.rung(events(*[verdict(False)] * n), "implementer") for n in range(7)]
-        self.assertEqual([r["model"] for r in seen], ["haiku", "haiku", "sonnet", "sonnet", "opus", "opus", "opus"])
-        self.assertEqual([r["exhausted"] for r in seen], [False] * 6 + [True])
+        seen = [f.rung(events(*[verdict(False)] * n), "implementer") for n in range(9)]
+        # opus corrects once, then sonnet has two tries again; the second rejection of work of opus needs a decision
+        self.assertEqual([r["model"] for r in seen], ["haiku", "haiku", "sonnet", "sonnet", "opus", "sonnet", "sonnet", "opus", "sonnet"])
+        self.assertEqual([r["exhausted"] for r in seen], [False] * 8 + [True])
+
+    def test_failed_checks_do_not_move_implementers_to_opus(self):
+        for judge in ("gate", "push gate", "CI"):
+            seen = [f.rung(events(*[verdict(False, judge=judge)] * n), "implementer") for n in range(7)]
+            self.assertEqual([r["model"] for r in seen], ["haiku", "haiku"] + ["sonnet"] * 5)
+            self.assertEqual([r["exhausted"] for r in seen], [False] * 6 + [True])
+        s = events(*[verdict(False, judge="gate")] * 5, verdict(False), verdict(False, judge="gate"))
+        self.assertEqual((f.rung(s, "implementer")["exhausted"], f.rung(s, "implementer")["model"]), (False, "sonnet"))
+        f.step(s, {"t": 9, "seq": 9, "type": "verdict", **verdict(False)[1]})
+        self.assertEqual(f.rung(s, "implementer")["model"], "opus")  # the verifiers rejected work of sonnet twice
+
+    def test_a_decision_gives_implementers_new_tries_on_sonnet(self):
+        s = events(*[verdict(False)] * 8)
+        f.step(s, {"t": 9, "type": "decision", "choice": "retry", "note": ""})
+        r = f.rung(s, "implementer")
+        self.assertEqual((r["model"], r["exhausted"], r["top_fails"]), ("sonnet", False, 0))
 
     def test_an_approval_between_rejections_keeps_the_model(self):
         s = events(verdict(False), verdict(True), verdict(False))
-        self.assertEqual(f.rung(s, "implementer"), {"model": "haiku", "rejects": 1, "exhausted": False})
+        self.assertEqual(f.rung(s, "implementer"), {"model": "haiku", "rejects": 1, "exhausted": False, "ci_fails": 0, "top_fails": 0})
 
     def test_planner_starts_on_the_highest_model_and_then_needs_a_decision(self):
         s = events(verdict(False, "planner"), verdict(False, "planner"))

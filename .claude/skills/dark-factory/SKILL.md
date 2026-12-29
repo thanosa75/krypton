@@ -118,7 +118,9 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | checks | Waits for the required checks on GitHub, then merges | none | implement |
 
 - **Models.** Two rejections in a row move the rejected role to the next model: haiku, sonnet, opus. An approval sets the count back to zero. Two in a row
-  on opus need a decision. The four implementers share one count, because their work is judged as a whole.
+  on opus need a decision. The four implementers share one count, because their work is judged as a whole. For them, opus is limited further: failed checks of
+  `make ci` move them to sonnet at most, and after one correction by opus the next one is on sonnet again. They need a decision after four failed checks in a
+  row on sonnet, or when work of opus is rejected a second time without an approval in between.
 - **Merges.** One ticket at a time is in publish and checks, so each is tested on top of the one merged before it. The repository does not allow GitHub's
   auto-merge, so the runner merges when the checks pass, and only the commit that was checked.
 - **After the merge.** The runner closes the issue of the ticket, unless a manual check is left, and deletes the branch `factory/KR-nnn` on GitHub and here. A branch with

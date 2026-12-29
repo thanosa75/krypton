@@ -111,7 +111,7 @@ function render(s) {
     return {role, rungs: s.rungs[role], slots};
   });
   draw("agents", rows, () => [el("h2", {}, "Agents"), ...rows.map(r => el("div", {class: "role"},
-    el("div", {}, el("h3", {}, r.role), r.rungs.map(g => el("div", {class: "rungs", title: `${g.lane}: ${g.rejects} rejections in a row; two move it to the next model`},
+    el("div", {}, el("h3", {}, r.role), r.rungs.map(g => el("div", {class: "rungs", title: `${g.lane}: ${g.rejects} rejections in a row; two usually move it to the next model`},
       s.ladder_order.map(m => el("i", {class: m === g.model ? "on" : null}, m)), g.rejects ? el("em", {}, `${g.rejects} rejected`) : null))),
     el("div", {class: "slots"}, r.slots.map(a => a
       ? el("div", {class: `slot ${a.state}`, title: `Agent ${a.nth} in this place`}, el("div", {class: "top num"}, el("span", {}, `${a.model}, ${a.state}`), el("span", {}, a.time)),
