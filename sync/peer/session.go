@@ -77,9 +77,10 @@ func (c *cutConn) Read(p []byte) (int, error) {
 
 // Session is an open encrypted session with one device of the group. Send and
 // Receive may run at the same time, and each may be called by several goroutines.
-// The session has no goroutine of its own. The ctx of Dial or Accept governs the
-// whole life of the session. A session carries DATA only after both sides have
-// proved the group key (P-27 to P-31).
+// Outside Dial and Accept the session has no goroutine of its own: the writer of the
+// proof and the limit timer exist only during them, and both have ended when they
+// return. The ctx of Dial or Accept governs the whole life of the session. A session
+// carries DATA only after both sides have proved the group key (P-27 to P-31).
 type Session struct {
 	tls     *tls.Conn
 	raw     net.Conn
@@ -101,10 +102,13 @@ type Session struct {
 // Dial opens a session over conn with the device that expected names, as the TLS
 // client (P-11). Dial takes over conn and closes it on every error. The caller must
 // call Close or cancel ctx. ctx governs the whole life of the session, not only the
-// handshake: when it ends, conn is closed at once. Dial also exchanges PROOF
-// messages of the group key (P-27 to P-31) and returns only when the other device
-// has proved it. A successful Dial does not yet mean that the listener accepted this
-// device (P-17): the first Receive shows it.
+// handshake: when it ends, conn is closed at once. After the handshake, Dial runs the
+// proof of the group key (P-27 to P-31). It returns a session only after the proof of
+// the listener was checked and this device's own proof was sent. A listener that
+// refuses this device in the handshake makes Dial fail with HANDSHAKE_FAILED (P-17);
+// a listener that holds another group key gives WRONG_GROUP_KEY; a silent listener
+// gives TIMED_OUT. Stages 2 and 3 (KR-032, KR-033) do not exist yet, so DATA follows
+// stage 1 directly.
 func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID) (*Session, error) {
 	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true})
 }
@@ -158,14 +162,8 @@ func (s *Session) Receive() ([]byte, error) {
 		return nil, err
 	}
 	f, err := readFrame(s.tls, dataOnly)
-	if err != nil {
-		return nil, s.receiveFailed(f, err)
-	}
-	s.setValid()
-	if f.kind == frameRefuse {
-		final := s.record(refusalError(f))
-		s.release()
-		return nil, final
+	if rerr := s.arrived(f, err); rerr != nil {
+		return nil, rerr
 	}
 	return f.payload, nil
 }
@@ -236,10 +234,15 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 // prove runs the proof of the group key of stage 1 (P-27 to P-31). Both sides send
 // their PROOF at once. The first message that arrives must be the PROOF of the other
 // side (P-27), and it is checked (P-57, P-58). If no valid PROOF arrives within
-// proofLimit, the session sends REFUSE with TIMED_OUT and ends (P-31). The own PROOF
-// is written by one goroutine, so that a read is never held up by a write. The
-// REFUSE is written through the same connection lock as the PROOF, so it comes after
-// it on the wire.
+// proofLimit, the session sends REFUSE with TIMED_OUT and ends (P-31).
+//
+// One helper goroutine writes the own PROOF while this goroutine reads, because a
+// connection may hold a write until the other side reads (P-23). This goroutine waits
+// for that write before it looks at what it has read or at any error. So the own PROOF
+// is always the first message on the wire, also before a REFUSE that this side sends
+// from the reading path. The limit timer closes the connection, and so it also ends a
+// write that does not return. A failed write is reported last, after the reason of
+// the other side.
 func (s *Session) prove(p *groupProof) error {
 	own, other := labelProofListener, labelProofDialler
 	if s.dialler {
@@ -263,29 +266,42 @@ func (s *Session) prove(p *groupProof) error {
 	}()
 
 	f, err := readFrame(s.tls, proofOnly)
+	// Wait for the own PROOF before anything else. This wait is bounded: a write that
+	// does not return ends when the limit closes the connection.
+	sendErr := <-sent
 	if !limit.Stop() {
-		// The timer has fired: REFUSE is on its way. Wait for the other side to close,
-		// as for every REFUSE (P-41); closer closes the connection after closeLimit.
+		// The limit has passed, whatever arrived. REFUSE is on its way. Wait for the
+		// other side to close, as for every REFUSE (P-41); closer closes the connection
+		// after closeLimit.
 		<-expired
 		_, _ = io.Copy(io.Discard, s.tls)
 		closer.Stop()
 		s.release()
 		return s.ended()
 	}
+	if rerr := s.arrived(f, err); rerr != nil {
+		return rerr
+	}
+	if cerr := p.check(other, f.payload); cerr != nil {
+		return s.receiveFailed(f, cerr)
+	}
+	if sendErr != nil {
+		return s.receiveFailed(f, sendErr)
+	}
+	return nil
+}
+
+// arrived handles the result of one read on an open session. A failed read ends the
+// session as receiveFailed says. A valid frame marks the session as valid. A REFUSE
+// ends it with its reason, and this side sends nothing back (P-74). For any other
+// valid frame it returns nil, and the caller handles the frame.
+func (s *Session) arrived(f frame, err error) error {
 	if err != nil {
 		return s.receiveFailed(f, err)
 	}
 	s.setValid()
 	if f.kind == frameRefuse {
 		final := s.record(refusalError(f))
-		s.release()
-		return final
-	}
-	if err := p.check(other, f.payload); err != nil {
-		return s.receiveFailed(f, err)
-	}
-	if err := <-sent; err != nil {
-		final := s.record(s.transportError(err))
 		s.release()
 		return final
 	}
@@ -393,12 +409,14 @@ func invalidArgument(conn net.Conn, cause error) error {
 	return &Error{Code: CodeInvalidArgument, Err: cause}
 }
 
-// proofOnly allows PROOF in the proof stage, which comes first (P-27).
+// proofOnly allows PROOF in stage 1, which comes first (P-27). REMOVAL_NOTICE is
+// refused here as out of order until KR-038 (P-35).
 func proofOnly(t frameType) bool {
 	return t == frameProof
 }
 
-// dataOnly allows DATA in the data stage, after the proof.
+// dataOnly allows DATA after stage 1. A second PROOF, or any other type, is out of
+// order here (P-61). Stages 2 and 3 do not exist yet.
 func dataOnly(t frameType) bool {
 	return t == frameData
 }
@@ -506,8 +524,8 @@ func (s *Session) sendRefusal(code Code) *time.Timer {
 	return timer
 }
 
-// release closes the session. tls.Close sends close_notify first. The handshake
-// watcher stays active until then, so that a cancelled context cuts the wait short.
+// release closes the session. tls.Close sends close_notify first. The context
+// watcher (stop) stays active until then, so that a cancelled context cuts the wait short.
 func (s *Session) release() {
 	_ = s.tls.Close()
 	_ = s.raw.Close()
