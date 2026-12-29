@@ -195,8 +195,7 @@ A device is recognised the same way on any network, because it must prove posses
 
 **`tsnet` makes the connections, and Krypton tells it who the other devices are** (VD-43). Each group has its own `tsnet` node in the app. A node normally asks a control server
 for its list of peers. In Krypton that server is a small part of the app, reached in memory. It gives the node the relays, its own tunnel address and the devices that the caller passes to the node. The app passes the devices of the signed member list.
-The node does not register with Tailscale's control server, and the upload of logs is switched off. The app
-makes one kind of request to a Tailscale address besides the relays: the refresh of the public relay list, at most once a day.
+The node does not register with Tailscale's control server, and the upload of logs is switched off. The node uses the relays that the caller passes in, and it does not contact Tailscale's control server, which is replaced by the server in memory. The refresh of the public relay list, at most once a day (N-28 of `PEER_NETWORK_SPEC.md`), is not built yet.
 
 **The relay protocol is DERP**, the open-source relay protocol of Tailscale (BSD-3-Clause) [T1]. A relay forwards encrypted packets, and it also carries the messages that two devices
 exchange before hole punching.

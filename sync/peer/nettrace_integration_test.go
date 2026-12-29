@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -53,9 +54,11 @@ type syscallTracer struct {
 
 // TestOrdinaryNetworkDestinations runs the probe without proxy variables and checks
 // every destination of connect, sendto, sendmsg and sendmmsg. The allowed destinations
-// are the relays of the test, the addresses that the nodes report, the local router
-// and multicast. Nothing in the tunnel network is allowed. If a test fails here, the
-// code that makes the call must go through netPolicy.dial (netpolicy.go) or be switched off.
+// are the DERP and STUN endpoints of the test relay and the exact addresses that the
+// nodes report (ip and port), and the local router and multicast (ip only). Nothing in
+// the tunnel network is allowed. The control server is in memory, so it makes no call
+// on the network. If a test fails here, the code that makes the call must go through
+// netPolicy.dial (netpolicy.go) or be switched off.
 func TestOrdinaryNetworkDestinations(t *testing.T) {
 	// The ptrace tracer is the thread that starts the probe, so the test stays on it.
 	runtime.LockOSThread()
@@ -148,27 +151,45 @@ func TestOrdinaryNetworkDestinations(t *testing.T) {
 		t.Fatalf("the probe reports failure: %s", raw)
 	}
 
-	allowed, err := allowedDestinations(relay, res.ReportedAddresses)
+	allow, err := allowedDestinations(relay, res.ReportedAddresses)
 	if err != nil {
 		t.Fatal(err)
 	}
+	derp := endpoint{addr: relay.Relays[0].IPv4, port: relay.Relays[0].derpPort()}
 	relayed := false
 	for _, d := range tr.dests {
 		addr := d.addr.Addr().Unmap()
+		ep := endpoint{addr: addr, port: int(d.addr.Port())}
 		switch {
 		case tunnelNetwork.Contains(addr):
 			t.Errorf("%s to %s: the tunnel network must not be reached over the ordinary network", d.call, d.addr)
-		case allowed[addr] || addr.IsMulticast():
+		case allow.exact[ep]:
+			relayed = relayed || ep == derp
+		case allow.routers[addr] || addr.IsMulticast():
 		default:
 			t.Errorf("%s to %s: the destination is not allowed", d.call, d.addr)
 		}
-		if allowed[addr] && relay.Relays[0].IPv4 == addr {
-			relayed = true
-		}
 	}
 	if !relayed {
-		t.Errorf("the recorder did not see the relay %s among %d destinations", relay.Relays[0].IPv4, len(tr.dests))
+		t.Errorf("the recorder did not see the DERP endpoint %s among %d destinations", derp.String(), len(tr.dests))
 	}
+}
+
+// endpoint is an address with a port, as the probe reached it.
+type endpoint struct {
+	addr netip.Addr
+	port int
+}
+
+// String returns the endpoint as host and port.
+func (e endpoint) String() string {
+	return net.JoinHostPort(e.addr.String(), strconv.Itoa(e.port))
+}
+
+// allowance is what an ordinary destination of the test may be.
+type allowance struct {
+	exact   map[endpoint]bool   // the DERP and STUN endpoints of the relay, and the reported addresses
+	routers map[netip.Addr]bool // the default routers, any port
 }
 
 // run follows the probe until it exits and returns its exit status.
@@ -318,32 +339,42 @@ func parseSockaddr(b []byte) (netip.AddrPort, error) {
 	return netip.AddrPort{}, fmt.Errorf("address family %d is not IP", binary.LittleEndian.Uint16(b[:2]))
 }
 
-// allowedDestinations returns the addresses that an ordinary destination may have:
-// the relays of the test, the addresses the nodes report, and the default routers.
-func allowedDestinations(relay RelayRegion, reported []string) (map[netip.Addr]bool, error) {
-	allowed := map[netip.Addr]bool{}
+// socketMarkProbe is the UDP port 1 on the loopback address that Tailscale's socketMarkWorks
+// connects to once per process (net/netns, tailscale.com v1.106.8) to test SO_MARK. The
+// connect sends no packet and never leaves the computer; nothing else may use this endpoint.
+var socketMarkProbe = endpoint{addr: netip.AddrFrom4([4]byte{127, 0, 0, 1}), port: 1}
+
+// allowedDestinations returns what an ordinary destination may be: the DERP and STUN
+// endpoints of the test relay, the reported addresses and the socket-mark probe as exact
+// ip:port pairs, and the default routers as IP only.
+func allowedDestinations(relay RelayRegion, reported []string) (allowance, error) {
+	allow := allowance{exact: map[endpoint]bool{socketMarkProbe: true}, routers: map[netip.Addr]bool{}}
 	for _, r := range relay.Relays {
 		for _, a := range []netip.Addr{r.IPv4, r.IPv6} {
-			if a.IsValid() {
-				allowed[a.Unmap()] = true
+			if !a.IsValid() {
+				continue
+			}
+			allow.exact[endpoint{addr: a.Unmap(), port: r.derpPort()}] = true
+			if r.stunPort() >= 0 {
+				allow.exact[endpoint{addr: a.Unmap(), port: r.stunPort()}] = true
 			}
 		}
 	}
 	for _, s := range reported {
 		ap, err := netip.ParseAddrPort(s)
 		if err != nil {
-			return nil, fmt.Errorf("reported address %q: %w", s, err)
+			return allowance{}, fmt.Errorf("reported address %q: %w", s, err)
 		}
-		allowed[ap.Addr().Unmap()] = true
+		allow.exact[endpoint{addr: ap.Addr().Unmap(), port: int(ap.Port())}] = true
 	}
 	routers, err := defaultRouters()
 	if err != nil {
-		return nil, err
+		return allowance{}, err
 	}
 	for _, a := range routers {
-		allowed[a] = true
+		allow.routers[a] = true
 	}
-	return allowed, nil
+	return allow, nil
 }
 
 // defaultRouters returns the gateways of the default IPv4 routes in /proc/net/route.

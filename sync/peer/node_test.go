@@ -301,6 +301,73 @@ func TestStartNodeFolderIsAFile(t *testing.T) {
 	wantCode(t, err, CodeNodeFailed)
 }
 
+// newTestIdentity returns a new identity of the given group with its own store.
+func newTestIdentity(t *testing.T, keyNumber uint32) *Identity {
+	t.Helper()
+	id, err := Create(t.Context(), newMemoryStore(), keyNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// TestStartNodeTwoGroupsSeparate starts one node per group in the same folder. The two
+// nodes must use different engine folders and different tunnel addresses.
+func TestStartNodeTwoGroupsSeparate(t *testing.T) {
+	dir := t.TempDir()
+	var engineDirs []string
+	var addrs []netip.Addr
+	for _, id := range []*Identity{newTestIdentity(t, 1), newTestIdentity(t, 2)} {
+		cfg := testNodeConfig(t, &fakeClock{})
+		cfg.Identity = id
+		cfg.Dir = dir
+		var engineDir string
+		n, err := startNode(t.Context(), cfg, func(c engineConfig) (engine, error) {
+			engineDir = c.dir
+			return newFakeEngine(), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		engineDirs = append(engineDirs, engineDir)
+		addrs = append(addrs, n.Address())
+	}
+	if engineDirs[0] == engineDirs[1] {
+		t.Fatalf("both groups use the engine folder %q", engineDirs[0])
+	}
+	if addrs[0] == addrs[1] {
+		t.Fatalf("both groups use the tunnel address %v", addrs[0])
+	}
+	for _, d := range engineDirs {
+		if filepath.Dir(d) != dir {
+			t.Errorf("engine folder %q is not directly under %q", d, dir)
+		}
+	}
+}
+
+// TestStartNodeSecretReadFails checks that a node does not start an engine when the store
+// does not return the network secret.
+func TestStartNodeSecretReadFails(t *testing.T) {
+	store := newMemoryStore()
+	id, err := Create(t.Context(), store, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.getErr[nameOf(KeyNetwork, false, 1)] = errors.New("disk read failed")
+	cfg := testNodeConfig(t, &fakeClock{})
+	cfg.Identity = id
+	built := false
+	_, err = startNode(t.Context(), cfg, func(engineConfig) (engine, error) {
+		built = true
+		return newFakeEngine(), nil
+	})
+	wantCode(t, err, CodeNodeFailed)
+	if built {
+		t.Fatal("the engine was built without the network secret")
+	}
+}
+
 func TestStartNodeEngineFailures(t *testing.T) {
 	t.Run("constructor", func(t *testing.T) {
 		_, err := startNode(t.Context(), testNodeConfig(t, &fakeClock{}), func(engineConfig) (engine, error) {

@@ -330,7 +330,7 @@ Implementation (KR-143, `sync/peer/control.go`). The node reaches the server in 
 
 The list is complete by rule. A request that is missing from it gets HTTP 404 and is logged, so a test of real nodes shows it. The list comes from general knowledge of the control protocol and from the tests that run `tsnet` v1.106.8 (B-03).
 
-**N-42** One function opens every connection to the ordinary network, both those of `tsnet` and those that `peer` opens itself (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off. The paragraph after Table 12 says which connections of `tsnet` the function covers now.
+**N-42** One function, `netPolicy.dial`, opens the connections to the ordinary network that `tsnet` makes through its `SystemDial` hook. It is also the function that `peer` will use for the connections it opens itself, which are not built yet (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off. The paragraphs after Table 12 say which connections of `tsnet` the function covers now, and which it does not.
 
 Table 12. Destinations allowed by the function of N-42.
 
@@ -346,7 +346,7 @@ Table 12. Destinations allowed by the function of N-42.
 
 A tunnel address is dialled only after the device record has been loaded. Until then the call waits. It never goes to the ordinary network.
 
-Implementation (KR-143, `sync/peer/netpolicy.go` and `sync/peer/engine.go`). The one function is `netPolicy.dial`. `tsnet` reaches it through its `SystemDial` hook, for each host-network dial except the control address. The hook asks the policy with the purpose of a relay, so only relays of the list pass there. Device addresses, the list address, multicast and the router are refused on that hook. Tunnel addresses are refused everywhere. The engine dials tunnel addresses with the netstack dialer, and it refuses any address outside `fd7a:115c:a1e0::/48` before it dials.
+Implementation (KR-143, `sync/peer/netpolicy.go` and `sync/peer/engine.go`). The one function is `netPolicy.dial`. `tsnet` reaches it through its `SystemDial` hook, which calls `systemDial` in `engine.go`. That method sends the control address to the control server, and every other host-network dial to `netPolicy.dial`. The hook asks the policy with the purpose of a relay, so only relays of the list pass there. Device addresses, the list address, multicast and the router are refused on that hook, because the hook never asks for those purposes; the rules for them are tested on the function in `netpolicy_test.go`. Tunnel addresses are refused by the function for every purpose. The engine dials tunnel addresses with the netstack dialer, and it refuses any address outside `fd7a:115c:a1e0::/48` before it dials.
 
 The `SystemDial` doc comment of `tsnet` v1.106.8 says that DERP and WireGuard traffic does not use this hook. No other public hook for the UDP sockets was found (B-07). For those connections the destinations are limited only by what the control server gives the node: the relays of the list, the device addresses, no default relays, and the features of Table 11 switched off. So Table 12 is not fully enforced for `tsnet`. GAP-57 records this.
 
@@ -448,7 +448,7 @@ Table 15. Assumptions that have not been verified. Each choice is behind the set
 | B-03 | The requests of Table 11 are all that the node makes, and the keep-alive of 50 s works | KR-007, tests of KR-143 | Joining or the control channel fails. A request that is missing from the list gets HTTP 404 | Partly verified. `TestEnginesConnect`: the node asked only for the four paths of Table 11, and each was asked at least once. Not verified: the keep-alive as `tsnet` sends it, and logout at close |
 | B-04 | The node reports a discovery key that other devices need | KR-007, tests of KR-143 | The devices cannot find each other's node | Partly verified. `TestEnginesConnect` and `TestNodesConnect`: the nodes report their discovery keys and connect. Not verified: whether the path is direct or through a relay. `TestNodesConnectThroughRelay` does not record the path |
 | B-05 | A tunnel works with IPv6 only and with the addresses of N-03 | KR-007, tests of KR-143 | The addressing of section 1 changes | Partly verified. `TestNodesConnect` and `TestEnginesConnect` exchange data on the IPv6 address of N-03. `TestControlFirstAnswerHoldsOwnNodeDevicesAndFilter`: the control server sends no IPv4 address. Not verified: that `tsnet` adds no IPv4 address itself |
-| B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change | Not verified. All tests use one region with one relay |
+| B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change | Not verified. `TestNodesConnectThroughRelay` and `TestEnginesConnect` use one region with one relay. The order of regions and the home region of another device are not tested |
 | B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 | Some connection bypasses the limit on destinations | Not confirmed. The `SystemDial` doc comment says that DERP and WireGuard do not use it, and no other public hook was found. `TestOrdinaryNetworkDestinations` (Linux amd64 only) passed, and every recorded destination was allowed. Not verified on macOS and Windows |
 | B-08 | The relays accept the app, the 256 KiB/s limit and the waits of N-46 | KR-008, deferred | The settings change. The fallback of N-50 is used | Not run. KR-008 is deferred |
 | B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes | Not verified |
@@ -544,4 +544,12 @@ Checks against related stories:
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
-The tests of KR-143 in `sync/peer` check the obligations N-03, N-05, N-25, N-41 and N-42 and the settings of Table 13. The integration tests named in Table 15 run real nodes. Table 15 gives the result for each assumption. The rest of this document is not tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
+The tests of KR-143 in `sync/peer` check these obligations, in part:
+
+- N-03 (tunnel address): the vector `tunnel-address` and the IPv6 addresses of the nodes in `TestNodesConnect`.
+- N-05 (ports): the packet filter per access in `TestControlFilterPerAccess`, and the port rules of `Dial` and `Listen` in `node_test.go`.
+- N-25 (removed device): only the removal of a device from the node, the one recovery connection and `RecoveryWait`, in `node_test.go` and `TestRemovedDevice`. The rest of N-25 is not built. `sync/peer` has no introduction exchange, no signature check of an introduction, no `REMOVAL` message and no recovery attachment.
+- N-41 (control server): the requests of Table 11 and the limits, in `control_test.go`, and the paths that the nodes ask for in `TestEnginesConnect`.
+- N-42 (destinations): the policy function and the `SystemDial` hook. The traced test `TestOrdinaryNetworkDestinations` covers Linux amd64 only. DERP, WireGuard and UDP are not covered (B-07).
+
+The settings of Table 13 are checked against this document by `sync/peer/settings_spec_test.go`. The integration tests named in Table 15 run real nodes. Table 15 gives the result for each assumption. Every other obligation of this document is not built or not tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.

@@ -457,7 +457,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-52 | Needs an owner action | KR-065, KR-135, KR-142 |
 | GAP-53 | Accepted limit | KR-076, KR-086, KR-105, KR-116, KR-117, KR-118 |
 | GAP-54 | Rule fixed, work planned | KR-122, KR-141 |
-| GAP-55 | Rule fixed, built in part (KR-143) | KR-007, KR-024, KR-143 |
+| GAP-55 | Rule fixed, built (KR-143) | KR-007, KR-024, KR-143 |
 | GAP-56 | Rule fixed, work planned | KR-024, KR-144 |
 | GAP-57 | Rule fixed, built in part (KR-143) | KR-024, KR-143 |
 

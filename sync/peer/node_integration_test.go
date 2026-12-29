@@ -3,11 +3,14 @@
 package peer
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,8 +19,8 @@ import (
 	"time"
 )
 
-// deviceIdentity returns the identity of a new device with its own store. Each device
-// makes its own network key pair (N-01), so the devices of one group differ in their keys.
+// deviceIdentity returns the identity of a new device of a group, with its own store.
+// Each identity makes its own network key pair (N-01).
 func deviceIdentity(t *testing.T) *Identity {
 	t.Helper()
 	id, err := Create(t.Context(), newMemoryStore(), 1)
@@ -27,11 +30,10 @@ func deviceIdentity(t *testing.T) *Identity {
 	return id
 }
 
-// startIntegrationNode starts a node of the identity, with the relays and the log of the test.
-// The node stops at the end of the test. It returns the node and its folder.
-func startIntegrationNode(t *testing.T, id *Identity, relays []RelayRegion, logs *syncBuffer) (*Node, string) {
+// startNodeIn starts a node of the identity in the folder dir, with the relays and the
+// log of the test. The node stops at the end of the test.
+func startNodeIn(t *testing.T, dir string, id *Identity, relays []RelayRegion, logs *syncBuffer) *Node {
 	t.Helper()
-	dir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -46,7 +48,13 @@ func startIntegrationNode(t *testing.T, id *Identity, relays []RelayRegion, logs
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
-	return n, dir
+	return n
+}
+
+// startIntegrationNode starts a node of the identity in a new folder.
+func startIntegrationNode(t *testing.T, id *Identity, relays []RelayRegion, logs *syncBuffer) *Node {
+	t.Helper()
+	return startNodeIn(t, t.TempDir(), id, relays, logs)
 }
 
 // nodeLocal waits until the node reports its discovery key and its home region.
@@ -67,9 +75,9 @@ func nodeLocal(t *testing.T, n *Node) Local {
 	}
 }
 
-// deviceOf returns the record of the device of id as the other nodes need it.
-// Addresses are included only when withAddresses is set; without them the peers
-// reach the device through the relay.
+// deviceOf returns the record of the device of id as the other nodes need it, as a
+// member. Addresses are included only when withAddresses is set; without them the
+// peers reach the device through the relay.
 func deviceOf(id *Identity, l Local, withAddresses bool) Device {
 	var netKey [32]byte
 	copy(netKey[:], id.PublicKey(KeyNetwork))
@@ -86,10 +94,30 @@ func deviceOf(id *Identity, l Local, withAddresses bool) Device {
 	return d
 }
 
-// acceptAll listens on the session port of the node and closes every connection until the test ends.
-func acceptAll(t *testing.T, n *Node) {
+// connectPair starts two nodes of one group, gives each the other device, and returns
+// the nodes with their identities. The lists hold the addresses only when withAddresses is set.
+func connectPair(t *testing.T, relays []RelayRegion, withAddresses bool, logs *syncBuffer) (a, b *Node, ida, idb *Identity) {
 	t.Helper()
-	ln, err := n.Listen(SessionPort)
+	ida, idb = deviceIdentity(t), deviceIdentity(t)
+	a = startIntegrationNode(t, ida, relays, logs)
+	b = startIntegrationNode(t, idb, relays, logs)
+	la, lb := nodeLocal(t, a), nodeLocal(t, b)
+	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
+	defer cancel()
+	if err := a.SetDevices(ctx, []Device{deviceOf(idb, lb, withAddresses)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetDevices(ctx, []Device{deviceOf(ida, la, withAddresses)}); err != nil {
+		t.Fatal(err)
+	}
+	return a, b, ida, idb
+}
+
+// serve listens on the port of n and gives each accepted connection to handle, in its
+// own goroutine. The listener closes at the end of the test.
+func serve(t *testing.T, n *Node, port uint16, handle func(net.Conn)) {
+	t.Helper()
+	ln, err := n.Listen(port)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,49 +128,33 @@ func acceptAll(t *testing.T, n *Node) {
 			if err != nil {
 				return
 			}
-			_ = c.Close()
+			go handle(c)
 		}
 	}()
 }
 
-// exchangeNodes dials the session port of to from from and sends "ping" that must
-// get "pong" back. The serving side is the listener of to.
-func exchangeNodes(t *testing.T, from, to *Node) {
-	t.Helper()
-	ln, err := to.Listen(SessionPort)
-	if err != nil {
-		t.Fatal(err)
+// answerPing reads "ping" and answers "pong". Any other first message gets no answer.
+// The connection closes at the end.
+func answerPing(c net.Conn) {
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(integrationTimeout))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "ping" {
+		return
 	}
-	defer ln.Close()
-	served := make(chan error, 1)
-	go func() {
-		c, err := ln.Accept()
-		if err != nil {
-			served <- err
-			return
-		}
-		defer c.Close()
-		_ = c.SetDeadline(time.Now().Add(integrationTimeout))
-		buf := make([]byte, 4)
-		if _, err := io.ReadFull(c, buf); err != nil {
-			served <- err
-			return
-		}
-		if string(buf) != "ping" {
-			served <- errors.New("serving side got the wrong text")
-			return
-		}
-		_, err = c.Write([]byte("pong"))
-		served <- err
-	}()
+	_, _ = c.Write([]byte("pong"))
+}
 
+// pingPong dials the port of the device to from from, sends "ping" and expects "pong".
+func pingPong(t *testing.T, from *Node, to DeviceID, port uint16) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
-	conn, err := from.Dial(ctx, to.id, SessionPort)
+	conn, err := from.Dial(ctx, to, port)
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatalf("dial port %d: %v", port, err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(integrationTimeout))
 	if _, err := conn.Write([]byte("ping")); err != nil {
 		t.Fatalf("write: %v", err)
@@ -154,44 +166,93 @@ func exchangeNodes(t *testing.T, from, to *Node) {
 	if string(reply) != "pong" {
 		t.Fatalf("reply %q, want pong", reply)
 	}
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("serving side: %v", err)
-		}
-	case <-time.After(integrationTimeout):
-		t.Fatal("serving side did not finish")
+}
+
+// expectRefused checks that a connection from from to the port of to carries no data.
+// The dial may fail, or the connection may end at once with an error that is not a
+// timeout. wait bounds the dial and the reads.
+func expectRefused(t *testing.T, from *Node, to DeviceID, port uint16, wait time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
+	defer cancel()
+	conn, err := from.Dial(ctx, to, port)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(wait))
+	_, _ = conn.Write([]byte("ping"))
+	reply := make([]byte, 4)
+	_, err = io.ReadFull(conn, reply)
+	switch {
+	case err == nil:
+		t.Fatalf("the device was served on port %d: got %q", port, reply)
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		t.Fatalf("the connection to port %d hangs; it should end", port)
 	}
 }
 
-// connectPair starts two nodes of one group and lists each other.
-func connectPair(t *testing.T, relays []RelayRegion, withAddresses bool, logs *syncBuffer) (a, b *Node, aDir, bDir string) {
+// expectEnded checks that the connection ends before deadline: Read and Write fail
+// with an error that is not a timeout.
+func expectEnded(t *testing.T, c net.Conn, deadline time.Time) {
 	t.Helper()
-	ida := deviceIdentity(t)
-	idb := deviceIdentity(t)
-	a, aDir = startIntegrationNode(t, ida, relays, logs)
-	b, bDir = startIntegrationNode(t, idb, relays, logs)
-	la := nodeLocal(t, a)
-	lb := nodeLocal(t, b)
-	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
-	defer cancel()
-	if err := a.SetDevices(ctx, []Device{deviceOf(idb, lb, withAddresses)}); err != nil {
-		t.Fatal(err)
+	_ = c.SetReadDeadline(deadline)
+	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read: %v; want the connection to end before %v", err, deadline)
 	}
-	if err := b.SetDevices(ctx, []Device{deviceOf(ida, la, withAddresses)}); err != nil {
-		t.Fatal(err)
+	_ = c.SetWriteDeadline(deadline)
+	for range 1000 {
+		if _, err := c.Write([]byte("x")); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("write still works before %v", deadline)
+			}
+			return
+		}
 	}
-	return a, b, aDir, bDir
+	t.Fatal("writes still succeed after 1000 bytes; the connection did not end")
+}
+
+// expectReadEnds checks that a read of c ends before deadline, and not by the deadline.
+func expectReadEnds(t *testing.T, c net.Conn, deadline time.Time) {
+	t.Helper()
+	_ = c.SetReadDeadline(deadline)
+	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read: %v; want the connection to end before %v", err, deadline)
+	}
+}
+
+// waitUntil polls cond until it holds. It fails the test when integrationTimeout passes first.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	timer := time.NewTimer(integrationTimeout)
+	defer timer.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case <-timer.C:
+			t.Fatalf("%s did not happen within %v", what, integrationTimeout)
+		case <-tick.C:
+		}
+	}
 }
 
 // TestNodesConnect runs two nodes of one group through the test relay, with their
-// addresses in the lists, and sends data both ways on the session port.
+// addresses in the lists, and sends data both ways on the session port. A member
+// reaches only the session port, so the join port refuses it.
 func TestNodesConnect(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, true, logs)
-	exchangeNodes(t, a, b)
-	exchangeNodes(t, b, a)
+	serve(t, a, SessionPort, answerPing)
+	serve(t, b, SessionPort, answerPing)
+	serve(t, b, JoinPort, answerPing)
+	pingPong(t, a, b.id, SessionPort)
+	pingPong(t, b, a.id, SessionPort)
+	expectRefused(t, a, b.id, JoinPort, 5*time.Second)
 }
 
 // TestNodesConnectThroughRelay runs the same check with the addresses left out of the
@@ -200,52 +261,110 @@ func TestNodesConnectThroughRelay(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, false, logs)
-	exchangeNodes(t, a, b)
-	exchangeNodes(t, b, a)
+	serve(t, a, SessionPort, answerPing)
+	serve(t, b, SessionPort, answerPing)
+	pingPong(t, a, b.id, SessionPort)
+	pingPong(t, b, a.id, SessionPort)
 }
 
-// TestTwoGroupsAreSeparate checks that a node of one group does not reach a node of another group.
+// TestTwoGroupsAreSeparate checks two groups on one device. The device holds one
+// identity per group, with its own store, network key and folder. A device of group 2
+// that holds the record of the node of group 1 cannot connect to it.
 func TestTwoGroupsAreSeparate(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
-	ida := deviceIdentity(t)
-	idb := deviceIdentity(t)
-	other := deviceIdentity(t)
+	group1 := deviceIdentity(t) // the device in group 1
+	group2 := deviceIdentity(t) // the same device in group 2
+	member := deviceIdentity(t) // another device of group 1
+	outsider := deviceIdentity(t)
+	shared := t.TempDir()
+	n1 := startNodeIn(t, shared, group1, relays, logs)
+	n2 := startNodeIn(t, shared, group2, relays, logs)
+	nm := startIntegrationNode(t, member, relays, logs)
+	nx := startIntegrationNode(t, outsider, relays, logs)
+	l1, l2 := nodeLocal(t, n1), nodeLocal(t, n2)
+	lm, lx := nodeLocal(t, nm), nodeLocal(t, nx)
 
-	a, _ := startIntegrationNode(t, ida, relays, logs)
-	b, _ := startIntegrationNode(t, idb, relays, logs)
-	x, _ := startIntegrationNode(t, other, relays, logs)
-	la, lb, lx := nodeLocal(t, a), nodeLocal(t, b), nodeLocal(t, x)
+	k1, k2 := group1.PublicKey(KeyNetwork), group2.PublicKey(KeyNetwork)
+	if bytes.Equal(k1, k2) {
+		t.Fatal("the two groups share a network key")
+	}
+	if n1.Address() == n2.Address() {
+		t.Fatalf("the two groups share the tunnel address %v", n1.Address())
+	}
+	// Each group has its own folder, named by its own key (N-01).
+	want := map[string]bool{
+		nodeDirPrefix + hex.EncodeToString(k1[:nodeDirKeyBytes]): true,
+		nodeDirPrefix + hex.EncodeToString(k2[:nodeDirKeyBytes]): true,
+	}
+	entries, err := os.ReadDir(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("the shared folder holds %d entries, want %d node folders", len(entries), len(want))
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !want[e.Name()] {
+			t.Fatalf("unexpected entry %q in the shared folder", e.Name())
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
-	if err := a.SetDevices(ctx, []Device{deviceOf(idb, lb, true), deviceOf(other, lx, true)}); err != nil {
+	if err := n1.SetDevices(ctx, []Device{deviceOf(member, lm, true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetDevices(ctx, []Device{deviceOf(ida, la, true)}); err != nil {
+	if err := nm.SetDevices(ctx, []Device{deviceOf(group1, l1, true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.SetDevices(ctx, []Device{deviceOf(ida, la, true)}); err != nil {
+	if err := n2.SetDevices(ctx, []Device{deviceOf(outsider, lx, true)}); err != nil {
 		t.Fatal(err)
 	}
-	exchangeNodes(t, a, b)
+	// The outsider holds the record of its own group and the record of the node of group 1.
+	if err := nx.SetDevices(ctx, []Device{deviceOf(group2, l2, true), deviceOf(group1, l1, true)}); err != nil {
+		t.Fatal(err)
+	}
+	serve(t, n1, SessionPort, answerPing)
+	serve(t, n2, SessionPort, answerPing)
 
-	short, stop := context.WithTimeout(t.Context(), 10*time.Second)
-	defer stop()
-	if _, err := a.Dial(short, other.DeviceID(), SessionPort); err == nil {
-		t.Fatal("node reached a device of another group")
-	}
+	// Positive controls: each group reaches its own nodes.
+	pingPong(t, nm, n1.id, SessionPort)
+	pingPong(t, nx, n2.id, SessionPort)
+	// The attack: a device of group 2 holding the record of the node of group 1.
+	expectRefused(t, nx, n1.id, SessionPort, 10*time.Second)
+	// The node of group 2 does not list the node of group 1, so it cannot reach it.
+	expectRefused(t, n2, n1.id, SessionPort, 5*time.Second)
 }
 
-// TestRemovedDevice removes a connected device from the list. Its open connection
-// must end within RemovalClose, the device must not be served after that, and it
-// must not reach the node any more.
+// holdOrAnswer answers "ping". For "hold" it passes the connection to held and leaves it open.
+func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
+	_ = c.SetDeadline(time.Now().Add(integrationTimeout))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(c, buf); err != nil {
+		_ = c.Close()
+		return
+	}
+	if string(buf) == "hold" {
+		held <- c
+		return
+	}
+	_, _ = c.Write([]byte("pong"))
+	_ = c.Close()
+}
+
+// TestRemovedDevice removes a connected device from the list. Its open connection must
+// end within RemovalClose for Read and Write, and new connections are refused in both
+// directions. Given back as a recovery device, it gets exactly one connection (N-25).
 func TestRemovedDevice(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
-	a, b, _, _ := connectPair(t, relays, true, logs)
-	exchangeNodes(t, a, b)
-	acceptAll(t, b)
+	a, b, _, idb := connectPair(t, relays, true, logs)
+	held := make(chan net.Conn, 1)
+	serve(t, b, SessionPort, func(c net.Conn) { holdOrAnswer(c, held) })
+	serve(t, a, SessionPort, answerPing)
+	pingPong(t, a, b.id, SessionPort)
+	pingPong(t, b, a.id, SessionPort)
 
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
@@ -253,38 +372,60 @@ func TestRemovedDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer open.Close()
+	defer func() { _ = open.Close() }()
+	if _, err := open.Write([]byte("hold")); err != nil {
+		t.Fatal(err)
+	}
+	var heldB net.Conn
+	select {
+	case heldB = <-held:
+	case <-ctx.Done():
+		t.Fatal("b did not take the open connection")
+	}
+	defer func() { _ = heldB.Close() }()
 
+	start := time.Now()
 	if err := a.SetDevices(ctx, nil); err != nil {
 		t.Fatalf("removal did not finish: %v", err)
 	}
-	_ = open.SetReadDeadline(time.Now().Add(integrationTimeout))
-	if _, err := open.Read(make([]byte, 1)); err == nil {
-		t.Fatal("connection to the removed device is still open")
+	deadline := start.Add(DefaultSettings().RemovalClose)
+	// The removed side must refuse reads and writes. The other side only sees the end
+	// by its read; its application closes the connection, and writes then fail.
+	expectEnded(t, open, deadline)
+	expectReadEnds(t, heldB, deadline)
+	_ = heldB.Close()
+	if _, err := heldB.Write([]byte("x")); err == nil {
+		t.Fatal("the peer side accepts writes after its application closed the connection")
 	}
 	if served(a, b.id) {
 		t.Fatal("removed device is still served")
 	}
+	expectRefused(t, a, b.id, SessionPort, 5*time.Second)
+	expectRefused(t, b, a.id, SessionPort, 10*time.Second)
 
-	// The removed device keeps its list; the node must still refuse it.
-	short, stop := context.WithTimeout(t.Context(), 10*time.Second)
-	defer stop()
-	if conn, err := b.Dial(short, a.id, SessionPort); err == nil {
-		_ = conn.Close()
-		t.Fatal("removed device reached the node")
+	// The removed device comes back as a recovery device: one connection in total.
+	rec := deviceOf(idb, nodeLocal(t, b), true)
+	rec.Access = AccessRecovery
+	if err := a.SetDevices(ctx, []Device{rec}); err != nil {
+		t.Fatal(err)
 	}
+	pingPong(t, b, a.id, SessionPort)
+	waitUntil(t, "the recovery device is removed after its session", func() bool { return !served(a, b.id) })
+	expectRefused(t, b, a.id, SessionPort, 5*time.Second)
+	expectRefused(t, a, b.id, SessionPort, 5*time.Second)
 }
 
-// TestDialWaitsForDevice starts a dial to a device that is not yet in the list. The dial
-// must wait, and succeed once the list holds the device and the engine loads it.
+// TestDialWaitsForDevice starts a dial before the device is listed. The dial waits, and
+// succeeds once both lists hold the device and the engine loads it. A device that is
+// never listed gives the error of the context.
 func TestDialWaitsForDevice(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
-	ida := deviceIdentity(t)
-	idb := deviceIdentity(t)
-	a, _ := startIntegrationNode(t, ida, relays, logs)
-	b, _ := startIntegrationNode(t, idb, relays, logs)
-	acceptAll(t, b)
+	ida, idb := deviceIdentity(t), deviceIdentity(t)
+	idc := deviceIdentity(t)
+	a := startIntegrationNode(t, ida, relays, logs)
+	b := startIntegrationNode(t, idb, relays, logs)
+	serve(t, b, SessionPort, answerPing)
 	la, lb := nodeLocal(t, a), nodeLocal(t, b)
 
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
@@ -306,13 +447,63 @@ func TestDialWaitsForDevice(t *testing.T) {
 	if err := <-result; err != nil {
 		t.Fatalf("dial that waited for the device: %v", err)
 	}
+
+	short, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	_, err := a.Dial(short, idc.DeviceID(), SessionPort)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial of an unlisted device: %v; want the error of the context", err)
+	}
 }
 
-// TestCancelStopsNode cancels the context of a running node. The node must stop
-// within NodeStop, and no goroutine of the peer package may remain.
+// openSockets counts the socket descriptors of this process. It returns -1 outside
+// Linux, where /proc does not show them.
+func openSockets(t *testing.T) int {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return -1
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
+		if err == nil && strings.HasPrefix(target, "socket:") {
+			n++
+		}
+	}
+	return n
+}
+
+// tailnetGoroutines returns the stacks of the goroutines that have a frame of
+// tailscale.com or of this package, except the goroutines of tests.
+func tailnetGoroutines() []string {
+	buf := make([]byte, 1<<22)
+	buf = buf[:runtime.Stack(buf, true)]
+	var out []string
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if !strings.Contains(g, "tailscale.com/") && !strings.Contains(g, "krypton/sync/peer.") {
+			continue
+		}
+		if strings.Contains(g, "testing.tRunner") {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+// TestCancelStopsNode cancels the context of a running node. The node must stop within
+// NodeStop. Afterwards the goroutines with a frame of tailscale.com or of this package
+// and, on Linux, the socket descriptors are no more than before the start.
 func TestCancelStopsNode(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
+	goroutinesBefore := len(tailnetGoroutines())
+	socketsBefore := openSockets(t)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n, err := StartNode(ctx, NodeConfig{
@@ -333,57 +524,53 @@ func TestCancelStopsNode(t *testing.T) {
 	case <-deadline.C:
 		t.Fatal("node did not stop within NodeStop")
 	}
-	waitNoPeerGoroutine(t)
-}
 
-// waitNoPeerGoroutine polls until no goroutine that runs code of this package is left,
-// apart from the goroutines of tests. It stops at integrationTimeout.
-func waitNoPeerGoroutine(t *testing.T) {
-	t.Helper()
-	deadline := time.NewTimer(integrationTimeout)
-	defer deadline.Stop()
-	tick := time.NewTicker(50 * time.Millisecond)
+	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		left := peerGoroutines()
-		if left == "" {
+		goroutines := tailnetGoroutines()
+		sockets := openSockets(t)
+		if len(goroutines) <= goroutinesBefore && (socketsBefore < 0 || sockets <= socketsBefore) {
 			return
 		}
 		select {
 		case <-deadline.C:
-			t.Fatalf("goroutines of the peer package remain after the stop:\n%s", left)
+			t.Fatalf("after the stop: %d goroutines and %d sockets; before the start: %d and %d\n%s",
+				len(goroutines), sockets, goroutinesBefore, socketsBefore, strings.Join(goroutines, "\n\n"))
 		case <-tick.C:
 		}
 	}
 }
 
-// peerGoroutines returns the stacks of the goroutines that run code of this package,
-// except the goroutines of tests and of this check. It returns "" when there are none.
-func peerGoroutines() string {
-	buf := make([]byte, 1<<20)
-	buf = buf[:runtime.Stack(buf, true)]
-	var out []string
-	for _, g := range strings.Split(string(buf), "\n\n") {
-		if !strings.Contains(g, "krypton/sync/peer.") {
-			continue
-		}
-		if strings.Contains(g, "testing.tRunner") || strings.Contains(g, "peerGoroutines") {
-			continue
-		}
-		out = append(out, g)
+// secretEncodings returns the forms of a secret that a leak could take: the raw bytes, hex in
+// both cases, the four base64 encodings, and the privkey: form of Tailscale.
+func secretEncodings(secret []byte) [][]byte {
+	h := hex.EncodeToString(secret)
+	texts := []string{
+		h,
+		strings.ToUpper(h),
+		"privkey:" + h,
+		base64.StdEncoding.EncodeToString(secret),
+		base64.RawStdEncoding.EncodeToString(secret),
+		base64.URLEncoding.EncodeToString(secret),
+		base64.RawURLEncoding.EncodeToString(secret),
 	}
-	return strings.Join(out, "\n\n")
+	forms := [][]byte{bytes.Clone(secret)}
+	for _, s := range texts {
+		forms = append(forms, []byte(s))
+	}
+	return forms
 }
 
-// TestNoKeyInLogsOrFiles checks that the network secret appears neither in the
-// logs of the nodes nor in any file of their folders.
+// TestNoKeyInLogsOrFiles checks that the network secrets of both nodes appear neither in
+// the logs of the nodes nor in any file of their folders, in any of the forms of secretEncodings.
 func TestNoKeyInLogsOrFiles(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
-	ida := deviceIdentity(t)
-	idb := deviceIdentity(t)
-	a, aDir := startIntegrationNode(t, ida, relays, logs)
-	b, bDir := startIntegrationNode(t, idb, relays, logs)
+	ida, idb := deviceIdentity(t), deviceIdentity(t)
+	aDir, bDir := t.TempDir(), t.TempDir()
+	a := startNodeIn(t, aDir, ida, relays, logs)
+	b := startNodeIn(t, bDir, idb, relays, logs)
 	la, lb := nodeLocal(t, a), nodeLocal(t, b)
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
@@ -393,16 +580,24 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 	if err := b.SetDevices(ctx, []Device{deviceOf(ida, la, true)}); err != nil {
 		t.Fatal(err)
 	}
-	exchangeNodes(t, a, b)
+	serve(t, b, SessionPort, answerPing)
+	pingPong(t, a, b.id, SessionPort)
 
-	secret, err := ida.networkKey(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	var forms [][]byte
+	for _, id := range []*Identity{ida, idb} {
+		secret, err := id.networkKey(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		forms = append(forms, secretEncodings(secret)...)
+		clear(secret)
 	}
-	forms := [][]byte{secret, []byte(hex.EncodeToString(secret)), []byte(strings.ToUpper(hex.EncodeToString(secret)))}
+	if logs.String() == "" {
+		t.Fatal("the nodes logged nothing; the check would prove nothing")
+	}
 	for _, form := range forms {
-		if strings.Contains(logs.String(), string(form)) {
-			t.Fatal("the network secret appears in the logs")
+		if bytes.Contains([]byte(logs.String()), form) {
+			t.Fatal("a network secret appears in the logs")
 		}
 	}
 	for _, dir := range []string{aDir, bDir} {
@@ -415,8 +610,8 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 				return err
 			}
 			for _, form := range forms {
-				if len(form) > 0 && strings.Contains(string(data), string(form)) {
-					t.Errorf("the network secret appears in file %s", filepath.Base(path))
+				if len(form) > 0 && bytes.Contains(data, form) {
+					t.Errorf("a network secret appears in file %s", filepath.Base(path))
 				}
 			}
 			return nil
@@ -427,12 +622,18 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 	}
 }
 
-// TestNodeRefusesTailscaleServers checks that a running node does not reach the servers of Tailscale.
+// TestNodeRefusesTailscaleServers checks that a running node does not reach the servers
+// of Tailscale: the control server and the log servers are refused with an error.
 func TestNodeRefusesTailscaleServers(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
-	n, _ := startIntegrationNode(t, deviceIdentity(t), relays, logs)
-	for _, addr := range []string{"controlplane.tailscale.com:443", "log.tailscale.io:443", "login.tailscale.com:443"} {
+	n := startIntegrationNode(t, deviceIdentity(t), relays, logs)
+	for _, addr := range []string{
+		"controlplane.tailscale.com:443",
+		"login.tailscale.com:443",
+		"log.tailscale.com:443",
+		"log.tailscale.io:443",
+	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		_, err := n.policy.dial(ctx, purposeDevice, "tcp", addr)
 		cancel()

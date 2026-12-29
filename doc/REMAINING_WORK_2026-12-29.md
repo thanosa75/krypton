@@ -13,12 +13,11 @@ The push gate and CI are in place. The first module, `sync/`, holds the identity
 
 | No. | Item | Story |
 |---|---|---|
-| 6 | Run vet, lint and tests on macOS and Windows. The job `desktop` in `ci.yml` runs the integration tests of the node on both systems; it is set up and has not run. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
+| 6 | Run vet, lint and tests on macOS and Windows. The job `desktop` in `ci.yml` is set up to run the integration tests of `peer` on both systems; it has not run, so no result exists. The rest is open: vet and lint on both systems, and the gate on them. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
 | 7 | Set the version constant and its rule | KR-065 |
 | 8 | Fill `WEB_DIRS`, and add the web build to `GEN` in the Makefile if Go embeds its output | KR-065 |
 | 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
 | 16 | After all remaining devices have confirmed a new key, a removed device can no longer get the notice, so its app does not learn that it should delete its data. KR-038 criterion 2 needs this limit in its text, or the group must keep a notice address longer than Q-24 allows. [PEER_SPEC.md](PEER_SPEC.md) P-40 names the limit | KR-038 |
-| 17 | Check the list of requests to the control server, the discovery key and the use of several regions against the pinned `tsnet` version. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) was written without reading that source | KR-143 |
 | 18 | Change the criteria of KR-071 (4), KR-072 (1) and KR-073 (1), which name only the transport key and the session part as available while locked. The network key and receiving key 1 belong there too (VD-49). The interface `Store` is declared in `peer` and implemented by the core. Also run the tests of the store in memory of KR-027 against each implementation | KR-071, KR-072, KR-073 |
 | 19 | Check the 50 s keep-alive that `tsnet` sends to the control server, which the tests did not reach, and logout at close. Both are open in the notes of `sync/peer/engine.go` (B-03) | none |
 | 20 | Check whether a connection between two nodes goes direct or through a relay. `TestNodesConnectThroughRelay` does not record the path (B-04) | none |

@@ -18,4 +18,4 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published, with no session protocol yet. `make ci` checks
   its dependencies and its builds for macOS and Windows.
 - `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.
-- `peer` starts a network node for each group. The node reaches the other devices of the group through the relays of Tailscale, without a Tailscale account, and keeps its control connection in memory.
+- `peer` runs a network node for each group, without a Tailscale account, with a control server inside the app. The control connection stays in memory, and the node uses only the relays that the caller gives it.
