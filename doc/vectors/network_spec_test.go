@@ -185,14 +185,19 @@ func TestSpecFixedValues(t *testing.T) {
 	}
 }
 
-// TestSpecInputLimits checks that the obligations on input from outside state
-// their limits: the size of a relay list, and the size and time of a local
-// exchange connection.
-func TestSpecInputLimits(t *testing.T) {
+// TestSpecInputRules checks that the obligations on input from outside state
+// their limits and checks: the size of a relay list, the size and time of a
+// local exchange connection, and the signature check before a removed device
+// gets an answer.
+func TestSpecInputRules(t *testing.T) {
 	doc := readSpecDoc(t)
-	for _, c := range []struct{ obligation, limit string }{
+	for _, c := range []struct{ obligation, text string }{
 		{"N-20", "65,536 bytes"},
 		{"N-20", "closes after 10 s at the latest"},
+		{"N-24", "**removed** device: it checks the signature"},
+		{"N-25", "verifies the record signature of the `INTRODUCTION` with the transport key that it holds for the removed device"},
+		{"N-25", "If the signature does not fit, or if it holds no such key, it drops the message without an answer (N-21)"},
+		{"N-25", "keeps that transport key at least as long as it keeps the old session part"},
 		{"N-28", "at most 1 MiB (1,048,576 bytes)"},
 	} {
 		_, rest, found := strings.Cut(doc, "**"+c.obligation+"**")
@@ -201,8 +206,8 @@ func TestSpecInputLimits(t *testing.T) {
 			continue
 		}
 		body, _, _ := strings.Cut(rest, "\n**N-")
-		if !strings.Contains(body, c.limit) {
-			t.Errorf("obligation %s does not contain %q", c.obligation, c.limit)
+		if !strings.Contains(body, c.text) {
+			t.Errorf("obligation %s does not contain %q", c.obligation, c.text)
 		}
 	}
 }

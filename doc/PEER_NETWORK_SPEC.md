@@ -195,14 +195,17 @@ A person who holds the code can also occupy the temporary address first. The pro
 4. Then the receiver follows one case:
    - **member** of the group: it checks the signature, applies the record, and answers with `INTRODUCTION_ANSWER`;
    - **unknown** device: it checks the signed addition by the rules of KR-023, then the signature, then it does as for a member;
-   - **removed** device: it follows N-25.
+   - **removed** device: it checks the signature and then answers only with `REMOVAL`, as N-25 sets out.
 5. Only after the checks of the first two cases does the receiver give the device to its node. A removed device is never given to it.
 
 **N-25** Removed device. A removed device is never given to a node, and its open connections end (KR-143 criterion 3). It learns of the removal only through the exchange:
 
 1. It introduces itself at the contact address of the old key number.
-2. An informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds only the signed removal.
-3. The answer holds no network key, no region and no address.
+2. An informed device first verifies the record signature of the `INTRODUCTION` with the transport key that it holds for the removed device, from the earlier member list or a valid signed addition. If the signature does not fit, or if it holds no such key, it drops the message without an answer (N-21). This check applies on a relay and on the local network. The record is not applied.
+3. If the signature fits, an informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds only the signed removal.
+4. The answer holds no network key, no region and no address.
+
+The identifier in a record proves nothing until the signature is checked. Without this check, any holder of the old session part could name a removed device on the local network and receive its signed removal. For this check, the informed device keeps that transport key at least as long as it keeps the old session part.
 
 Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another connection, and to a session that is open when the removal arrives. Rule P-40 of `PEER_SPEC.md` gives the same rule.
 
@@ -503,6 +506,6 @@ Checks against related stories:
 - **KR-047.** Joining from another network (N-07 to N-12, N-23).
 - **KR-048.** Local discovery (section 6). N-37 sends a new announcement after each change of address. Whether that meets the 2-minute limit is decided by the test of KR-048.
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the open points of section 10.
-- **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02).
+- **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
 Nothing in this document has been tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
