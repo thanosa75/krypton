@@ -527,7 +527,7 @@ func (s *controlServer) serveStream(w http.ResponseWriter, r *http.Request, comp
 		s.mu.Unlock()
 	}()
 
-	frame, err := encodeFrame(first, compress, len(first.Peers) == 0)
+	frame, err := encodeMapFrame(first, compress, len(first.Peers) == 0)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -580,7 +580,7 @@ func (s *controlServer) serveStream(w http.ResponseWriter, r *http.Request, comp
 				return
 			}
 		case <-tick:
-			keep, err := encodeFrame(tailcfg.MapResponse{KeepAlive: true}, compress, false)
+			keep, err := encodeMapFrame(tailcfg.MapResponse{KeepAlive: true}, compress, false)
 			if err != nil {
 				return
 			}
@@ -595,10 +595,10 @@ func (s *controlServer) serveStream(w http.ResponseWriter, r *http.Request, comp
 	}
 }
 
-// encodeFrame returns one length-prefixed frame of a MapResponse. When emptyPeers
+// encodeMapFrame returns one length-prefixed frame of a MapResponse. When emptyPeers
 // is set, the Peers field is written as an empty list, so that the node
 // reads it as the whole list and not as unchanged.
-func encodeFrame(resp tailcfg.MapResponse, compress, emptyPeers bool) ([]byte, error) {
+func encodeMapFrame(resp tailcfg.MapResponse, compress, emptyPeers bool) ([]byte, error) {
 	body, err := json.Marshal(resp)
 	if err != nil {
 		return nil, err
@@ -719,7 +719,7 @@ func (s *controlServer) update(relays []NetRelayRegion, devices []NetDevice) err
 	if relaysChanged {
 		resp.DERPMap = derpMap(relays)
 	}
-	frame, err := encodeFrame(resp, s.session.compress, false)
+	frame, err := encodeMapFrame(resp, s.session.compress, false)
 	if err != nil {
 		return fmt.Errorf("encode update: %w", err)
 	}
