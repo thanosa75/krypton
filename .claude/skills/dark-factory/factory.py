@@ -45,6 +45,7 @@ MAX_TICKETS = 5  # at work at once; a ticket that waits for a decision gives its
 MAX_WAITING = 5  # a flow starts nothing new while this many tickets wait for a decision
 MAX_LAUNCHES = 4  # of one ticket by one flow, when its runner dies
 LADDER = ["haiku", "sonnet", "opus"]
+REPAIR = "repair"  # stands for the task of findings that belong to no task of the plan
 CI_JUDGES = ("gate", "push gate", "CI")  # all three run the checks of 'make ci'
 CI_FAILS = 4  # failures of them in a row on sonnet, before a decision is needed
 # role: (first model, most agents at once)
@@ -162,6 +163,7 @@ def new_state():
     return {"run": "", "ticket": "", "title": "", "issue": None, "branch": "", "tree": "", "url": "", "pid": 0,
             "phase": "setup", "phases": {p: {"visits": 0, "seconds": 0, "since": None} for p in PHASES},
             "agents": {}, "ladder": {}, "maps": {}, "plan": None, "built": [], "findings": [], "verified": False,
+            "head": None, "checked": None, "corrected": [],  # last commit, the one the verifiers last read, and the findings since then
             "verdicts": [], "notes": [], "pr": None, "waiting": None, "outcome": None, "status": "",
             "nudges": {}, "cost": 0.0, "started": None, "ended": None, "log": [], "board": None, "paused": None, "halted": False}
 
@@ -170,9 +172,23 @@ def role_of(lane):
     return lane.split("-")[0]
 
 
-def lanes(role):
-    """Lanes with their own count of rejections. All implementers share one, because their work is judged as a whole."""
+def lanes(role, plan):
+    """Lanes with their own count of rejections. Implementers have one for each task, so that only a task whose work is rejected moves up."""
+    if role == "implementer":
+        return [f"{role}-{t['id']}" for t in (plan or {"tasks": []})["tasks"]] + [f"{role}-{REPAIR}"]
     return [f"{role}-{i}" for i in range(1, ROLES[role][1] + 1)] if role in ("explorer", "verifier") else [role]
+
+
+def assign(findings, plan, tree=""):
+    """Gives each finding to the task that owns its file, so that tasks can be corrected at the same time. An empty task means the repair."""
+    tasks, taken, out = (plan or {"tasks": []})["tasks"], {}, []
+    for f in findings:
+        path = re.sub(r"(:\d[\d:-]*)?$", "", re.split(r"[\s,;]", f["file"].strip().strip("`"))[0], count=1).removeprefix(f"{tree}/")
+        task = next((t["id"] for t in tasks if path and owns(t["files"], path)), "")
+        if not task and f["task"] in [t["id"] for t in tasks]:
+            task = taken.setdefault(path, f["task"]) if path else f["task"]  # a file that the plan does not name still gets one owner
+        out.append({**f, "task": task})
+    return out
 
 
 def rung(state, lane):
@@ -258,27 +274,39 @@ def step(s, e):
     elif kind == "map":
         s["maps"][e["lane"]] = e["result"]
     elif kind == "plan":
-        s.update(plan=e["plan"], built=[], verified=False)
+        s.update(plan=e["plan"], built=[], verified=False, checked=None, corrected=[])
         log = f"Plan with {len(e['plan']['tasks'])} tasks: {e['plan']['summary']}"
     elif kind == "verdict":
-        r = s["ladder"][e["lane"]] = dict(rung(s, e["lane"]))
+        found, hit = e["findings"], [e["lane"]]
+        if e["lane"] == "implementer":
+            found = assign(found, s["plan"], s["tree"])
+            hit = lanes("implementer", s["plan"]) if e["approved"] else [f"implementer-{i}" for i in e.get("tasks") or sorted({f["task"] or REPAIR for f in found})]
+            if e["judge"] == "verify":  # 'make ci' passed before it
+                for r in s["ladder"].values():
+                    r["ci_fails"] = 0
         moved = ""
-        if e["approved"]:
-            r.update(rejects=0, ci_fails=0, top_fails=0)
-        else:
-            moved = reject(r, e["lane"], e["judge"])
+        for lane in hit:
+            r = s["ladder"][lane] = dict(rung(s, lane))
+            if e["approved"]:
+                r.update(rejects=0, ci_fails=0, top_fails=0)
+            else:
+                moved += reject(r, lane, e["judge"])
         if role_of(e["lane"]) in ("planner", "implementer"):
-            s["findings"] = [] if e["approved"] else e["findings"]
+            s["findings"] = found
         if e["judge"] == "verify":
-            s["verified"] = e["approved"]
+            s.update(verified=e["approved"], checked=s["head"], corrected=found)
+        elif e["lane"] == "implementer" and e["judge"] != "result check":
+            s["corrected"] = s["corrected"] + found
         s["verdicts"].append({k: e[k] for k in ("t", "judge", "lane", "approved", "findings")})
         log = f"{e['judge']} {'approved' if e['approved'] else 'rejected'} {e['lane']}{moved}"
     elif kind == "conflict":
-        s["findings"] = e["findings"]
+        s["findings"] = assign(e["findings"], s["plan"], s["tree"])
+        s["corrected"] = s["corrected"] + s["findings"]
         log = "Merge conflict with " + BASE
     elif kind == "commit":
         if e["by"] == "implementer":
             s["verified"], s["findings"] = False, []
+        s["head"] = e["sha"]
         log = f"Commit {e['sha'][:9]}: {e['subject']}"
     elif kind == "pr":
         s["pr"] = {"number": e["number"], "url": e["url"]}
@@ -503,7 +531,7 @@ def check_plan(plan):
     most = ROLES["implementer"][1]
     if not 1 <= len(tasks) <= most:
         out.append(finding(f"The plan has {len(tasks)} tasks; it needs 1 to {most}."))
-    if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[a-z0-9-]{1,20}", i) for i in ids) or "repair" in ids:
+    if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[a-z0-9-]{1,20}", i) for i in ids) or REPAIR in ids:
         out.append(finding("Task ids must be unique, 1 to 20 characters of a-z, 0-9 and '-', and not 'repair'."))
     if not SUBJECT.fullmatch(plan["commit_subject"]):
         out.append(finding("commit_subject must be one line such as 'feat: add the sync module', at most 80 characters after the prefix."))
@@ -677,7 +705,7 @@ class Runner(Journal):
         with self.lock:
             s = json.loads(json.dumps({k: v for k, v in self.state.items() if k != "maps"}))
         return {**s, "order": PHASES, "ladder_order": LADDER, "limits": {r: n for r, (_, n) in ROLES.items()}, "flow": flow_url(),
-                "rungs": {r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r)] for r in ROLES}, "others": others(self.run), "steps": progress(s)}
+                "rungs": {r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r, s["plan"])] for r in ROLES}, "others": others(self.run), "steps": progress(s)}
 
     def board(self, status):
         """Shows the status on the project board. The board never holds up the work."""
@@ -724,7 +752,7 @@ class Runner(Journal):
 
     def agent(self, role, lane, label, prompt, task=None):
         """Runs one headless claude process and returns its structured result."""
-        model = rung(self.state, lane if role != "implementer" else "implementer")["model"]
+        model = rung(self.state, lane if role != "implementer" else f"implementer-{task}")["model"]
         cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
                "--strict-mcp-config", "--permission-prompts", "none", "--add-dir", str(self.dir),
                "--json-schema", json.dumps(SCHEMAS[role]), *(WRITE_TOOLS if role == "implementer" else READ_TOOLS)]
@@ -844,8 +872,8 @@ class Runner(Journal):
         text = (HERE / "prompts" / "common.md").read_text() + "\n" + (HERE / "prompts" / f"{name}.md").read_text()
         return re.sub(r"\{\{(\w+)\}\}", lambda m: values[m[1]], text)
 
-    def judge(self, judge, lane, findings):
-        self.emit("verdict", judge=judge, lane=lane, approved=not findings, findings=findings)
+    def judge(self, judge, lane, findings, **more):
+        self.emit("verdict", judge=judge, lane=lane, approved=not findings, findings=findings, **more)
         return not findings
 
     # ---- phases: each returns the next one and can be entered again after a stop
@@ -897,34 +925,35 @@ class Runner(Journal):
 
     def do_implement(self):
         s = self.state
-        if rung(s, "implementer")["exhausted"]:
+        if any(rung(s, lane)["exhausted"] for lane in lanes("implementer", s["plan"])):
             raise Blocked(f"The work was rejected twice in a row on the highest model. Last finding: {self.last_finding()}")
-        tasks = s["plan"]["tasks"]
-        found, ids = s["findings"], {t["id"] for t in tasks}
-        if not found:
-            rounds = waves(tasks, s["built"])
-        elif all(f["task"] in ids for f in found):
-            named = {f["task"] for f in found} | (ids - set(s["built"]))
-            rounds = waves([{**t, "depends_on": [d for d in t["depends_on"] if d in named]} for t in tasks if t["id"] in named], [])
-        else:  # a finding that belongs to no single task: one agent repairs the whole change
-            rounds = [[{"id": "repair", "title": "Repair the change", "instructions": "Correct every finding below.",
-                        "files": sorted({f for t in tasks for f in t["files"]} | {f["file"] for f in found if f["file"]})}]]
-        problems = []
+        tasks, found = s["plan"]["tasks"], s["findings"]
+        ids = {t["id"] for t in tasks}
+        of = lambda f: f["task"] or REPAIR
+        unbuilt = ids - set(s["built"])
+        todo = unbuilt | {of(f) for f in found} - {REPAIR}
+        # The order of tasks matters only while they are built. Corrections run together, because each task has its own files.
+        rounds = waves([{**t, "depends_on": [d for d in t["depends_on"] if d in unbuilt]} for t in tasks if t["id"] in todo], [])
+        if loose := [f for f in found if of(f) == REPAIR]:  # last and alone, because it may change every file
+            rounds.append([{"id": REPAIR, "title": "Repair the change", "instructions": "Correct every finding below.", "depends_on": [],
+                            "files": sorted({f for t in tasks for f in t["files"]} | {f["file"] for f in loose if f["file"]})}])
+        problems, finished = [], set()
 
         def job(slot, t):
-            mine = [f for f in found if f["task"] == t["id"] or t["id"] == "repair"]
-            others = [f for o in tasks if o["id"] != t["id"] for f in o["files"]] if t["id"] != "repair" else []
+            mine = [f for f in found if of(f) == t["id"]]
+            others = [f for o in tasks if o["id"] != t["id"] for f in o["files"]] if t["id"] != REPAIR else []
             try:
                 self.steady("implementer", f"implementer-{slot}", t["title"],
                             self.prompt("implementer", task=json.dumps(t, indent=1, ensure_ascii=False),
                                         others="\n".join(f"- {f}" for f in others) or "None.",
                                         findings=json.dumps(mine, indent=1, ensure_ascii=False) if mine else "None."), task=t["id"])
+                finished.add(t["id"])
             except BadOutput as e:
                 problems.append(finding(f"The implementer {e}.", t["id"] if t["id"] in ids else ""))
         for group in rounds:
             self.together([lambda i=i, t=t: job(i, t) for i, t in enumerate(group, 1)])
             if problems:
-                self.judge("result check", "implementer", found + problems)
+                self.judge("result check", "implementer", [f for f in found if of(f) not in finished] + problems, tasks=sorted({of(f) for f in problems}))
                 return "implement"
         left = [f for f in self.git("diff", "--name-only", "--diff-filter=U").stdout.split("\n") if f and
                 (self.tree / f).exists() and re.search(r"^(<{7}|>{7}) ", (self.tree / f).read_text(errors="replace"), re.M)]
@@ -981,16 +1010,26 @@ class Runner(Journal):
         return "publish" if self.state["verified"] else "verify"
 
     def do_verify(self):
-        planned = [f for t in self.state["plan"]["tasks"] for f in t["files"]]
-        (self.dir / "diff.patch").write_text(self.git("diff", f"origin/{BASE}...HEAD").stdout)
+        """Reads the whole change once. After that, only what was corrected since the verifiers last read it."""
+        s, diff = self.state, self.dir / "diff.patch"
+        planned = [f for t in s["plan"]["tasks"] for f in t["files"]]
         extra = [f for f in self.changed() if not owns(planned, f)]
-        focus = {"verifier-1": "Plan and story: every acceptance criterion and every task of the plan is met by the change, and nothing else was added.",
-                 "verifier-2": "Rules and tests: AGENTS.md is followed, tests fail without the change, no secret or personal data is added, documents agree with the code."}
+        values = {"diff": diff, "gate": self.dir / "gate.log", "extra": "\n".join(f"- {f}" for f in extra) or "None."}
+        if since := s["checked"]:
+            merged = self.git("rev-list", "--merges", f"{since}..HEAD").stdout.strip()
+            only = ["--", *self.changed()] if merged else []  # leaves out what came in from other tickets
+            diff.write_text(self.git("diff", since, "HEAD", *only).stdout)
+            name, values["findings"] = "recheck", json.dumps(s["corrected"], indent=1, ensure_ascii=False) if s["corrected"] else "None."
+            focus = {"verifier-1": "Findings: every finding below is corrected, in the files and not only in words.",
+                     "verifier-2": "Side effects: the corrections break nothing, follow the plan and AGENTS.md, and have tests where they change behaviour."}
+        else:
+            diff.write_text(self.git("diff", f"origin/{BASE}...HEAD").stdout)
+            name = "verifier"
+            focus = {"verifier-1": "Plan and story: every acceptance criterion and every task of the plan is met by the change, and nothing else was added.",
+                     "verifier-2": "Rules and tests: AGENTS.md is followed, tests fail without the change, no secret or personal data is added, documents agree with the code."}
         outs = self.together([lambda lane=lane: self.ask(
-            "verifier", lane, focus[lane].split(":")[0],
-            self.prompt("verifier", focus=focus[lane], diff=self.dir / "diff.patch", gate=self.dir / "gate.log",
-                        extra="\n".join(f"- {f}" for f in extra) or "None."),
-            lambda o: o["approved"] or o["findings"]) for lane in focus])
+            "verifier", lane, ("Corrections, " if since else "") + focus[lane].split(":")[0],
+            self.prompt(name, focus=focus[lane], **values), lambda o: o["approved"] or o["findings"]) for lane in focus])
         ok = self.judge("verify", "implementer", [f for o in outs if not o["approved"] for f in o["findings"]])
         return "publish" if ok else "implement"
 

@@ -112,16 +112,21 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | explore | Maps the code and the rules | 2 explorers, haiku | |
 | plan | 1 to 4 tasks, each with its own files | 1 planner, opus | plan |
 | review | Sanity and feasibility | 1 reviewer, opus | plan |
-| implement | Tasks that do not depend on each other run together | up to 4 implementers, haiku | implement |
+| implement | Tasks that do not depend on each other run together; corrections of different tasks always do | up to 4 implementers, haiku | implement |
 | gate | `make ci`; protected files changed only if the plan names them | none | implement |
-| verify | Change against plan, story and AGENTS.md | 2 verifiers, sonnet | implement |
+| verify | First the whole change against plan, story and AGENTS.md; after a rejection only the corrections | 2 verifiers, sonnet | implement |
 | publish | Takes in `develop`, pushes through the pre-push gate, opens the pull request | none | implement |
 | checks | Waits for the required checks on GitHub, then merges | none | implement |
 
 - **Models.** Two rejections in a row move the rejected role to the next model: haiku, sonnet, opus. An approval sets the count back to zero. Two in a row
-  on opus need a decision. The four implementers share one count, because their work is judged as a whole. For them, opus is limited further: failed checks of
-  `make ci` move them to sonnet at most, and after one correction by opus the next one is on sonnet again. They need a decision after four failed checks in a
-  row on sonnet, or when work of opus is rejected a second time without an approval in between.
+  on opus need a decision. For implementers each task has its own count and starts on haiku, so only a task whose work is rejected moves up. Opus is
+  limited further for them: failed checks of `make ci` move them to sonnet at most, and after one correction by opus the next one is on sonnet again. They
+  need a decision after four failed checks in a row on sonnet, or when work of opus is rejected a second time without an approval in between.
+- **Corrections.** Each finding goes to the task that owns its file, and the tasks are corrected at the same time. Findings that belong to no task, such as the
+  output of a failed `make ci`, go to one repair agent with its own count, which runs after the others.
+- **Later verifications.** After the first verification the verifiers get the open findings and the difference since the commit they last read, also after a
+  conflict or a failed check on GitHub. A fault outside the corrections that the first verification missed is therefore not searched for again. A new
+  plan is verified in full.
 - **Merges.** One ticket at a time is in publish and checks, so each is tested on top of the one merged before it. The repository does not allow GitHub's
   auto-merge, so the runner merges when the checks pass, and only the commit that was checked.
 - **After the merge.** The runner closes the issue of the ticket, unless a manual check is left, and deletes the branch `factory/KR-nnn` on GitHub and here. A branch with

@@ -42,6 +42,7 @@ elif me == "claude":
     role = re.search(r"## Your role: (?:plan )?(\w+)", text)[1]; ticket = re.search(r"takes ticket (KR-\d+)", text)[1]
     model = a[a.index("--model") + 1]; n = bump(f"{ticket}-{role}")
     note(f"{ticket} {role} {model}")
+    if role == "verifier": note(f"{ticket} {'corrections' if 'verifier of corrections' in text else 'whole change'}")
     assert "HERDR_PANE_ID" not in os.environ and "CLAUDECODE" not in os.environ
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "AGENTS.md"}}]}}), flush=True)
     low = ticket.lower(); no = [{"task": "one", "file": f"doc/{low}.md", "problem": "too thin", "fix": "say more"}]
@@ -141,30 +142,30 @@ def plan(*tasks, subject="feat: add a thing"):
 
 class Rules(unittest.TestCase):
     def test_two_rejections_in_a_row_move_up_one_model(self):
-        seen = [f.rung(events(*[verdict(False)] * n), "implementer") for n in range(9)]
+        seen = [f.rung(events(*[verdict(False)] * n), "implementer-repair") for n in range(9)]
         # opus corrects once, then sonnet has two tries again; the second rejection of work of opus needs a decision
         self.assertEqual([r["model"] for r in seen], ["haiku", "haiku", "sonnet", "sonnet", "opus", "sonnet", "sonnet", "opus", "sonnet"])
         self.assertEqual([r["exhausted"] for r in seen], [False] * 8 + [True])
 
     def test_failed_checks_do_not_move_implementers_to_opus(self):
         for judge in ("gate", "push gate", "CI"):
-            seen = [f.rung(events(*[verdict(False, judge=judge)] * n), "implementer") for n in range(7)]
+            seen = [f.rung(events(*[verdict(False, judge=judge)] * n), "implementer-repair") for n in range(7)]
             self.assertEqual([r["model"] for r in seen], ["haiku", "haiku"] + ["sonnet"] * 5)
             self.assertEqual([r["exhausted"] for r in seen], [False] * 6 + [True])
         s = events(*[verdict(False, judge="gate")] * 5, verdict(False), verdict(False, judge="gate"))
-        self.assertEqual((f.rung(s, "implementer")["exhausted"], f.rung(s, "implementer")["model"]), (False, "sonnet"))
+        self.assertEqual((f.rung(s, "implementer-repair")["exhausted"], f.rung(s, "implementer-repair")["model"]), (False, "sonnet"))
         f.step(s, {"t": 9, "seq": 9, "type": "verdict", **verdict(False)[1]})
-        self.assertEqual(f.rung(s, "implementer")["model"], "opus")  # the verifiers rejected work of sonnet twice
+        self.assertEqual(f.rung(s, "implementer-repair")["model"], "opus")  # the verifiers rejected work of sonnet twice
 
     def test_a_decision_gives_implementers_new_tries_on_sonnet(self):
         s = events(*[verdict(False)] * 8)
         f.step(s, {"t": 9, "type": "decision", "choice": "retry", "note": ""})
-        r = f.rung(s, "implementer")
+        r = f.rung(s, "implementer-repair")
         self.assertEqual((r["model"], r["exhausted"], r["top_fails"]), ("sonnet", False, 0))
 
     def test_an_approval_between_rejections_keeps_the_model(self):
         s = events(verdict(False), verdict(True), verdict(False))
-        self.assertEqual(f.rung(s, "implementer"), {"model": "haiku", "rejects": 1, "exhausted": False, "ci_fails": 0, "top_fails": 0})
+        self.assertEqual(f.rung(s, "implementer-repair"), {"model": "haiku", "rejects": 1, "exhausted": False, "ci_fails": 0, "top_fails": 0})
 
     def test_planner_starts_on_the_highest_model_and_then_needs_a_decision(self):
         s = events(verdict(False, "planner"), verdict(False, "planner"))
@@ -190,6 +191,52 @@ class Rules(unittest.TestCase):
         self.assertEqual([p[k] for k in ("setup", "explore", "implement", "verify")], [("past", []), ("past", ["haiku"]), ("here", ["opus", "opus"]), ("next", [])])
         f.step(s, {"t": 9, "type": "paused", "until": 99, "reason": "limit"})
         self.assertEqual(f.progress(s)[f.PHASES.index("implement")]["state"], "paused")
+
+    def test_findings_go_to_the_task_that_owns_the_file(self):
+        p = plan(("a", ["x/"], []), ("b", ["y.go"], ["a"]))
+        given = [f.finding("1", "a", "y.go:12"), f.finding("2", "", "/tree/x/z.go:3-9"), f.finding("3", "b", "new.md"), f.finding("4", "a", "new.md:4"),
+                 f.finding("5", "a"), f.finding("6", "zzz", "other.md"), f.finding("7")]
+        self.assertEqual([x["task"] for x in f.assign(given, p, "/tree")], ["b", "a", "b", "b", "a", "", ""])
+
+    def test_only_the_rejected_task_moves_up(self):
+        no = ("verdict", {"judge": "verify", "lane": "implementer", "approved": False, "findings": [f.finding("no", "a", "x")]})
+        s = events(("plan", {"plan": plan(("a", ["x"], []), ("b", ["y"], []))}), no, no)
+        self.assertEqual([f.rung(s, f"implementer-{i}")["model"] for i in ("a", "b", "repair")], ["sonnet", "haiku", "haiku"])
+
+    def test_later_verifications_get_the_corrections_only(self):
+        commit = lambda c: ("commit", {"by": "implementer", "sha": c * 40, "subject": "x"})
+        p = ("plan", {"plan": plan(("a", ["x"], []))})
+        s = events(p, commit("1"), verdict(False, judge="gate"), commit("2"))
+        self.assertIsNone(s["checked"])  # nobody has read it yet
+        s = events(p, commit("1"), verdict(False), commit("2"), verdict(False, judge="gate"), commit("3"))
+        self.assertEqual((s["checked"], len(s["corrected"]), s["findings"]), ("1" * 40, 2, []))
+        s = events(p, commit("1"), verdict(True), verdict(False, judge="CI"), commit("2"))
+        self.assertEqual((s["checked"], len(s["corrected"]), s["verified"]), ("1" * 40, 1, False))
+        s = events(p, commit("1"), verdict(False), p)
+        self.assertEqual((s["checked"], s["corrected"]), (None, []))
+
+    def test_corrections_run_together_and_the_repair_runs_last(self):
+        order, state = [], events(("plan", {"plan": plan(("a", ["x"], []), ("b", ["y"], ["a"]), ("c", ["z"], ["b"]))}))
+        state.update(built=["a", "b", "c"], findings=[f.finding("1", "a", "x"), f.finding("2", "c", "z"), f.finding("3")])
+        class Stop(Exception):
+            pass
+        class Fake:
+            def together(self, jobs):
+                order.append([])
+                for j in jobs:
+                    j()
+            def steady(self, role, lane, title, prompt, task):
+                order[-1].append((task, prompt))
+            def prompt(self, name, **v):
+                return [x["problem"] for x in json.loads(v["findings"])]
+            def git(self, *a):
+                raise Stop
+        fake = Fake()
+        fake.state = state
+        runner = next(c for c in vars(f).values() if isinstance(c, type) and hasattr(c, "do_implement"))
+        with self.assertRaises(Stop):
+            runner.do_implement(fake)
+        self.assertEqual(order, [[("a", ["1"]), ("c", ["2"])], [("repair", ["3"])]])
 
     def test_same_log_gives_the_same_state(self):
         log = [("phase", {"name": "plan"}), verdict(False), ("phase", {"name": "review"}), ("done", {"outcome": "merged"})]
@@ -370,7 +417,8 @@ class EndToEnd(unittest.TestCase):
         self.until(lambda: self.state("KR-001")["outcome"] and self.state("KR-002")["outcome"])
         one, two = self.state("KR-001"), self.state("KR-002")
         self.assertEqual((one["outcome"], two["outcome"]), ("merged", "merged"))
-        self.assertEqual(one["ladder"]["implementer"]["model"], "sonnet")  # its verifiers rejected twice
+        self.assertEqual(one["ladder"]["implementer-one"]["model"], "sonnet")  # its verifiers rejected twice
+        self.assertNotIn("implementer-two", {k for k, r in one["ladder"].items() if r["model"] != "haiku"})  # nobody rejected its work
         self.assertIn(("CI", False), [(v["judge"], v["approved"]) for v in two["verdicts"]])
 
         show = lambda path: subprocess.run(["git", "show", f"develop:{path}"], cwd=self.w / "origin.git", text=True, capture_output=True).stdout
@@ -380,6 +428,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(list((self.w / "home/trees").iterdir()), [])
         calls = (self.w / "calls.log").read_text()
         self.assertIn("closed issue 1\n", calls)
+        self.assertEqual((calls.count("KR-001 whole change"), calls.count("KR-002 whole change")), (2, 2))  # once, by two verifiers
+        self.assertGreaterEqual(calls.count("KR-001 corrections"), 4)
+        self.assertGreaterEqual(calls.count("KR-002 corrections"), 2)  # after the check that failed on GitHub
         self.assertNotIn("closed issue 2", calls)  # it was closed already
         heads = subprocess.run(["git", "branch", "--format=%(refname:short)"], cwd=self.w / "origin.git", text=True, capture_output=True).stdout
         self.assertEqual(heads.split(), ["develop"])
