@@ -336,8 +336,16 @@ func (w *testWorld) newKeys(number uint32) {
 	for n := range w.vaultKeys {
 		w.messages = append(w.messages, w.message(keyKindVaultKey, n, to))
 	}
-	w.groupKeys[number] = pattern(0x80+byte(len(w.groupKeys)), symmetricKeyLen)
-	w.vaultKeys[vaultNumber] = pattern(0xa0+byte(len(w.vaultKeys)), symmetricKeyLen)
+	// Each new key starts one byte higher than the one before.
+	groupStart, vaultStart := byte(0x80), byte(0xa0)
+	for range w.groupKeys {
+		groupStart++
+	}
+	for range w.vaultKeys {
+		vaultStart++
+	}
+	w.groupKeys[number] = pattern(groupStart, symmetricKeyLen)
+	w.vaultKeys[vaultNumber] = pattern(vaultStart, symmetricKeyLen)
 	w.base.KeyNumber = number
 	w.base.KeyCheck = w.must(keyCheck(w.must(sessionPart(w.groupKeys[number]))))
 	w.base.Vaults = slices.Clone(w.base.Vaults)

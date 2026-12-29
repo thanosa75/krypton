@@ -600,8 +600,11 @@ func invalidExamples(s *scenario) ([]invalidExample, error) {
 			in[i] = v
 		}
 		err := c.check(in)
+		if err == nil {
+			return nil, fmt.Errorf("invalid example %s: accepted, want %s", c.name, c.rule)
+		}
 		if got, ok := refusalOf(err); !ok || got != c.rule {
-			return nil, fmt.Errorf("invalid example %s: got %v, want %s", c.name, err, c.rule)
+			return nil, fmt.Errorf("invalid example %s: want %s: %w", c.name, c.rule, err)
 		}
 		out = append(out, e)
 	}
