@@ -5,7 +5,7 @@
 Krypton is a planned password vault for a home, an office or any other group. Passwords sync between the members' own devices,
 directly or through a relay that carries only encrypted data. The first release is for Mac (Apple Silicon) and Windows. iPhone and iPad follow.
 
-**Status: in design.** The plan is a draft, the screen design is approved, and no application code exists yet. A Go module for the sync packages exists, without protocol code. No release date is set.
+**Status: in design.** The plan is a draft, the screen design is approved, and no application code exists yet. A Go module for the sync packages exists, with the device keys, the joining code, the invitation, the creation of a group and the signed list of members and devices as its first protocol code; it has no sessions or syncing yet. No release date is set.
 
 ## Contents
 
@@ -14,7 +14,7 @@ directly or through a relay that carries only encrypted data. The first release 
 | [doc](doc/README.md) | Plan, requirements, decisions, screens, walkthrough, open gaps, diagrams and user stories |
 | [press-kit](press-kit/README.md) | Logos, app icons, colours, rules for using the logo and facts for the press |
 | [site](site/index.html) | One-page landing page, not published |
-| [sync](#go-module) | Go module with the packages `peer` and `replica`, without protocol code |
+| [sync](#go-module) | Go module with the packages `peer` and `replica`, with the device keys, the joining code, the invitation, the creation of a group and the signed list of members and devices as its first protocol code; no sessions or syncing yet |
 | `dev` | Checks that run before each push and in CI |
 
 Start with these documents:
@@ -55,7 +55,7 @@ The directory `sync/` holds the Go module `github.com/thanosa75/krypton/sync`. O
 
 | Package | Purpose | State |
 |---|---|---|
-| `peer` | Device identity, joining and encrypted sessions between devices | Creates, stores and loads the keys of a device in a group; no sessions or joining yet |
+| `peer` | Device identity, joining and encrypted sessions between devices | Error type, settings, relay list (built-in copy, refresh, another address for each group), keys of a device, creation of a group, joining code, invitation and signed member list; no connections yet |
 | `replica` | Sync of signed records among enrolled devices | Only the package description |
 
 Import a package by its path, for example `github.com/thanosa75/krypton/sync/peer`. No version is published yet (KR-064).

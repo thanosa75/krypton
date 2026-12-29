@@ -11,7 +11,7 @@
 
 ## 0. Scope, status and conventions
 
-This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). Since KR-143, `sync/peer` also runs the network node of each group, with its control server inside the app (N-41), its packet filter (N-05) and its destination policy (N-42). Sessions, joining and the relay order are planned behaviour. The external security review (SEC-V13) follows in phase 5.
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The joining code (N-07 to N-09) and its validity (N-10) are implemented there too (KR-034). The tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16) are implemented in KR-031; sending a record is not. The relay list of N-28, and the check and separate storage of its address (N-29), are implemented too (KR-045, working default VD-52). Taking the address from the signed base and the announcement are not. Since KR-143, `sync/peer` also runs the network node of each group, with its control server inside the app (N-41), its packet filter (N-05) and its destination policy (N-42). The rest, sessions, the joining exchange and the relay order among it, is planned behaviour. The external security review (SEC-V13) follows in phase 5.
 
 - Every number is a proposed value.
 - The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. Table 15 gives the results of the tests of KR-143 for B-03 to B-07. The other assumptions are not verified.
@@ -330,7 +330,7 @@ Implementation (KR-143, `sync/peer/control.go`). The node reaches the server in 
 
 The list is complete by rule. A request that is missing from it gets HTTP 404 and is logged, so a test of real nodes shows it. The list comes from general knowledge of the control protocol and from the tests that run `tsnet` v1.106.8 (B-03).
 
-**N-42** One function, `netPolicy.dial`, opens the connections to the ordinary network that `tsnet` makes through its `SystemDial` hook. It is also the function that `peer` will use for the connections it opens itself, which are not built yet (NET-15, GAP-57). It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off. The paragraphs after Table 12 say which connections of `tsnet` the function covers now, and which it does not.
+**N-42** One function, `netPolicy.dial`, opens the connections to the ordinary network that `tsnet` makes through its `SystemDial` hook. It is also the function that `peer` will use for the connections it opens itself (NET-15, GAP-57). The download of the relay list (N-28) does not use it yet: `RelayListsConfig.Dial` is not connected to it, and without a caller's function an ordinary dialer is used. It allows the destinations of Table 12 and refuses all others with an error. Log upload is switched off. The paragraphs after Table 12 say which connections of `tsnet` the function covers now, and which it does not.
 
 Table 12. Destinations allowed by the function of N-42.
 
@@ -544,7 +544,14 @@ Checks against related stories:
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
-The tests of KR-143 in `sync/peer` check these obligations, in part:
+Of this document, these parts have been tested in code, in `sync/peer`:
+
+- the network key pair (N-01, KR-027);
+- the joining code (N-07 to N-09) and its validity (N-10, KR-034);
+- the tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16, KR-031);
+- the relay list of N-28 with the address rules of N-29 (KR-045).
+
+The tests of KR-143 also check these obligations, in part:
 
 - N-03 (tunnel address): the vector `tunnel-address` and the IPv6 addresses of the nodes in `TestNodesConnect`.
 - N-05 (ports): the packet filter per access in `TestControlFilterPerAccess`, and the port rules of `Dial` and `Listen` in `node_test.go`.

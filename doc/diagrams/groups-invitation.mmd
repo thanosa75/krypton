@@ -27,6 +27,8 @@ stateDiagram-v2
   CodeProved --> Open : lost before JOIN_OPEN
   CodeProved --> Committed : JOIN_COMMIT both sides
   Committed --> Open : lost before JOIN_OPEN
+  CodeProved --> INVITATION_CANCELLED : cancel or app closes
+  Committed --> INVITATION_CANCELLED : cancel or app closes
   Committed --> NumbersShown : JOIN_OPEN, invitation ends
   Committed --> InvitationEnded : JOIN_OPEN sent, then lost or mismatch
   NumbersShown --> NUMBERS_DIFFER : JOIN_DECISION 2

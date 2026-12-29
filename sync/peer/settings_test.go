@@ -7,9 +7,14 @@ import (
 	"time"
 )
 
+// settingNames lists every field of Settings. A new field must be added here and in validate.
+var settingNames = []string{"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait"}
+
 func TestDefaultSettings(t *testing.T) {
 	got := DefaultSettings()
 	want := Settings{
+		CodeLifetime:     10 * time.Minute,
+		ListRefresh:      24 * time.Hour,
 		ControlKeepAlive: 50 * time.Second,
 		RemovalClose:     10 * time.Second,
 		NodeStop:         5 * time.Second,
@@ -25,11 +30,10 @@ func TestDefaultSettings(t *testing.T) {
 
 func TestSettingsValidate(t *testing.T) {
 	// Each field is set to 0 and to a negative value in turn; the error must name that field.
-	fieldNames := []string{"ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait"}
-	for i, name := range fieldNames {
+	for _, name := range settingNames {
 		for _, bad := range []time.Duration{0, -time.Second} {
 			s := DefaultSettings()
-			reflect.ValueOf(&s).Elem().Field(i).SetInt(int64(bad))
+			reflect.ValueOf(&s).Elem().FieldByName(name).SetInt(int64(bad))
 			err := s.validate()
 			if err == nil {
 				t.Fatalf("%s = %v: validate gave no error", name, bad)
@@ -45,6 +49,13 @@ func TestSettingsValidate(t *testing.T) {
 	}
 	if err := (Settings{}).validate(); err == nil {
 		t.Error("zero Settings validate without error")
+	}
+}
+
+func TestSystemClockNow(t *testing.T) {
+	var clock Clock = systemClock{}
+	if clock.Now().IsZero() {
+		t.Fatal("system clock gives the zero time")
 	}
 }
 

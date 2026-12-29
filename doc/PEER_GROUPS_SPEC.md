@@ -7,9 +7,9 @@
 | Date | 2026-12-29 |
 | Story | KR-023 |
 | Test vectors | `doc/vectors/groups.json`, made by `cd doc/vectors && go run .` |
-| Not included | Screens; record formats (KR-050); code text format, temporary address and contact address ([PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)); kit text (KR-029, KR-111); backup file (KR-112) |
+| Not included | Screens; record formats (KR-050); code text format, temporary address and contact address ([PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)); kit text (VD-51 in [DECISIONS.md](DECISIONS.md)); backup file (KR-112) |
 
-Nothing in this specification is implemented. The `sync/` module has no protocol code. All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
+Of this specification, `sync/peer` implements the invitation of G-55 and the newcomer's proof of G-51 (KR-034). It also implements the create link, the first base, the recovery key (G-06) and the kit check (G-07) (KR-029), without the wrapping under the master password, which is phase 4. Under KR-031, it also implements the formats of section 3 that the member list needs and the order rules G-12, G-13 and G-15. The chain rules G-04 and G-10 for handover and recovery links are not implemented; they belong to KR-040 to KR-042. The rest is planned. All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
 
 The sessions, the transport and the key derivation are those of [PEER_SPEC.md](PEER_SPEC.md). This document refers to them by their obligation numbers (P-nn) and does not repeat them.
 
@@ -468,7 +468,7 @@ The inviter sends `JOIN_DECISION` 1 (approved) only after the person at the invi
 
 **G-54 Sealed keys.** The plaintext is the count (2) followed by the signed key messages. It is encrypted with AES-256-GCM. The key is `derive(code secret, "join-delivery-key", exporter)`. The nonce is the first 12 bytes of `derive(code secret, "join-delivery-nonce", exporter)`, and there are no additional data. There is one encryption for each session. The result is at most 1,048,576 bytes with the tag of 16 bytes.
 
-**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms; at 600,000 ms it has expired) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof.
+**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms; at 600,000 ms it has expired) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof. A cancel or the closing of the app also ends such a connection if it has not sent `JOIN_OPEN`; the expiry does not (VD-50).
 
 The local reasons are `INVITATION_USED`, `INVITATION_EXPIRED`, `TOO_MANY_ATTEMPTS` and `INVITATION_CANCELLED`. Nothing of the group (key, list or name) is sent before approval. A connection lost before `JOIN_OPEN` was sent leaves the code valid until it expires. After an opening was sent, the invitation ends. KR-047 criterion 7 allows the code to be used again until an opening was sent. This specification keeps the code valid until `JOIN_OPEN` is sent, and ends the invitation after it. This agrees with KR-047 criterion 7 and with KR-085 (section 19, item 8).
 
@@ -755,7 +755,7 @@ The owner has not confirmed these. The sections name each one where it is used.
 
 Each line names what this specification gives to the story. Criteria that need only code or tests are not listed.
 
-- KR-029 (create a group): the create link and the first base, with the group signing key, the recovery public keys and the administering device, sections 3.1 and 3.3 and G-04 (criterion 1). The recovery secret and the check of the kit, G-06 and G-07 (criteria 4 and 5). Complete group or none, section 15 (criterion 6). The split of the group key is in section 4 of [PEER_SPEC.md](PEER_SPEC.md) (criterion 2). The text of the kit is not included.
+- KR-029 (create a group): the create link and the first base, with the group signing key, the recovery public keys and the administering device, sections 3.1 and 3.3 and G-04 (criterion 1). The recovery secret and the check of the kit, G-06 and G-07 (criteria 4 and 5). Complete group or none, section 15 (criterion 6). The split of the group key is in section 4 of [PEER_SPEC.md](PEER_SPEC.md) (criterion 2). The text of the kit is in VD-51.
 - KR-030 (group key proof): outside this document, in section 5 of [PEER_SPEC.md](PEER_SPEC.md). The recovery session has no group key proof (G-45, R-16).
 - KR-031 (signed member list): formats, section 3 (criterion 1). The network key, relay region and contact address are in the device update. The address inside the network of the group belongs to KR-024. Signatures of people, removals and further devices, G-03, G-12 and G-13 (criterion 2). `OTHER_PERSON`, G-13 (criterion 3). One result for any order, G-09 and G-13 (criterion 4). `OLDER_VERSION`, G-12 (criterion 5). Limits checked before memory is reserved, G-48 and section 14 (criterion 6). `SAME_VERSION_LOST`, G-12 (criterion 7).
 - KR-032 (list exchange first): message order and one transaction, G-49 (criteria 1 and 6). Lists and additions passed on by any device, G-13 and G-49 (criteria 2 and 3). Refusal of an unknown device, P-16 and P-17 of [PEER_SPEC.md](PEER_SPEC.md) (criterion 4); the introduction itself is KR-144. Confirmations of each device, G-16 (criterion 5). Updates signed by the device itself, G-15 and section 3.5 (criterion 7).

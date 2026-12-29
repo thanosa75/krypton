@@ -62,32 +62,6 @@ func TestTunnelAddressWrongKeyLength(t *testing.T) {
 	}
 }
 
-func TestDeriveDomainSeparation(t *testing.T) {
-	secret := bytes.Repeat([]byte{7}, 32)
-	a, err := derive(secret, "label-a", []byte{1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(a) != 32 {
-		t.Errorf("derive returned %d bytes, want 32", len(a))
-	}
-	b, err := derive(secret, "label-b", []byte{1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := derive(secret, "label-a", []byte{2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Equal(a, b) || bytes.Equal(a, c) {
-		t.Error("derive does not separate labels or contexts")
-	}
-	again, _ := derive(secret, "label-a", []byte{1})
-	if !bytes.Equal(a, again) {
-		t.Error("derive is not deterministic")
-	}
-}
-
 func TestAccessPort(t *testing.T) {
 	tests := []struct {
 		access Access

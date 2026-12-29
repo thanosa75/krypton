@@ -1,19 +1,24 @@
+// Settings and clock of package peer (N-43, Table 13).
+//
+// Inputs: the defaults of Table 13 in PEER_NETWORK_SPEC.md, which DefaultSettings
+// holds, the values that a caller sets in a Settings value, and the time of the
+// computer (systemClock). Outputs: Settings, DefaultSettings, the validation error
+// CodeInvalidArgument, the Clock interface and its system implementation. Calls to
+// other components: package fmt and package time only. No network, no storage, no log.
 package peer
-
-// Inputs: the Settings that the caller gives to a constructor, and the Clock that
-// the caller gives or that systemClock replaces. Outputs: the default Settings,
-// the Clock interface, and CodeInvalidArgument errors from validate. Calls:
-// time.AfterFunc. Nothing here writes to a log.
 
 import (
 	"fmt"
 	"time"
 )
 
-// Settings holds the time limits that this package uses. DefaultSettings gives
-// the proposed values. Later stories add the other rows of Table 13 of
-// PEER_NETWORK_SPEC.md when they use them. The app does not offer these values to users.
+// Settings holds the time limits of this package (N-43, Table 13). Each field is
+// one row of Table 13; later stories add the rows that they use.
 type Settings struct {
+	// CodeLifetime is the validity of a joining code (N-10). The default is the working default Q-08.
+	CodeLifetime time.Duration
+	// ListRefresh is the interval for refreshing the relay list (N-28).
+	ListRefresh time.Duration
 	// ControlKeepAlive is the interval of the keep-alive of the long-running control request (N-41).
 	ControlKeepAlive time.Duration
 	// RemovalClose is the time within which open connections to a removed device end (KR-143 criterion 3).
@@ -24,9 +29,11 @@ type Settings struct {
 	RecoveryWait time.Duration
 }
 
-// DefaultSettings returns the proposed values of Table 13. It is the only definition of these values.
+// DefaultSettings returns the proposed defaults of Table 13. It is the only definition of these values.
 func DefaultSettings() Settings {
 	return Settings{
+		CodeLifetime:     10 * time.Minute,
+		ListRefresh:      24 * time.Hour,
 		ControlKeepAlive: 50 * time.Second,
 		RemovalClose:     10 * time.Second,
 		NodeStop:         5 * time.Second,
@@ -40,6 +47,8 @@ func (s Settings) validate() error {
 		name  string
 		value time.Duration
 	}{
+		{"CodeLifetime", s.CodeLifetime},
+		{"ListRefresh", s.ListRefresh},
 		{"ControlKeepAlive", s.ControlKeepAlive},
 		{"RemovalClose", s.RemovalClose},
 		{"NodeStop", s.NodeStop},
@@ -53,16 +62,23 @@ func (s Settings) validate() error {
 	return nil
 }
 
-// Clock starts timers. A test gives a fake, so that no test has to wait for real time.
+// Clock gives the time and starts timers. Tests use a simulated one.
 type Clock interface {
-	// AfterFunc calls f after d. stop cancels the call and reports whether it did so before f started.
+	Now() time.Time
+	// AfterFunc calls f in its own goroutine after d, unless stop is called first.
+	// stop reports whether it prevented f from running.
 	AfterFunc(d time.Duration, f func()) (stop func() bool)
 }
 
-// systemClock is the Clock of the operating system.
+// systemClock is the clock of the computer.
 type systemClock struct{}
 
-// AfterFunc starts a timer with time.AfterFunc.
+// Now returns the current time, with a monotonic reading.
+func (systemClock) Now() time.Time {
+	return time.Now()
+}
+
+// AfterFunc starts a timer of package time.
 func (systemClock) AfterFunc(d time.Duration, f func()) func() bool {
 	return time.AfterFunc(d, f).Stop
 }

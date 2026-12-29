@@ -1,6 +1,6 @@
 # User stories for Krypton
 
-Status: **draft for owner review**, 2026-12-28. 132 stories for the Mac and Windows release: 48 user stories and 84 technical stories. No app code exists yet; `sync/` holds the first `peer` code (KR-143 added the network node).
+Status: **draft for owner review**, 2026-12-28. 132 stories for the Mac and Windows release: 48 user stories and 84 technical stories. No application code exists yet; `sync/` holds the first `peer` code, to which KR-143 added the network node.
 The approved screen design is the canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea) (VD-42), which is private to its owner. Its Checklist page lists all 54 screens.
 They follow the plan in [../README.md](../README.md), version 0.15, and the rules in [../USER-STORIES-PROMPT.md](../USER-STORIES-PROMPT.md).
 

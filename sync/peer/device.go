@@ -1,15 +1,12 @@
 package peer
 
-// Inputs: the fields of a Device that a caller or a device record gives, the
-// network public key and device identifier for the tunnel address, and the
-// Local values that a node reports about itself. Outputs: the ports of N-05,
-// the Access kinds of N-25, the tunnel address of N-03, the derived value of
-// P-42, and CodeInvalidArgument errors from validate. Calls: crypto/hkdf and
-// crypto/sha256. Nothing here writes to a log.
+// Inputs: the fields of a Device that a caller or a device record gives, and the
+// Local values that a node reports about itself. Outputs: the ports of N-05, the
+// Access kinds of N-25, the tunnel address of N-03 (through tunnelAddress of
+// decode.go, which uses derive of joincode.go for P-42), and CodeInvalidArgument
+// errors from validate. Calls: tunnelAddress in decode.go. Nothing here writes to a log.
 
 import (
-	"crypto/hkdf"
-	"crypto/sha256"
 	"fmt"
 	"net/netip"
 )
@@ -113,33 +110,4 @@ type Local struct {
 	DiscoveryKey [32]byte
 	Region       uint16
 	Addresses    []netip.AddrPort
-}
-
-// tunnelAddress implements N-03. networkPublic is the 32-byte public network key
-// and id the device identifier. The address is the prefix fd7a:115c:a1e0::/48
-// followed by the first 10 bytes of derive(networkPublic, "tunnel-address", id).
-func tunnelAddress(networkPublic []byte, id DeviceID) (netip.Addr, error) {
-	if len(networkPublic) != 32 {
-		return netip.Addr{}, &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("network public key has %d bytes, want 32", len(networkPublic))}
-	}
-	sum, err := derive(networkPublic, "tunnel-address", id[:])
-	if err != nil {
-		return netip.Addr{}, &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("tunnel address: %w", err)}
-	}
-	raw := tunnelNetwork.Addr().As16()
-	copy(raw[6:], sum[:10])
-	return netip.AddrFrom16(raw), nil
-}
-
-// derive implements P-42: HKDF-SHA-256 with a salt of 32 zero bytes, the info
-// "krypton/v1/" || label || 0x00 || context, and an output of 32 bytes. Labels
-// hold no zero byte, which the callers guarantee because the labels are constants.
-func derive(secret []byte, label string, context []byte) ([]byte, error) {
-	salt := make([]byte, sha256.Size)
-	info := make([]byte, 0, len("krypton/v1/")+len(label)+1+len(context))
-	info = append(info, "krypton/v1/"...)
-	info = append(info, label...)
-	info = append(info, 0)
-	info = append(info, context...)
-	return hkdf.Key(sha256.New, secret, salt, string(info), 32)
 }

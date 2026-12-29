@@ -10,12 +10,18 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Skill `dark-factory`: runs up to 5 independent stories in parallel, from the story to the merged pull request, with a web page for each.
 - `dark-factory` runs whole phases for hours: it starts each story when its dependencies are complete, sets its status on the project board, pauses at usage
   limits, and leaves the issue open when a person must still check something.
+- `dark-factory` agents can search and read the web, also with Claude in Chrome, and implementers can download files with `curl`.
 - Checks before each push and on each pull request, and the working rules in [AGENTS.md](AGENTS.md).
 - Specification of device identities, sessions and keys, [doc/PEER_SPEC.md](doc/PEER_SPEC.md), version 2, with test vectors. Reviewed in KR-025.
 - Specification of joining, membership, removal and recovery of groups, [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md), version 2, with test vectors in `doc/vectors/groups.json`. Reviewed in KR-025.
 - Specification of how devices find and reach each other, [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md), version 3, with test vectors. Version 2 was reviewed in KR-025; the changes of version 3 come from KR-143 and are not reviewed.
 - Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The second program reports no difference for the three vector files.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published, with no session protocol yet. `make ci` checks
+- Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.
+- Package `peer` holds a copy of Tailscale's default relay list, refreshes it at most once in 24 hours, keeps the last valid list when a refresh fails, and accepts another https address for each group. No app uses it yet.
+- Package `peer` creates and reads joining codes. An invitation ends after one use, 10 minutes (proposed, Q-08), 5 failed proofs or cancelling, and names the reason. The connection between the devices is not built yet (KR-034).
 - `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.
 - `peer` runs a network node for each group, without a Tailscale account, with a control server inside the app. The control connection stays in memory, and the node uses only the relays that the caller gives it.
+- `peer` creates a group in one call, with its shared secrets, its signed first member list and the text of the recovery kit, and erases the recovery secret once the kit text was entered correctly.
+- `peer` keeps a signed list of members and devices. It reads each signed object within fixed size limits, gives the same list whatever order the objects arrive in, and stores the list with the group. The exchange between devices is not built yet (KR-032).
