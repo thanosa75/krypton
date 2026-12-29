@@ -7,13 +7,13 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | No. | Item | Needed before |
 |---|---|---|
 | 3 | Decide whether the trials of phase 0 must pass the full gate. As it stands, each `trials/<name>/go.mod` must be in `GO_DIRS` and needs 80% coverage. KR-001 also needs a Wails build, which the Linux job may not support (NOT VERIFIED), and KR-008 says its trial never runs in CI | KR-001 |
-| 19 | Add the two checks of the job `desktop`, `desktop (macos-15)` and `desktop (windows-2025)`, to the branch protection of `develop` and `main`. Until then a failure there does not block a merge | KR-066 |
+| 19 | Add the check `desktop (windows-2025)`, and `desktop (macos-15)` once it is back (item 6), to the branch protection of `develop` and `main`. Until then a failure there does not block a merge | KR-066 |
 
 ## With the first code
 
 | No. | Item | Story |
 |---|---|---|
-| 6 | The tests of `sync` run on macOS and Windows in the CI job `desktop`. Vet, lint, the race detector, windows-11-arm and the app are still open. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
+| 6 | The tests of `sync` run on Windows in the CI job `desktop`. They have not run on macOS: GitHub twice had no free `macos-15` machine within 15 minutes, so the owner had it left out for now. Add it to the job again; KR-028 asks for it. Vet, lint, the race detector, windows-11-arm and the app are still open. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
 | 7 | Set the version constant and its rule | KR-065 |
 | 8 | Fill `WEB_DIRS`, and add the web build to `GEN` in the Makefile if Go embeds its output | KR-065 |
 | 9 | Fill `INTEGRATION_RE` with the first integration test | First such test |
