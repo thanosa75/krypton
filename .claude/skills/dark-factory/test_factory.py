@@ -4,7 +4,7 @@
 # dependencies = []
 # ///
 """Tests of the factory. The end-to-end tests run the real engine, git and hooks against a local
-repository; claude, gh and herdr are stand-ins, so nothing leaves the computer and nothing is paid.
+repository; claude, rtk, gh and herdr are stand-ins, so nothing leaves the computer and nothing is paid.
 
 Run: uv run .claude/skills/dark-factory/test_factory.py
 """
@@ -37,7 +37,10 @@ def note(line):
     with open(W / "calls.log", "a") as l: l.write(line + "\n")
 if me == "herdr":
     with open(W / "nudges.log", "a") as l: l.write(json.dumps(a) + "\n")
+elif me == "rtk":
+    os.environ["VIA_RTK"] = "1"; os.execvp(a[0], a)
 elif me == "claude":
+    assert "VIA_RTK" in os.environ, "started without rtk"
     text = sys.stdin.read()
     role = re.search(r"## Your role: (?:plan )?(\w+)", text)[1]; ticket = re.search(r"takes ticket (KR-\d+)", text)[1]
     model = a[a.index("--model") + 1]; n = bump(f"{ticket}-{role}")
@@ -238,6 +241,41 @@ class Rules(unittest.TestCase):
             runner.do_implement(fake)
         self.assertEqual(order, [[("a", ["1"]), ("c", ["2"])], [("repair", ["3"])]])
 
+    def test_task_ids_are_written_in_the_required_form(self):
+        p = f.tidy_ids(plan(("T1", ["x"], []), ("Relay_List", ["y"], ["T1"])))
+        self.assertEqual([(t["id"], t["depends_on"]) for t in p["tasks"]], [("t1", []), ("relay-list", ["t1"])])
+        self.assertEqual(f.check_plan(p), [])
+        self.assertTrue(f.check_plan(f.tidy_ids(plan(("A", ["x"], []), ("a", ["y"], [])))))  # two tasks with one id
+
+    def test_a_protected_file_equal_to_the_base_is_no_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            git = lambda *a, check=True: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *a], cwd=d, text=True, capture_output=True, check=check)
+
+            def write(text, name="CLAUDE.md"):
+                Path(d, name).write_text(text)
+                git("add", "-A")
+                git("commit", "-qm", text)
+            git("init", "-q", "-b", "develop")
+            Path(d, "dev").mkdir()
+            Path(d, "dev/gate.env").write_text("COVER_MIN=80\n")
+            write("old")
+            git("branch", "ticket")
+            write("new")  # another ticket was merged
+            git("update-ref", "refs/remotes/origin/develop", "HEAD")
+            git("checkout", "-q", "ticket")
+            runner = next(c for c in vars(f).values() if isinstance(c, type) and hasattr(c, "do_gate"))
+            r = runner.__new__(runner)
+            seen = []
+            r.state, r.tree, r.git = {"plan": plan(("a", ["x"], [])), "verified": False}, Path(d), git
+            r.gate, r.emit, r.back_to_work = lambda: (True, ""), lambda *a, **k: None, lambda: "implement"
+            r.judge = lambda judge, lane, findings: seen.append([x["file"] for x in findings])
+            write("mine")
+            self.assertEqual((r.do_gate(), seen), ("implement", [["CLAUDE.md"]]))
+            write("new")
+            self.assertEqual((r.do_gate(), len(seen)), ("verify", 1))
+            write("facts", "AGENTS.md")  # the owner allows it without a word in the plan
+            self.assertEqual((r.do_gate(), len(seen)), ("verify", 1))
+
     def test_same_log_gives_the_same_state(self):
         log = [("phase", {"name": "plan"}), verdict(False), ("phase", {"name": "review"}), ("done", {"outcome": "merged"})]
         self.assertEqual(json.dumps(events(*log)), json.dumps(events(*log)))
@@ -303,6 +341,34 @@ class Rules(unittest.TestCase):
             f.graphql = old
         self.assertEqual(sent, ["a", "b"])
 
+    def test_all_agents_reach_the_web_and_implementers_curl(self):
+        for tools in (f.READ_TOOLS, f.WRITE_TOOLS):
+            self.assertIn("--chrome", tools)
+            present, allowed = tools[tools.index("--tools") + 1].split(","), tools[tools.index("--allowedTools") + 1:]
+            for t in ("WebFetch", "WebSearch"):
+                self.assertIn(t, present)
+                self.assertIn(t, allowed)
+            self.assertIn("ToolSearch", present, "the Chrome tools are loaded with it")
+            self.assertIn("mcp__claude-in-chrome__*", allowed)
+            for source in f.GO_SOURCE:
+                self.assertIn(source, allowed)
+        no = f.WRITE_TOOLS.index("--disallowedTools")
+        for command in ("curl", "rtk curl", "golangci-lint", "sh dev/golangci-lint.sh", "rtk bypass go", "rtk git -C * status"):
+            self.assertIn(f"Bash({command} *)", f.WRITE_TOOLS[:no])
+        for command in ("git push", "git * push", "rtk git * commit", "gh"):
+            self.assertIn(f"Bash({command} *)", f.WRITE_TOOLS[no:])
+        self.assertNotIn("Bash", f.READ_TOOLS[f.READ_TOOLS.index("--tools") + 1].split(","))
+
+    def test_agents_start_through_rtk_where_it_is_installed(self):
+        old = f.shutil.which
+        try:
+            f.shutil.which = lambda name: f"/bin/{name}"
+            self.assertEqual(f.claude(), ["rtk", "claude"])
+            f.shutil.which = lambda name: None if name == "rtk" else f"/bin/{name}"
+            self.assertEqual(f.claude(), ["claude"])
+        finally:
+            f.shutil.which = old
+
     def test_herdr_comes_before_tmux(self):
         tmux = {"TMUX": "/tmp/t,1,0", "TMUX_PANE": "%3"}
         self.assertEqual(f.find_channel({**tmux, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1"})["via"], "herdr")
@@ -352,7 +418,7 @@ class EndToEnd(unittest.TestCase):
         self.w = Path(tempfile.mkdtemp(prefix="factory-test-"))
         repo, bin = self.w / "repo", self.w / "bin"
         bin.mkdir()
-        for name in ("claude", "gh", "herdr"):
+        for name in ("claude", "gh", "herdr", "rtk"):
             (bin / name).write_text(FAKE % {"python": sys.executable})
             (bin / name).chmod(0o755)
         for path, text in {"AGENTS.md": "rules\n", "CLAUDE.md": "@AGENTS.md\n", "CHANGELOG.md": "# Changelog\n\n", "doc/stories/phase-0.md": STORIES, "doc/stories/phase-3.md": TRIALS,

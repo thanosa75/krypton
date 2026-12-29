@@ -10,6 +10,7 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Skill `dark-factory`: runs up to 5 independent stories in parallel, from the story to the merged pull request, with a web page for each.
 - `dark-factory` runs whole phases for hours: it starts each story when its dependencies are complete, sets its status on the project board, pauses at usage
   limits, and leaves the issue open when a person must still check something.
+- `dark-factory` agents can search and read the web, also with Claude in Chrome, and implementers can download files with `curl`.
 - Checks before each push and on each pull request, and the working rules in [AGENTS.md](AGENTS.md).
 - Specification of device identities, sessions and keys, [doc/PEER_SPEC.md](doc/PEER_SPEC.md), version 2, with test vectors. Reviewed in KR-025.
 - Specification of joining, membership, removal and recovery of groups, [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md), version 2, with test vectors in `doc/vectors/groups.json`. Reviewed in KR-025.
