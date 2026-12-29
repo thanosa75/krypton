@@ -66,6 +66,7 @@ const (
 // Limits of the specification. All of them are proposed (section 21).
 const (
 	maxLinks          = 64
+	maxRecoveries     = 63
 	maxPeople         = 64
 	maxDevices        = 64
 	maxSharedVaults   = 64

@@ -202,6 +202,8 @@ func TestSpecInputRules(t *testing.T) {
 		{"N-25", "krypton-recovery"},
 		{"N-25", "61,726"},
 		{"N-25", "63,226"},
+		{"N-24", "Apart from the exception of N-25, it answers only with `REMOVAL`"},
+		{"N-25", "That happens only in the recovery session, together with a base."},
 		{"N-28", "at most 1 MiB (1,048,576 bytes)"},
 	} {
 		_, rest, found := strings.Cut(doc, "**"+c.obligation+"**")
@@ -213,6 +215,30 @@ func TestSpecInputRules(t *testing.T) {
 		if !strings.Contains(body, c.text) {
 			t.Errorf("obligation %s does not contain %q", c.obligation, c.text)
 		}
+	}
+}
+
+// TestRemovedDeviceExceptionIsOnly checks that no sentence gives a removed
+// device to a node without the one exception of N-25, or limits its answer to
+// the signed removal without that exception.
+func TestRemovedDeviceExceptionIsOnly(t *testing.T) {
+	doc := readSpecDoc(t)
+	for _, s := range []string{"is never given to a node", "gets only the signed removal", "removed device is never"} {
+		if strings.Contains(doc, s) {
+			t.Errorf("the specification says %q, which the exception of N-25 contradicts", s)
+		}
+	}
+}
+
+// TestNet15NamesBothDestinations checks that NET-15 is recorded as naming
+// multicast and the router's port mapping, not as a requirement still to do.
+func TestNet15NamesBothDestinations(t *testing.T) {
+	doc := readSpecDoc(t)
+	if strings.Contains(doc, "is to name") {
+		t.Error("the specification still says that NET-15 is to name a destination")
+	}
+	if n := strings.Count(doc, "NET-15 names"); n < 3 {
+		t.Errorf("the specification says NET-15 names something in %d places, want at least 3 (Table 12 twice, section 9 and section 12)", n)
 	}
 }
 

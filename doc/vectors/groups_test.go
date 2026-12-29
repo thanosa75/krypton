@@ -169,6 +169,7 @@ func TestGroupLimitsAppear(t *testing.T) {
 		{"maxSessionBytes", maxSessionBytes, 33554432},
 		{"maxListPart", maxListPart, 65000},
 		{"maxLinks", maxLinks, 64},
+		{"maxRecoveries", maxRecoveries, 63},
 		{"maxPeople", maxPeople, 64},
 		{"maxDevices", maxDevices, 64},
 		{"maxSharedVaults", maxSharedVaults, 64},

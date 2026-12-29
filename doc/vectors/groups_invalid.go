@@ -189,6 +189,10 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 	badFormat := bytes.Clone(createSigned)
 	badFormat[0] = objectFormat + 1
 	add("link-unknown-format", refusalUnknownFormat, checkLinks, fixed("link", badFormat))
+	createKeyNumber := s.create
+	createKeyNumber.LastKeyNumber = 1
+	add("link-create-with-key-number", refusalMalformedObject, checkLinks,
+		fixed("link", g.sign(s.groupSeed0, labelSignLink, createKeyNumber.encode)))
 
 	vaultSet := s.keyGroup
 	vaultSet.Vault = s.sharedVault

@@ -646,9 +646,6 @@ func checkLink(prev chain, raw []byte) (chainLink, error) {
 		if err := verifyObject(l.GroupSigningPublic, labelSignLink, body, sig); err != nil {
 			return none, err
 		}
-		if uint64(l.LastKeyNumber) > keyNumberCeiling(l.RecoveryNumber) {
-			return none, refuse(refusalLimitExceeded, "key number is over the ceiling of the recovery number")
-		}
 		return out, nil
 	}
 	if len(prev) >= maxLinks {
@@ -664,6 +661,9 @@ func checkLink(prev chain, raw []byte) (chainLink, error) {
 	recovery := uint64(last.RecoveryNumber)
 	if l.Kind == linkKindRecovery {
 		recovery++
+	}
+	if recovery > maxRecoveries {
+		return none, refuse(refusalLimitExceeded, "a chain holds at most 63 recoveries")
 	}
 	if !bytes.Equal(l.PrevDigest, last.digest) || uint64(l.Serial) != uint64(last.Serial)+1 || uint64(l.RecoveryNumber) != recovery {
 		return none, refuse(refusalBrokenChain, "link does not follow its previous link")
@@ -720,6 +720,9 @@ func checkChain(raws [][]byte) (chain, error) {
 	}
 	return c, nil
 }
+
+// sameChain reports whether two chains hold the same links in the same order.
+func sameChain(a, b chain) bool { return isPrefix(a, b) && isPrefix(b, a) }
 
 // isPrefix reports whether every link of a is the link of b at the same place.
 func isPrefix(a, b chain) bool {
@@ -822,6 +825,161 @@ func minKeyNumber(l chainLink) (uint32, error) {
 		return recoveryKeyNumber(l.LastKeyNumber, l.digest)
 	}
 	return max(l.LastKeyNumber, 1), nil
+}
+
+// Limits of the lists that the first base under a recovery link may shorten (R-23).
+const (
+	recoveryRemovedKept = 192
+	recoveryCutoffsKept = 448
+)
+
+// recoveryRemoved returns the removed devices that the first base under a recovery
+// link keeps (R-23). fresh are the removals of this recovery, which are always kept.
+// old are the removed devices of the base that the recovery replaces. A device that
+// the new list holds is always dropped. When the result would be longer than 192,
+// old entries are dropped in this order, each group in ascending device identifier:
+// devices that knows reports as not known, entries of persons without a device in the
+// new list, and the others. The result is sorted by device identifier.
+// knows reports whether the recovering device knows a device from a base that listed
+// it, from an addition, or from a record.
+func recoveryRemoved(old, fresh []removedDevice, listed []deviceEntry, knows func(device []byte) bool) []removedDevice {
+	var rest []removedDevice
+	for _, r := range old {
+		if findDevice(listed, r.Device) == nil {
+			rest = append(rest, r)
+		}
+	}
+	group := func(r removedDevice) int {
+		switch {
+		case !knows(r.Device):
+			return 1
+		case !slices.ContainsFunc(listed, func(d deviceEntry) bool { return bytes.Equal(d.Person, r.Person) }):
+			return 2
+		default:
+			return 3
+		}
+	}
+	if room := recoveryRemovedKept - len(fresh); len(rest) > room {
+		slices.SortFunc(rest, func(a, b removedDevice) int {
+			if ga, gb := group(a), group(b); ga != gb {
+				return ga - gb
+			}
+			return bytes.Compare(a.Device, b.Device)
+		})
+		rest = rest[len(rest)-max(room, 0):]
+	}
+	out := append(slices.Clone(fresh), rest...)
+	slices.SortFunc(out, func(a, b removedDevice) int { return bytes.Compare(a.Device, b.Device) })
+	return out
+}
+
+// recoveryCutoffs returns the vault cut-offs that the first base under a recovery
+// link keeps (R-23). When there are more than 448, cut-offs are dropped in this
+// order, each group in ascending key (vault, then device): devices that the new list
+// and the new removed devices do not hold, vaults that the new base does not hold,
+// cut-offs with a resume number, and the others. The result is sorted by key.
+func recoveryCutoffs(cutoffs []vaultCutoff, devices []deviceEntry, removed []removedDevice, vaults []sharedVault) []vaultCutoff {
+	key := func(c vaultCutoff) []byte { return append(slices.Clone(c.Vault), c.Device...) }
+	out := slices.Clone(cutoffs)
+	if len(out) > recoveryCutoffsKept {
+		group := func(c vaultCutoff) int {
+			switch {
+			case findDevice(devices, c.Device) == nil && !slices.ContainsFunc(removed, func(r removedDevice) bool { return bytes.Equal(r.Device, c.Device) }):
+				return 1
+			case !slices.ContainsFunc(vaults, func(v sharedVault) bool { return bytes.Equal(v.Vault, c.Vault) }):
+				return 2
+			case c.Resume != 0:
+				return 3
+			default:
+				return 4
+			}
+		}
+		slices.SortFunc(out, func(a, b vaultCutoff) int {
+			if ga, gb := group(a), group(b); ga != gb {
+				return ga - gb
+			}
+			return bytes.Compare(key(a), key(b))
+		})
+		out = out[len(out)-recoveryCutoffsKept:]
+	}
+	slices.SortFunc(out, func(a, b vaultCutoff) int { return bytes.Compare(key(a), key(b)) })
+	return out
+}
+
+// recoveryAttachment is the attachment of an INTRODUCTION in a recovery session
+// (N-25 of PEER_NETWORK_SPEC.md): one to seven signed links and the transport key of
+// the sender.
+type recoveryAttachment struct {
+	links     [][]byte
+	transport []byte
+}
+
+// decodeRecoveryAttachment splits the attachment by its count and its length.
+func decodeRecoveryAttachment(raw []byte) (recoveryAttachment, error) {
+	if len(raw) < 1 {
+		return recoveryAttachment{}, refuse(refusalMalformedMessage, "attachment without a count")
+	}
+	n := int(raw[0])
+	if n < 1 || n > 7 {
+		return recoveryAttachment{}, refuse(refusalMalformedMessage, "attachment holds 1 to 7 links")
+	}
+	if len(raw) != 1+n*linkSignedLength+mldsaPublicKeyLen {
+		return recoveryAttachment{}, refuse(refusalMalformedMessage, "attachment length does not match its count")
+	}
+	var a recoveryAttachment
+	for i := range n {
+		start := 1 + i*linkSignedLength
+		a.links = append(a.links, raw[start:start+linkSignedLength])
+	}
+	a.transport = raw[1+n*linkSignedLength:]
+	return a, nil
+}
+
+// checkRecoveryAttachment checks the attachment in the order of N-25: the identifier
+// is the hash of the transport key, the record signature fits that key (verifyRecord),
+// the links connect to a link held and form a valid chain, the chain wins against the
+// held chain, and the sender is listed, removed, or the administering device of the
+// last link. It returns the chain of the sender.
+func checkRecoveryAttachment(held chain, members []deviceEntry, removed []removedDevice, a recoveryAttachment,
+	identifier []byte, verifyRecord func(transport []byte) error) (chain, error) {
+	sender := sha256.Sum256(a.transport)
+	if !bytes.Equal(sender[:], identifier) {
+		return nil, refuse(refusalBadSignature, "the identifier is not the hash of the transport key")
+	}
+	if err := verifyRecord(a.transport); err != nil {
+		return nil, err
+	}
+	var theirs chain
+	var lastErr error
+	for j := len(held) - 1; j >= 0 && theirs == nil; j-- {
+		c := slices.Clone(held[:j+1])
+		for _, raw := range a.links {
+			l, err := checkLink(c, raw)
+			if err != nil {
+				lastErr = err
+				c = nil
+				break
+			}
+			c = append(c, l)
+		}
+		theirs = c
+	}
+	if theirs == nil {
+		if lastErr == nil {
+			lastErr = refuse(refusalBrokenChain, "the links do not connect to a link held")
+		}
+		return nil, lastErr
+	}
+	winner, _ := chooseChain(held, theirs)
+	if !sameChain(theirs, winner) || sameChain(held, theirs) {
+		return nil, refuse(refusalBrokenChain, "the chain of the sender does not win")
+	}
+	listed := findDevice(members, sender[:]) != nil
+	wasRemoved := slices.ContainsFunc(removed, func(r removedDevice) bool { return bytes.Equal(r.Device, sender[:]) })
+	if !listed && !wasRemoved && !bytes.Equal(theirs.last().AdminID, sender[:]) {
+		return nil, refuse(refusalUnknownSigner, "the sender is not a member, a removed device or the admin of the last link")
+	}
+	return theirs, nil
 }
 
 // checkBase decides from the chain and the base alone.
@@ -1030,8 +1188,19 @@ func (s *groupState) receiveConfirmation(raw []byte) { s.confirmations[string(ra
 func (s *groupState) inForce() (chain, *signedBase) {
 	var bestChain chain
 	var bestBase *signedBase
+	// Two recoveries that name the same link can take turns to replace each other.
+	// Each chain is walked once, so the walk ends.
+	seen := map[string]bool{}
 	var walk func(c chain)
 	walk = func(c chain) {
+		var key []byte
+		for _, l := range c {
+			key = append(key, l.digest...)
+		}
+		if seen[string(key)] {
+			return
+		}
+		seen[string(key)] = true
 		var here *signedBase
 		for _, raw := range s.bases {
 			if b, err := checkBase(c, raw); err == nil {
@@ -1048,8 +1217,14 @@ func (s *groupState) inForce() (chain, *signedBase) {
 			}
 		}
 		for _, raw := range s.links {
-			if l, err := checkLink(c, raw); err == nil {
-				walk(append(slices.Clone(c), l))
+			// A recovery may name any earlier link (take-over, R-02(a)); a handover
+			// names the last link only. A link already in the chain is not added again.
+			for j := len(c) - 1; j >= 0; j-- {
+				l, err := checkLink(c[:j+1], raw)
+				if err != nil || (j < len(c)-1 && l.Kind != linkKindRecovery) || c.index(l.digest) >= 0 {
+					continue
+				}
+				walk(append(slices.Clone(c[:j+1]), l))
 			}
 		}
 	}

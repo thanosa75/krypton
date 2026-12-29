@@ -184,7 +184,7 @@ A device that has not synced since the removal still accepts the removed devices
 1. On another device, the user enters the recovery kit and chooses a master password for the group.
 2. The device fetches the latest member list from a remaining device, or opens the backup file with the kit.
 3. The user checks the list and removes the lost device and any device they do not recognise.
-4. The device creates a new group signing key pair, a new recovery key and a new group key. It signs the change with the recovery key from the kit. A vault whose key it cannot open is marked `key pending` and keeps its key number, and the other vaults get new keys (G-26, G-35).
+4. The device creates a new group signing key pair, a new recovery key and a new group key. It signs the change with the recovery key from the kit. A vault whose key it cannot open is marked `key pending` and keeps its key number, and each vault it can open gets a new key (G-35).
 5. The remaining devices accept the change and refuse the lost device. The app prints a new kit, and the old one no longer works.
 
 **Why the lost device cannot compete.** It still holds the old group signing key, and somebody who unlocks it could sign changes. Every

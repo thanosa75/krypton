@@ -196,15 +196,15 @@ A person who holds the code can also occupy the temporary address first. The pro
 3. The receiver checks that the sender's address is the contact address of the identifier in the record. This check applies on a relay only.
 4. Then the receiver follows one case:
    - **member** of the group: it checks the signature, applies the record, and answers with `INTRODUCTION_ANSWER`;
-   - **unknown** device: it checks the signed addition by the rules of KR-023, then the signature, then it does as for a member;
-   - **removed** device: it checks the signature and then answers only with `REMOVAL`, as N-25 sets out.
+   - **unknown** device: it checks the signed addition by the rules of KR-023, then the signature, then it does as for a member. An introduction with a recovery attachment is checked under the exception of N-25 instead;
+   - **removed** device: it checks the signature and then handles the device as N-25 sets out. Apart from the exception of N-25, it answers only with `REMOVAL`.
 5. Only after the checks of the first two cases does the receiver give the device to its node. A removed device is given to a node only under the exception of N-25.
 
-**N-25** Removed device. A removed device is not given to a node, and its open connections end (KR-143 criterion 3), except in the recovery session of the exception below. It learns of the removal only through the exchange:
+**N-25** Removed device. A removed device is not given to a node, and its open connections end (KR-143 criterion 3), except in the recovery session of the exception below. It learns of the removal through the exchange of steps 1 to 4:
 
 1. It introduces itself at the contact address of the old key number.
 2. An informed device first verifies the record signature of the `INTRODUCTION` with the transport key that it holds for the removed device, from the earlier member list or a valid signed addition. If the signature does not fit, or if it holds no such key, it drops the message without an answer (N-21). This check applies on a relay and on the local network. The record is not applied.
-3. If the signature fits, an informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds the signed removal with its links (G-19 of `PEER_GROUPS_SPEC.md`): 3,422 bytes, a count of 1 byte (0 to 7), and the most recent signed links of 8,539 bytes each. It has at most 63,196 bytes, and with the 30 bytes of N-19 at most 63,226 bytes. It holds no key, no member list and no name (P-36 of `PEER_SPEC.md`).
+3. If the signature fits, an informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds the signed removal with its links (G-19 of `PEER_GROUPS_SPEC.md`): 3,422 bytes, a count of 1 byte (0 to 7), and the most recent signed links of 8,539 bytes each. It has at most 63,196 bytes, and with the 30 bytes of N-19 at most 63,226 bytes. It holds no secret key, no member list and no name (P-36 of `PEER_SPEC.md`).
 4. The answer holds no network key, no region and no address.
 
 The identifier in a record proves nothing until the signature is checked. Without this check, any holder of the old session part could name a removed device on the local network and receive its signed removal. For this check, the informed device keeps that transport key at least as long as it keeps the old session part.
@@ -213,12 +213,12 @@ Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another 
 
 **Exception for a competing recovery.** Two devices that hold competing recoveries (G-45 of `PEER_GROUPS_SPEC.md`) may meet in a recovery session:
 
-- The session runs inside the tunnel on TCP 7410, with the ALPN name `krypton-recovery`. No other port or ALPN name is used for it.
+- The session runs inside the tunnel on TCP 7410, with the ALPN name `krypton-recovery`. No other port or ALPN name is used for it. A `krypton-peer` session with a device that the receiver holds as removed is still handled by section 3.6 of `PEER_SPEC.md`.
 - Case (i) of G-45 needs nothing special.
 - In cases (ii) and (iii) of G-45, the sender introduces itself at the contact address of any key number that both devices keep.
 - The `INTRODUCTION` carries a recovery attachment: a count of 1 byte (1 to 7 links), then n × 8,539 bytes of links, then the 1,952-byte transport public key of the sender. Its length is 1 + n × 8,539 + 1,952 bytes, which is 10,492 to 61,726 bytes. A signed addition is 9,760 to 9,860 bytes, so the length tells the two apart. A length that does not match its count is dropped (N-21). The largest such message is 65,487 bytes (N-22).
 - The receiver checks, in this order: the SHA-256 hash of the transport key is the identifier in the record (P-03 of `PEER_SPEC.md`); the record signature fits that key; the links connect to a link that it holds and form a valid chain (G-04, G-10); the chain wins against its own chain (G-10); and the sender is in its member list, in `removed devices`, or is the administering device of the last link of that chain.
-- If all checks hold, the receiver gives the sender to its node for `krypton-recovery` only, and answers with `INTRODUCTION_ANSWER`. The links are not applied yet.
+- If all checks hold, the receiver gives the sender to its node for `krypton-recovery` only, and answers with `INTRODUCTION_ANSWER`. The links are not applied yet. That happens only in the recovery session, together with a base.
 - When the recovery session ends, or after 60 s without one, the receiver removes the sender from its node, unless the list now in force contains it.
 - If a check fails, a removed device whose record signature fits gets `REMOVAL`, as in step 3. Every other sender gets no answer.
 - The sender gives the receiver to its own node for this session only, after it has checked the signature of the answer with the transport key that it holds.
@@ -336,8 +336,8 @@ Table 12. Destinations allowed by the function of N-42.
 | Address of the relay list (https) | Yes |
 | Addresses from valid device records | Yes |
 | Addresses with a valid local tag, and typed addresses | Yes |
-| Multicast, for local discovery | Yes. Section 12 records that NET-15 is to name it |
-| The local router, for port mapping | Yes. Section 12 records that NET-15 is to name it |
+| Multicast, for local discovery | Yes. NET-15 names it |
+| The local router, for port mapping | Yes. NET-15 names it |
 | Log and control servers of Tailscale, and everything else | No. Refused with an error |
 
 A tunnel address is dialled only after the device record has been loaded. Until then the call waits. It never goes to the ordinary network.
@@ -422,7 +422,7 @@ The other choice is an own list. The administering device changes the list addre
 - The length of a message shows the number of addresses in the record.
 - A removed device gets no notice of its removal once the old session part is erased (N-26).
 - An observer on the local network sees that the app runs, and sees the times and sizes of the announcements (N-37).
-- Multicast and the local router's port mapping are allowed by the one function of N-42. NET-15 is to name both (section 12).
+- Multicast and the local router's port mapping are allowed by the one function of N-42. NET-15 names both (section 12).
 
 ## 10. Assumptions not verified
 
@@ -517,7 +517,7 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 
 Check against a related requirement:
 
-- **NET-15.** It names only the group and the relay list as destinations. N-42 also allows multicast, for local discovery, and the local router, for port mapping. NET-15 is to name both, so that it matches N-42 (R-11 of `PEER_REVIEW.md`).
+- **NET-15.** It names the group, the relay list, multicast, for local discovery, and the local router, for port mapping, as the destinations of N-42. N-42 allows exactly these, so the two agree (R-11 of `PEER_REVIEW.md`).
 
 Checks against related stories:
 

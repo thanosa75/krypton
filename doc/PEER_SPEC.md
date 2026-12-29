@@ -231,7 +231,7 @@ A device that holds a competing recovery uses the separate recovery session of `
 
 **P-35** The notice does not depend on the proof of the removed device. The informed device may already have erased the old session part (Q-24), and the notice must still arrive (KR-038); P-40 sets the limit that applies after the erasure. TLS keeps the order of messages in one direction, so the notice always arrives after the first `PROOF` of the informed device. The notice is safe to send for three reasons: it is signed by the group signing key, it goes only to the holder of the removed device's transport key, and it reveals only the removal.
 
-**P-36** Obligation for `PEER_GROUPS_SPEC.md` (G-19): the signed removal contains no key, no member list and no name. G-19 states how a removed device checks the signature after a handover that it has not seen.
+**P-36** Obligation for `PEER_GROUPS_SPEC.md` (G-19): the signed removal contains no secret key, no member list and no name. Its links hold public keys and identifiers only. G-19 states how a removed device checks the signature after a handover that it has not seen.
 
 **P-37** `REFUSE` with `DEVICE_REMOVED` without a valid signed removal has no effect except ending the session. In particular, nothing is deleted because of it.
 
@@ -239,7 +239,7 @@ A device that holds a competing recovery uses the separate recovery session of `
 
 **P-39** If neither device knows of the removal, the session is an ordinary one (GAP-31).
 
-**P-40** A removed device is not given to a `tsnet` node for the session service (KR-143 criterion 3). The one exception is the recovery session of N-25 in `PEER_NETWORK_SPEC.md`, which uses only the ALPN `krypton-recovery`. Otherwise the removed device gets the signed removal as the answer to an introduction at the contact address of the old key, as N-25 of that document sets out. This works only while the informed device keeps the old session part (Q-24). Section 3.6 still applies to a session over another connection, or to one that is open when the removal arrives.
+**P-40** A removed device is not given to a `tsnet` node for the session service (KR-143 criterion 3). The one exception is the recovery session of N-25 in `PEER_NETWORK_SPEC.md`. Otherwise the removed device gets the signed removal as the answer to an introduction at the contact address of the old key, as N-25 of that document sets out. This works only while the informed device keeps the old session part (Q-24). Section 3.6 still applies to a session over another connection, or to one that is open when the removal arrives.
 
 ### 3.7 Closing
 
@@ -283,7 +283,7 @@ Table 6. Other secrets.
 | Group signing private key | 32-byte seed | random | administering device, wrapped under the master password; in memory while open | no |
 | Recovery secret | see G-06 and G-07 of `PEER_GROUPS_SPEC.md` | random, printed in the recovery kit | wrapped under the master password until the kit check, then erased (G-07) | no |
 
-**P-44** While the group is locked, neither the group key nor the entry part may be readable. The entry part follows from the group key. The group signing private key follows the same rule: it is removed from memory at lock. The recovery secret is also wrapped under the master password and is erased after the kit check (G-07). Neither value is ever logged (SEC-V09).
+**P-44** While the group is locked, neither the group key nor the entry part may be readable. The entry part follows from the group key. The group signing private key and the recovery secret follow the same rule. Each is wrapped under the master password, is unavailable while the group is locked, and is removed from memory at lock. The recovery secret is also erased after the kit check (G-07). Neither value is ever logged (SEC-V09).
 
 **P-45** The session part reveals neither the group key nor the entry part. HKDF is one-way, and the labels differ.
 

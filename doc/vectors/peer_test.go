@@ -90,6 +90,27 @@ func specHeaderRow(spec, key string) (string, bool) {
 	return "", false
 }
 
+// TestOtherSecretsLockRule checks that P-44 covers the group signing private
+// key and the recovery secret: unavailable while locked and removed from memory
+// at lock.
+func TestOtherSecretsLockRule(t *testing.T) {
+	spec := specText(t)
+	_, rest, found := strings.Cut(spec, "**P-44**")
+	if !found {
+		t.Fatal("P-44 is missing from the specification")
+	}
+	body, _, _ := strings.Cut(rest, "\n\n")
+	for _, s := range []string{
+		"group signing private key and the recovery secret",
+		"unavailable while the group is locked",
+		"removed from memory at lock",
+	} {
+		if !strings.Contains(body, s) {
+			t.Errorf("P-44 does not contain %q", s)
+		}
+	}
+}
+
 // TestSpecHeader checks that PEER_SPEC.md states the version of the generator
 // and that it is reviewed, and that peer.json carries the same version.
 func TestSpecHeader(t *testing.T) {

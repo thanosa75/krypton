@@ -640,7 +640,7 @@ func addLink(chain []link, signed []byte, spec int) ([]link, error) {
 		return nil, err
 	}
 	if l.kind == kindCreate {
-		return addCreate(chain, l, body, sig, spec)
+		return addCreate(chain, l, body, sig)
 	}
 	if len(chain) == 0 {
 		return nil, brokenChain
@@ -672,9 +672,12 @@ func addLink(chain []link, signed []byte, spec int) ([]link, error) {
 	return append(slices.Clone(chain[:i+1]), l), nil
 }
 
-func addCreate(chain []link, l link, body, sig []byte, spec int) ([]link, error) {
+// The last key number of a create link is 0 (section 3.1). Any other value is an unused
+// field that is not zero (G-01), so the link is malformed. The ceiling of G-21 cannot
+// be reached here.
+func addCreate(chain []link, l link, body, sig []byte) ([]link, error) {
 	zero := make([]byte, 32)
-	if !bytes.Equal(l.group, zero) || !bytes.Equal(l.previous, zero) {
+	if !bytes.Equal(l.group, zero) || !bytes.Equal(l.previous, zero) || l.lastKey != 0 {
 		return nil, malformedObject
 	}
 	if len(chain) != 0 || l.serial != 1 || l.recovery != 0 {
@@ -682,9 +685,6 @@ func addCreate(chain []link, l link, body, sig []byte, spec int) ([]link, error)
 	}
 	if err := verify(l.signingKey, "sign-link", body, sig); err != nil {
 		return nil, err
-	}
-	if spec >= 2 && uint64(l.lastKey) > ceiling(0) {
-		return nil, limitExceeded
 	}
 	return []link{l}, nil
 }

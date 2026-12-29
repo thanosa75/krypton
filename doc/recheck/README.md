@@ -1,12 +1,21 @@
 # Recheck of the `peer` test vectors
 
-This program recalculates the test vectors of the `peer` specifications from the text of the specifications, and reports each difference from the committed vector files. It was written independently of the generator in `doc/vectors`: it reads only the specifications and the JSON files, and no Go file of this module imports or copies that generator.
+This program recalculates the test vectors of the `peer` specifications from the text of the specifications, and reports each difference from the committed vector files and the expected refusal of each invalid example.
+
+## Independence
+
+The program was written from the text of the specifications and the JSON files. No Go file of this module imports or copies the generator in `doc/vectors`. Two limits apply, as in [PEER_REVIEW.md](../PEER_REVIEW.md), section 2:
+
+- The author of this program had seen the first 80 lines of a test file of the generator before writing it.
+- After the first run, the author read parts of the generator to resolve differences and notes. The changes of R-26, R-29 and R-30 were made after that.
+
+Both programs use the same standard library, so this program is not a fully independent implementation.
 
 ## Status
 
-- `PEER_SPEC.md` and `peer.json`: 19 vectors, recalculated.
-- `PEER_NETWORK_SPEC.md` and `network.json`: 25 vectors, recalculated.
-- `PEER_GROUPS_SPEC.md` and `groups.json`: 46 vectors recalculated and 62 invalid examples judged.
+- `PEER_SPEC.md` and `peer.json`: version 2, 19 vectors recalculated.
+- `PEER_NETWORK_SPEC.md` and `network.json`: version 2, 25 vectors recalculated.
+- `PEER_GROUPS_SPEC.md` and `groups.json`: version 2, 46 vectors recalculated and 62 invalid examples judged.
 
 The committed output is in `result.txt`. Its last line is `differences: 0`.
 
@@ -16,7 +25,7 @@ The committed output is in `result.txt`. Its last line is `differences: 0`.
 cd doc/recheck && go run .
 ```
 
-The program reads `../PEER_SPEC.md`, `../PEER_NETWORK_SPEC.md`, `../PEER_GROUPS_SPEC.md` and `../vectors/*.json`. It prints one line per vector (`file name ok`, or `file name DIFFERENT expected <hex> calculated <hex>`; values longer than 32 bytes are shortened to their first 32 bytes, with length and SHA-256), the version check and the counts of each file, and the last line `differences: N`. It exits with 1 on any difference or error. Errors go to standard error through `log/slog`.
+The program reads `../PEER_SPEC.md`, `../PEER_NETWORK_SPEC.md`, `../PEER_GROUPS_SPEC.md` and `../vectors/*.json`. It prints one line per vector (`file name ok`, or `file name DIFFERENT expected <hex> calculated <hex>`; values longer than 32 bytes are shortened to their first 32 bytes, with length and SHA-256), one line per invalid example with the refusal it calculates, the version check and the counts of each file, and the last line `differences: N`. It exits with 1 on any difference or error. Errors go to standard error through `log/slog`.
 
 Tests: `cd doc/recheck && go test -race -cover ./...`.
 
@@ -37,13 +46,21 @@ Corrections of my own (none of them changed a value that the vectors expected):
 
 ## Notes on version 2
 
-The first run on the groups file showed three differences. One was an error of this program: it tried to build a chain for the example `link-unknown-format`, which holds one link alone. The other points are below. Where the text did not state a value, the program first used the assumption named here.
+The notes are numbered as in the first run. Each one names the specification, the rule, the vector or example, what is missing or different, and what this program assumed. Where the text does not state a value, the assumption is the one given here. Tasks t2 and t3 answer these notes in [RESOLVED.md](RESOLVED.md).
 
-1. `frame-over-limit` and `frame-header-length` contradicted P-19 and P-24 when the payload length is read from the header. The generator used the number of bytes received.
-2. The text did not name the refusal for a text or list over its maximum. Assumed `LIMIT_EXCEEDED`.
-3. Section 14 did not give the order of the checks of a base.
-4. It gave no order for the checks of a key message, and no refusal for a key message under the group signing key that names another device than the admin device. Assumed `MALFORMED_OBJECT`.
-5. G-55 gave no order for the invitation reasons, and did not say whether 600,000 ms is inside the 10 minutes. Assumed used, cancelled, expired, attempts, and expired at 600,000 ms.
-6. Section 3.1 gives the last key number of a create link as 0, and names no refusal for another value. Both programs accept a value up to the ceiling.
+Note 1. Specification `PEER_GROUPS_SPEC.md`, rules P-19 and P-24 of `PEER_SPEC.md`. Examples `frame-over-limit` and `frame-header-length` in `groups.json`. The text does not say whether the payload length is read from the header or counted from the bytes received, and the first run gave two readings that differ for these examples. P-24 says that the payload length is the value of the header. Assumed: the header value counts. The answer is in RESOLVED.md (R-26).
 
-Answers to these notes, and to any note added later, go in `RESOLVED.md`.
+Note 2. Specification `PEER_GROUPS_SPEC.md`, section 14. Any text or list over its maximum. The text names no refusal. Assumed: `LIMIT_EXCEEDED`.
+
+Note 3. Specification `PEER_GROUPS_SPEC.md`, section 14. The order of the checks of a base is not given. Assumed: the order in the refusal table.
+
+Note 4. Specification `PEER_GROUPS_SPEC.md`, section 14. The order of the checks of a key message is not given, and no refusal is named for a key message under the group signing key that names another device than the administering device. Assumed: `MALFORMED_OBJECT` for the second case, and the other signer is `UNKNOWN_SIGNER`. The program was changed to follow this.
+
+Note 5. Specification `PEER_GROUPS_SPEC.md`, rule G-55 and section 14. The order of the checks of an invitation is not given, and it is not stated whether 600,000 ms is inside the ten minutes. Examples `invitation-after-ten-minutes`, `invitation-used-twice` and `invitation-cancelled`. Assumed: the order used, cancelled, failed proofs, time; at 600,000 ms the invitation has expired. The program was changed to follow this.
+
+Note 6. Specification `PEER_GROUPS_SPEC.md`, section 3.1 and rule G-01. Example `link-create` and a create link whose last key number is not 0. Section 3.1 gives the last key number of a create link as 0, and G-01 says that an unused field is all zero. The text names no refusal for another value.
+- The first run of this program accepted any value up to the ceiling of G-21. That was an error of this program, found in review.
+- The generator refuses such a link as `MALFORMED_OBJECT`, and this program now does the same.
+- Assumed: `MALFORMED_OBJECT`. No invalid example in `groups.json` tests this case, so no vector differs. The text should name the refusal (RESOLVED.md, R-31).
+
+Answers to these notes, and to any note added later, go in [RESOLVED.md](RESOLVED.md).

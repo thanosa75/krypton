@@ -180,9 +180,14 @@ func TestLinkKeyNumberCeiling(t *testing.T) {
 }
 
 func TestCreateLinkRules(t *testing.T) {
-	over := createLink(t, 1<<31+1)
-	if _, err := addLink(nil, signed(t, groupSeed, "sign-link", over.encode()), 2); !errors.Is(err, limitExceeded) {
-		t.Errorf("create link above the ceiling: err = %v", err)
+	for _, last := range []uint32{1, 1 << 31, 1<<31 + 1} {
+		bad := createLink(t, last)
+		if _, err := addLink(nil, signed(t, groupSeed, "sign-link", bad.encode()), 2); !errors.Is(err, malformedObject) {
+			t.Errorf("create link with last key number %d: err = %v, want MALFORMED_OBJECT", last, err)
+		}
+	}
+	if _, err := addLink(nil, signed(t, groupSeed, "sign-link", createLink(t, 0).encode()), 1); err != nil {
+		t.Errorf("create link with last key number 0 under version 1: %v", err)
 	}
 	second := signed(t, groupSeed, "sign-link", createLink(t, 0).encode())
 	if _, err := addLink(testChain(t), second, 2); !errors.Is(err, brokenChain) {

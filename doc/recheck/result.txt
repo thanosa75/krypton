@@ -94,6 +94,7 @@ groups.json message-join-ready ok
 groups.json message-join-package ok
 groups.json message-join-done ok
 groups.json link-unknown-format UNKNOWN_FORMAT
+groups.json link-create-with-key-number MALFORMED_OBJECT
 groups.json group-key-with-a-vault MALFORMED_OBJECT
 groups.json base-with-trailing-byte MALFORMED_OBJECT
 groups.json addition-over-limit LIMIT_EXCEEDED
@@ -155,5 +156,5 @@ groups.json frame-unknown-type MALFORMED_MESSAGE
 groups.json frame-short-header MALFORMED_MESSAGE
 groups.json frame-wrong-length MALFORMED_MESSAGE
 groups.json frame-header-length MALFORMED_MESSAGE
-groups.json version 2 vectors 46 invalid 62
+groups.json version 2 vectors 46 invalid 63
 differences: 0
