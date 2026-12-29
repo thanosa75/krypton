@@ -18,3 +18,4 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.
 - Package `peer` creates and reads joining codes. An invitation ends after one use, 10 minutes (proposed, Q-08), 5 failed proofs or cancelling, and names the reason. The connection between the devices is not built yet (KR-034).
+- `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.

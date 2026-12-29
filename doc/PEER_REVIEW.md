@@ -63,8 +63,9 @@ What remains: entries dropped under R-23 are reported and the removal has to be 
 |---|---|---|---|
 | Transport key pair | OS key store | Yes | `PEER_SPEC.md` Table 1 |
 | Record-signing key pair | Wrapped under the master password | No | Table 1 |
-| Receiving key pair 1 | Wrapped under the master password | Yes | Table 1 |
+| Receiving key pair 1 | OS key store | Yes | Table 1, VD-49 |
 | Receiving key pair 2 | Wrapped under the master password | No | Table 1 |
+| Network key of `tsnet` | OS key store | Yes | N-01, VD-49 |
 | Session part of the group key | OS key store | Yes | Table 5, P-45 |
 | Entry part of the group key | Wrapped | No | Table 5, P-44, P-46 |
 | Proof key | Computed for each session, in memory | Yes | Table 5, P-57 |
@@ -77,6 +78,8 @@ What remains: entries dropped under R-23 are reported and the removal has to be 
 | Recovery secret | Wrapped until the kit check; erased after it | No | Table 6, G-07 |
 | Join code secret (16 bytes, part of the 21-byte code; 10 minutes) | Memory of the two devices | Not applicable | G-51, N-07, N-10, N-12 |
 | Join proof key | Derived from the code secret | Not applicable | G-51 |
+
+On 2026-12-29, KR-027 corrected the row of receiving key pair 1. The row now names the OS key store, because the pair is usable while locked. KR-027 also added the row of the network key (VD-49).
 
 Every secret is kept out of logs, error texts, crash reports and window titles (P-44, P-77, N-12, SEC-V09). Error texts contain no key, MAC, exporter value or payload (P-77).
 

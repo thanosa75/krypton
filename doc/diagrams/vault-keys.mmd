@@ -1,11 +1,15 @@
 flowchart LR
   subgraph Own["Unique to each device"]
-    T["Identity key pair"]
+    T["Transport key pair: device identity"]
     S["Record signing key pair"]
-    W["Key-receiving key pair"]
+    W1["Receiving key pair 1 (usable while locked)"]
+    W2["Receiving key pair 2 (only while open)"]
+    N["Network key of tsnet (usable while locked)"]
   end
   subgraph Shared["Shared"]
     F["Group key: all devices of the group"]
+    FS["Session part of the group key (usable while locked)"]
+    FE["Entry part of the group key (only while open)"]
     V["Vault key: devices of vault members"]
   end
   subgraph Admin["Administering device only"]
@@ -15,10 +19,15 @@ flowchart LR
     P["Recovery key: private half"]
   end
   T -->|"proves the device"| Session["Session between devices"]
-  F -->|"proves the group"| Session
-  W -->|"decrypts on delivery"| V
+  FS -->|"proves the group"| Session
+  N -->|"carries the connection"| Session
+  F -->|"derives"| FS
+  F -->|"derives"| FE
+  W1 -->|"decrypts on delivery"| FS
+  W2 -->|"decrypts on delivery"| F
+  W2 -->|"decrypts on delivery"| V
   V -->|"derives entry key"| Entry["Encrypted entry"]
-  F -->|"derives entry key"| Entry
+  FE -->|"derives entry key"| Entry
   S -->|"signs"| Entry
   R -->|"signs"| List["Member list"]
   P -->|"signs, and outranks the group signing key"| List

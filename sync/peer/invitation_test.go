@@ -129,7 +129,7 @@ func newTestInvitation(t *testing.T, ctx context.Context, clock Clock, s Setting
 	return inv
 }
 
-func codeOf(t *testing.T, inv *Invitation) JoinCode {
+func openCode(t *testing.T, inv *Invitation) JoinCode {
 	t.Helper()
 	code, err := inv.Code()
 	if err != nil {
@@ -190,7 +190,7 @@ func TestInvitationSingleUse(t *testing.T) {
 	inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
 	rec := newStopRecorder()
 	inv.OnEnd(rec.stop)
-	mac := proofOf(t, codeOf(t, inv))
+	mac := proofOf(t, openCode(t, inv))
 
 	j := mustProve(t, inv, mac)
 	if err := j.Open(); err != nil {
@@ -212,7 +212,7 @@ func TestInvitationSingleUse(t *testing.T) {
 func TestInvitationOneJoinAtATime(t *testing.T) {
 	clock := newFakeClock(invitationStart)
 	inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-	mac := proofOf(t, codeOf(t, inv))
+	mac := proofOf(t, openCode(t, inv))
 
 	j1 := mustProve(t, inv, mac)
 	for n := 0; n < 3; n++ {
@@ -253,7 +253,7 @@ func TestInvitationExpiresAtTenMinutes(t *testing.T) {
 	inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
 	rec := newStopRecorder()
 	inv.OnEnd(rec.stop)
-	code := codeOf(t, inv)
+	code := openCode(t, inv)
 	mac := proofOf(t, code)
 
 	clock.Advance(600*time.Second - time.Millisecond) // 599,999 ms
@@ -295,7 +295,7 @@ func TestInvitationChecksTimeWithoutCallbacks(t *testing.T) {
 	inv := newTestInvitation(t, context.Background(), silent, DefaultSettings())
 	rec := newStopRecorder()
 	inv.OnEnd(rec.stop)
-	mac := proofOf(t, codeOf(t, inv))
+	mac := proofOf(t, openCode(t, inv))
 
 	clock.Advance(600*time.Second - time.Millisecond)
 	wantOpen(t, inv)
@@ -330,7 +330,7 @@ func TestJoinTimesAfterProof(t *testing.T) {
 	t.Run("a join proved before the expiry may open after it", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		clock.Advance(599*time.Second + 999*time.Millisecond)
 		j := mustProve(t, inv, mac)
 		clock.Advance(time.Millisecond) // the invitation expires now
@@ -347,7 +347,7 @@ func TestJoinTimesAfterProof(t *testing.T) {
 	t.Run("a join that does not open in 120 s times out", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		j := mustProve(t, inv, mac)
 		clock.Advance(120*time.Second - time.Millisecond)
 		if err := j.Err(); err != nil {
@@ -368,7 +368,7 @@ func TestJoinTimesAfterProof(t *testing.T) {
 	t.Run("the 120 s do not apply after Open", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		j := mustProve(t, inv, mac)
 		if err := j.Open(); err != nil {
 			t.Fatalf("Open: %v", err)
@@ -386,7 +386,7 @@ func TestFailedProofsEndTheInvitation(t *testing.T) {
 	inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
 	rec := newStopRecorder()
 	inv.OnEnd(rec.stop)
-	mac := proofOf(t, codeOf(t, inv))
+	mac := proofOf(t, openCode(t, inv))
 
 	flipped := bytes.Clone(mac)
 	flipped[0] ^= 0xff
@@ -423,7 +423,7 @@ func TestCancelAndContextEnd(t *testing.T) {
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
 		rec := newStopRecorder()
 		inv.OnEnd(rec.stop)
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		j := mustProve(t, inv, mac)
 
 		inv.Cancel()
@@ -444,7 +444,7 @@ func TestCancelAndContextEnd(t *testing.T) {
 		inv := newTestInvitation(t, ctx, clock, DefaultSettings())
 		rec := newStopRecorder()
 		inv.OnEnd(rec.stop)
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		j := mustProve(t, inv, mac)
 
 		cancel()
@@ -466,7 +466,7 @@ func TestCancelAndContextEnd(t *testing.T) {
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
 		rec := newStopRecorder()
 		inv.OnEnd(rec.stop)
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		clock.Advance(599*time.Second + 999*time.Millisecond)
 		j := mustProve(t, inv, mac)
 		clock.Advance(time.Millisecond)
@@ -485,7 +485,7 @@ func TestCancelAndContextEnd(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		inv := newTestInvitation(t, ctx, clock, DefaultSettings())
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		clock.Advance(599*time.Second + 999*time.Millisecond)
 		j := mustProve(t, inv, mac)
 		clock.Advance(time.Millisecond)
@@ -501,7 +501,7 @@ func TestCancelAndContextEnd(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		inv := newTestInvitation(t, ctx, clock, DefaultSettings())
-		mac := proofOf(t, codeOf(t, inv))
+		mac := proofOf(t, openCode(t, inv))
 		j := mustProve(t, inv, mac)
 		if err := j.Open(); err != nil {
 			t.Fatalf("Open: %v", err)
@@ -541,7 +541,7 @@ func TestCancelAndContextEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewInvitation with the system clock: %v", err)
 		}
-		if got := codeOf(t, inv).Region(); got != 10 {
+		if got := openCode(t, inv).Region(); got != 10 {
 			t.Fatalf("Region = %d, want 10", got)
 		}
 		inv.Cancel()
@@ -553,7 +553,7 @@ func TestCancelAndContextEnd(t *testing.T) {
 func TestInvitationIsNotStored(t *testing.T) {
 	clock := newFakeClock(invitationStart)
 	first := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-	code := codeOf(t, first)
+	code := openCode(t, first)
 	mac := proofOf(t, code)
 	j := mustProve(t, first, mac)
 	first.Cancel()
@@ -602,9 +602,9 @@ func forbiddenImport(path string) bool {
 		strings.HasPrefix(path, "net/") || strings.HasPrefix(path, "database/")
 }
 
-// secretForms returns the forms in which the secret and the proof must not appear:
+// inviteSecretForms returns the forms in which the secret and the proof must not appear:
 // the text of the code, and the bytes as hex, base64 and a decimal list.
-func secretForms(code JoinCode, mac []byte) []string {
+func inviteSecretForms(code JoinCode, mac []byte) []string {
 	forms := []string{code.Text()}
 	for _, b := range [][]byte{code.secret[:], mac} {
 		h := hex.EncodeToString(b)
@@ -640,7 +640,7 @@ func assertNoSecret(t *testing.T, code JoinCode, mac []byte, errs []error, value
 			l.Info("value", "v", v)
 		}
 	}
-	for _, form := range secretForms(code, mac) {
+	for _, form := range inviteSecretForms(code, mac) {
 		if bytes.Contains(out.Bytes(), []byte(form)) {
 			t.Errorf("output holds a form of the secret or the proof (%d bytes of form)", len(form))
 		}
@@ -653,7 +653,7 @@ func TestNoSecretInErrors(t *testing.T) {
 	t.Run("used", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		code := codeOf(t, inv)
+		code := openCode(t, inv)
 		mac := proofOf(t, code)
 		j := mustProve(t, inv, mac)
 		if err := j.Open(); err != nil {
@@ -668,7 +668,7 @@ func TestNoSecretInErrors(t *testing.T) {
 	t.Run("expired", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		code := codeOf(t, inv)
+		code := openCode(t, inv)
 		mac := proofOf(t, code)
 		clock.Advance(599*time.Second + 999*time.Millisecond)
 		j := mustProve(t, inv, mac)
@@ -683,7 +683,7 @@ func TestNoSecretInErrors(t *testing.T) {
 	t.Run("too many attempts", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		code := codeOf(t, inv)
+		code := openCode(t, inv)
 		mac := proofOf(t, code)
 		var last error
 		for n := 0; n < maxFailedProofs; n++ {
@@ -698,7 +698,7 @@ func TestNoSecretInErrors(t *testing.T) {
 	t.Run("cancelled", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		code := codeOf(t, inv)
+		code := openCode(t, inv)
 		mac := proofOf(t, code)
 		j := mustProve(t, inv, mac)
 		inv.Cancel()
@@ -711,7 +711,7 @@ func TestNoSecretInErrors(t *testing.T) {
 	t.Run("wrong code", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-		code := codeOf(t, inv)
+		code := openCode(t, inv)
 		mac := proofOf(t, code)
 		_, err := inv.Prove(joinTestBinding, nil)
 		wantCode(t, err, WrongCode)
@@ -724,7 +724,7 @@ func TestNoSecretInErrors(t *testing.T) {
 func TestCodeWithChangedSecretIsRefused(t *testing.T) {
 	clock := newFakeClock(invitationStart)
 	inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-	mac := proofOf(t, codeOf(t, inv))
+	mac := proofOf(t, openCode(t, inv))
 
 	head := []byte{joinCodeVersion, 0, 0}
 	head = append(head, bytes.Repeat([]byte{0x41}, joinSecretLength)...)
@@ -798,7 +798,7 @@ func TestInvitationVectors(t *testing.T) {
 			now := vectorMillis(t, inputs["now_ms"])
 			clock := newFakeClock(time.UnixMilli(created))
 			inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-			mac := proofOf(t, codeOf(t, inv))
+			mac := proofOf(t, openCode(t, inv))
 			clock.Advance(time.Duration(now-created) * time.Millisecond)
 
 			if len(inputs["used"]) == 1 && inputs["used"][0] == 1 {
@@ -869,7 +869,7 @@ func TestGroupsSpecMatchesConstants(t *testing.T) {
 func TestConcurrentProofs(t *testing.T) {
 	clock := newFakeClock(invitationStart)
 	inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-	mac := proofOf(t, codeOf(t, inv))
+	mac := proofOf(t, openCode(t, inv))
 
 	const n = 20
 	start := make(chan struct{})
@@ -905,12 +905,12 @@ func TestConcurrentProofs(t *testing.T) {
 	}
 }
 
-// TestConcurrentUse checks that cancel, state reads, OnEnd and proofs at the same time
+// TestInvitationConcurrentUse checks that cancel, state reads, OnEnd and proofs at the same time
 // are safe, and that each stop function runs exactly once.
-func TestConcurrentUse(t *testing.T) {
+func TestInvitationConcurrentUse(t *testing.T) {
 	clock := newFakeClock(invitationStart)
 	inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
-	mac := proofOf(t, codeOf(t, inv))
+	mac := proofOf(t, openCode(t, inv))
 
 	recs := make([]*stopRecorder, 10)
 	for k := range recs {

@@ -58,7 +58,7 @@ type Join struct {
 	proved   time.Time
 	opened   bool
 	released bool
-	stopped  bool // a cancel ended it before it opened (VD-49)
+	stopped  bool // a cancel ended it before it opened (VD-50)
 }
 
 // NewInvitation makes an invitation with a new random code. region 0 means the
@@ -139,7 +139,7 @@ func (i *Invitation) Err() error {
 }
 
 // Cancel ends an open invitation. It also stops a proved join that has not
-// opened. This narrows G-55 as VD-49 of doc/DECISIONS.md records: the person who
+// opened. This narrows G-55 as VD-50 of doc/DECISIONS.md records: the person who
 // cancels is the one who would have to approve the join, so finishing it serves
 // nobody. A cancel after the expiry keeps the reason INVITATION_EXPIRED, but
 // still stops such a join. After Open, Cancel has no effect.
