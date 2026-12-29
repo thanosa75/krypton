@@ -624,6 +624,12 @@ class Journal:
         return self.nudges.submit(deliver)
 
 
+def woken(since):
+    """True when 'wake' was called after this time."""
+    wake = HOME / "wake"
+    return wake.exists() and wake.stat().st_mtime > since
+
+
 class Runner(Journal):
     page = "ui.html"
 
@@ -762,8 +768,8 @@ class Runner(Journal):
                     raise Blocked(f"claude is still at a usage limit after {LIMIT_PATIENCE // 3600} hours: {e}") from e
                 until = e.until if known else now + POLL * 40
                 self.emit("paused", until=round(until), reason=str(e))
-                while (left := until + POLL * 2 - time.time()) > 0:
-                    time.sleep(min(left, 60))  # in short pieces, because a sleeping computer stops the timer
+                while (left := until + POLL * 2 - time.time()) > 0 and not woken(now):
+                    time.sleep(min(left, POLL))  # in short pieces, because a sleeping computer stops the timer
                 if known:
                     since = time.time()
             except AgentError as e:
@@ -1878,6 +1884,12 @@ def cmd_decide(args):
     print(f"{run}: {args.choice}" + ("" if alive(run) else " (recorded; the runner is stopped, start the ticket to apply it)"))
 
 
+def cmd_wake(args):
+    HOME.mkdir(parents=True, exist_ok=True)
+    (HOME / "wake").touch()
+    print(f"Every ticket that waits at a usage limit tries again within {POLL:g} seconds")
+
+
 def cmd_stop(args):
     run = need_run(args.ticket)
     if not alive(run):
@@ -1917,6 +1929,7 @@ def main():
     p = add("decide", cmd_decide, "answer a run that waits", "ticket")
     p.add_argument("choice", choices=["retry", "replan", "abort"])
     p.add_argument("--note", default="", help="guidance passed to the agents")
+    add("wake", cmd_wake, "end the pause at a usage limit now, for example after credits were added")
     add("stop", cmd_stop, "stop a run; 'start' resumes it", "ticket")
     add("view", cmd_view, "show the page of a run, also after its end", "ticket").add_argument("--no-browser", action="store_true")
     add("board", cmd_board, "count the tickets in each status of the project board").add_argument("--add", action="store_true", help="add the columns that the factory uses")
