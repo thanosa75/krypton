@@ -11,7 +11,7 @@
 
 ## 0. Scope, status and conventions
 
-This document gives the bytes, limits and rules of `peer` for device keys, sessions and derived keys. It describes planned behaviour. Nothing here is implemented. The external security review (SEC-V13) follows in phase 5.
+This document gives the bytes, limits and rules of `peer` for device keys, sessions and derived keys. It describes planned behaviour. Only the derivation function `derive` (P-42) is implemented, in `sync/peer` (KR-034). The external security review (SEC-V13) follows in phase 5.
 
 - Every numeric limit is a proposed value.
 - Section 9 lists the assumptions that a trial could overturn. Section 8.1 lists the choices. None is verified, because the trials KR-002 and KR-007 are deferred (VD-44).
