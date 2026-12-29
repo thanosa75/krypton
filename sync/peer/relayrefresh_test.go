@@ -30,25 +30,26 @@ const (
 
 var errStoreFailed = errors.New("store failed")
 
-// fakeClock is a simulated clock that moves only when a test sets it.
-type fakeClock struct {
+// relayClock is a simulated clock that moves only when a test sets it. Its name differs from
+// fakeClock in invitation_test.go, which is in the same package.
+type relayClock struct {
 	mu  sync.Mutex
 	now time.Time
 }
 
-func (c *fakeClock) Now() time.Time {
+func (c *relayClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
 }
 
-func (c *fakeClock) Set(t time.Time) {
+func (c *relayClock) Set(t time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = t
 }
 
-func (c *fakeClock) Advance(d time.Duration) {
+func (c *relayClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
@@ -99,7 +100,7 @@ func (s *memStore) snapshot() RelayState {
 // harness holds the local HTTPS server that answers for the list, and the dial function that reaches only it.
 type harness struct {
 	srv   *httptest.Server
-	clock *fakeClock
+	clock *relayClock
 	roots *x509.CertPool
 
 	mu       sync.Mutex
@@ -111,7 +112,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{clock: &fakeClock{now: testStart}, handler: respond(validList(1))}
+	h := &harness{clock: &relayClock{now: testStart}, handler: respond(validList(1))}
 	h.srv = httptest.NewTLSServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
 	h.roots = x509.NewCertPool()
@@ -570,9 +571,9 @@ func TestDocumentsNameTheLimits(t *testing.T) {
 	if want := fmt.Sprintf("0 to %d bytes", maxRelayListAddressBytes); !strings.Contains(n29, want) {
 		t.Fatalf("N-29 does not contain %q", want)
 	}
-	vd49 := docLine(t, "DECISIONS.md", "| VD-49 |")
-	if want := fmt.Sprintf("%d s", int(relayListTimeout/time.Second)); !strings.Contains(vd49, want) {
-		t.Fatalf("VD-49 does not contain %q", want)
+	vd51 := docLine(t, "DECISIONS.md", "| VD-51 |")
+	if want := fmt.Sprintf("%d s", int(relayListTimeout/time.Second)); !strings.Contains(vd51, want) {
+		t.Fatalf("VD-51 does not contain %q", want)
 	}
 }
 
