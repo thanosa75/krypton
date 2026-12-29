@@ -479,7 +479,7 @@ Local names are not sent in `REFUSE`. The three PEER_SPEC codes at the end of th
 | `NUMBERS_DIFFER` | Comparison of the six-digit numbers fails | join ends, invitation ends | Yes |
 | `INVITATION_USED` | Second use of an invitation | join refused | Yes |
 | `INVITATION_EXPIRED` | Use after 10 minutes | join refused | Yes |
-| `TOO_MANY_ATTEMPTS` | More than 5 failed proofs | join refused | Yes |
+| `TOO_MANY_ATTEMPTS` | Use after 5 failed proofs (G-55) | join refused | Yes |
 | `INVITATION_CANCELLED` | Use after cancel or after the app closes | join refused | Yes |
 | `MESSAGE_TOO_LONG` | Message over its limit (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | Yes |
 | `MESSAGE_OUT_OF_ORDER` | Frame not allowed in this session or stage (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | Yes |
@@ -594,7 +594,12 @@ The valid vectors, in this order:
 | 45 | `message-join-package` | `JOIN_PACKAGE` |
 | 46 | `message-join-done` | `JOIN_DONE` |
 
-**Invalid vectors.** Each of the 41 names of section 14 has at least one example in `invalid`. For the flipped-byte test, one byte of each signed object is changed, in turn, in the body and in the signature. No byte is exempt. A change in the signature gives `BAD_SIGNATURE`. A change in a field gives the refusal of that field, for example `UNKNOWN_FORMAT` for the format byte and `MALFORMED_OBJECT` for an unused field that is no longer zero. The `invalid` section of the file holds the example of `BROKEN_CHAIN` given in G-04.
+**Invalid vectors.** Each of the 41 names of section 14 has at least one example in `invalid`. An example has a `name`, the `rule` that refuses it and its `inputs`. The `invalid` section holds the example of `BROKEN_CHAIN` given in G-04.
+
+**Changed bytes.** A signed object with a changed byte is refused. A change in the signature gives `BAD_SIGNATURE`. A change in the body gives the rule of the first check that fails in the order of section 14, for example `UNKNOWN_FORMAT` for the format byte. A second test changes bytes of each input of each valid vector and expects another output, with two exceptions:
+
+- `group-identifier` covers the body of the create link only, so a changed signature byte of its input leaves the output unchanged.
+- `recovery-key-number` reads bytes 0 to 2 of the link digest only, so a change in bytes 3 to 31 leaves the output unchanged.
 
 ## 18 What is not protected
 

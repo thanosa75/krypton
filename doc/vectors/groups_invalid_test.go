@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"regexp"
@@ -55,7 +56,7 @@ func TestEveryRefusalHasInvalidExample(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, e := range examples {
-		seen[e.Refusal] = true
+		seen[e.Rule] = true
 	}
 	var missing []string
 	for _, r := range refusals {
@@ -71,14 +72,14 @@ func TestEveryRefusalHasInvalidExample(t *testing.T) {
 		known[string(r)] = true
 	}
 	for _, e := range examples {
-		if !known[e.Refusal] {
-			t.Errorf("example %s names %s, which is not in the table", e.Name, e.Refusal)
+		if !known[e.Rule] {
+			t.Errorf("example %s names %s, which is not in the table", e.Name, e.Rule)
 		}
 	}
 }
 
-// TestInvalidExamplesFromFile checks that the invalid list of groups.json is
-// what the generator makes, so that each example is refused as it says.
+// TestInvalidExamplesFromFile reads the committed groups.json, takes each input
+// from the file, and checks that the check of the case refuses it by its rule.
 func TestInvalidExamplesFromFile(t *testing.T) {
 	data, err := os.ReadFile(groupsOutputPath)
 	if err != nil {
@@ -88,12 +89,35 @@ func TestInvalidExamplesFromFile(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("parse %s: %v", groupsOutputPath, err)
 	}
-	want, err := invalidExamples(mustScenario(t))
+	cases, err := invalidCases(mustScenario(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(doc.Invalid, want) {
-		t.Fatal("the invalid list of groups.json is not what the generator makes; run: cd doc/vectors && go run .")
+	if len(cases) != len(doc.Invalid) {
+		t.Fatalf("the file has %d examples, the generator %d", len(doc.Invalid), len(cases))
+	}
+	outputs := map[string]string{}
+	for _, v := range doc.Vectors {
+		outputs[v.Name] = v.Output
+	}
+	for i, e := range doc.Invalid {
+		if e.Name != cases[i].name {
+			t.Fatalf("example %d is %s, want %s", i, e.Name, cases[i].name)
+		}
+		in := make([][]byte, len(e.Inputs))
+		for k, input := range e.Inputs {
+			value := outputs[input.Vector]
+			if input.Hex != nil {
+				value = *input.Hex
+			}
+			if in[k], err = hex.DecodeString(value); err != nil {
+				t.Fatalf("%s: %v", e.Name, err)
+			}
+		}
+		got, ok := refusalOf(cases[i].check(in))
+		if !ok || string(got) != e.Rule {
+			t.Errorf("%s: refused with %q, want %s", e.Name, got, e.Rule)
+		}
 	}
 }
 
