@@ -6,7 +6,7 @@
 <style>
 __CSS__
 /* The line: one station per phase, in the order of the engine. */
-.line { display: grid; grid-template-columns: repeat(9, minmax(6.2rem, 1fr)); overflow-x: auto; padding: .25rem 0 1rem; }
+.line { margin-top: .9rem; display: grid; grid-template-columns: repeat(9, minmax(6.2rem, 1fr)); overflow-x: auto; padding: .25rem 0 1rem; }
 .line li { position: relative; padding: 1.35rem .75rem 0 0; }
 .line li::before { content: ""; position: absolute; top: .4rem; left: 0; right: 0; height: 2px; background: var(--line); }
 .line li:last-child::before { right: calc(100% - .8rem); }
@@ -56,6 +56,7 @@ __CSS__
 <nav aria-label="Tickets running now"><div class="wrap" id="nav"></div></nav>
 <div class="wrap">
   <header id="head"></header>
+  <div class="legend quiet"><span class="num" id="fresh"></span><span id="legend"></span></div>
   <ol class="line" id="line" aria-label="Phases"></ol>
   <div id="ask" aria-live="assertive"></div>
   <main>
@@ -92,13 +93,14 @@ function render(s) {
     el("dl", {}, ...[["State", state[0].toUpperCase() + state.slice(1)], ["Elapsed", span(end - s.started)], ["Agents", `${running} of ${agents.length}`], ["API price", `$${s.cost.toFixed(2)}`]]
       .map(([k, v]) => el("div", {title: k === "Agents" ? "Running now, of all started" : k === "API price" ? "As reported by claude; a subscription is not billed this way" : null}, el("dt", {}, k), el("dd", {}, v))))]);
 
+  draw("legend", 1, legend);
   const at = s.order.indexOf(s.phase);
   const stations = s.order.map((p, i) => {
     const f = s.phases[p], secs = f.seconds + (f.since ? end - f.since : 0);
-    return {p, cls: s.outcome === "merged" || i < at ? "past" : i > at ? "" : s.waiting || s.outcome ? "here stuck" : "here",
+    return {p, models: s.steps[i].models, cls: s.outcome === "merged" || i < at ? "past" : i > at ? "" : s.waiting || s.outcome ? "here stuck" : "here",
       text: f.visits ? span(secs) + (f.visits > 1 ? `, ${f.visits} rounds` : "") : "Not started"};
   });
-  draw("line", stations, () => stations.map(x => el("li", {class: x.cls, "aria-current": x.cls.startsWith("here") ? "step" : null}, el("b", {}, x.p), el("span", {class: "quiet num"}, x.text))));
+  draw("line", stations, () => stations.map(x => el("li", {class: x.cls, "aria-current": x.cls.startsWith("here") ? "step" : null}, el("b", {}, x.p, " ", x.models.map(badge)), el("span", {class: "quiet num"}, x.text))));
 
   draw("ask", s.waiting, () => s.waiting && ask(s.waiting));
 

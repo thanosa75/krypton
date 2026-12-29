@@ -17,6 +17,19 @@ __CSS__
 .tickets .top { display: flex; justify-content: space-between; gap: .5rem; }
 .tickets b { display: block; font-weight: 600; margin-block: .15rem; overflow-wrap: anywhere; }
 .tickets p { color: var(--quiet); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.tickets li.running { background: color-mix(in srgb, var(--teal) 7%, var(--panel)); }
+.tickets li.you { background: color-mix(in srgb, var(--orange) 9%, var(--panel)); }
+.tickets li.paused { border-color: var(--amber); box-shadow: inset 3px 0 0 var(--amber); background: color-mix(in srgb, var(--amber) 9%, var(--panel)); }
+.chip { padding: 0 .45rem; border-radius: 99px; font-weight: 600; font-size: 12px; line-height: 1.35rem; white-space: nowrap; background: var(--line); align-self: start; }
+.done .chip { background: var(--haiku); color: var(--on); } .running .chip { background: var(--teal); color: var(--on); }
+.paused .chip { background: var(--amber); color: var(--on); } .you .chip { background: var(--orange); color: #16181D; }
+.steps { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 2px; margin-block: .45rem; }
+.steps li, .steps li.done { all: unset; height: 1.3rem; border-radius: 3px; background: color-mix(in srgb, var(--line) 60%, transparent); font-size: 11px; font-weight: 700; line-height: 1.3rem; text-align: center; overflow: hidden; }
+.steps li.past { background: color-mix(in srgb, var(--c) 26%, transparent); color: var(--c); }
+.steps li.here { background: var(--c); color: var(--on); animation: pulse 1.6s ease-in-out infinite; }
+.steps li.paused { background: var(--amber); color: var(--on); }
+.steps li.stuck { background: var(--orange); color: #16181D; }
+.tickets .now { color: var(--ink); font-weight: 600; }
 .you-list { border-color: var(--orange); }
 .you-list li { padding-block: .6rem; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .you-list ul { margin-top: .6rem; }
@@ -24,6 +37,7 @@ __CSS__
 <p class="gone" id="gone" role="status" hidden>No answer from the flow. This is the last state it reported.</p>
 <div class="wrap">
   <header id="head"></header>
+  <div class="legend quiet" style="margin-bottom: 1rem"><span class="num" id="fresh"></span><span id="legend"></span></div>
   <main>
     <div>
       <div id="you" aria-live="polite"></div>
@@ -45,7 +59,23 @@ __JS__
 const YOU = {decision: "Decision needed", manual: "Manual check", owner: "Owner action", aborted: "Aborted", stopped: "Stopped", failed: "Does not start"};
 const NAMES = {done: "Done", running: "Running", ready: "Ready", blocked: "Blocked", crashed: "Restarting", ...YOU};
 
+const STEP = {past: "passed", here: "in work", paused: "paused", stuck: "stopped", next: "not reached"};
+
+function steps(s, r) {  // one segment per phase; the letter is the model that works, or last worked, there
+  const list = r.state === "done" && !r.steps ? s.order.map(name => ({name, state: "past", models: [], by: "program", rounds: 0})) : r.steps || s.order.map(name => ({name, state: "next", models: []}));
+  const text = x => `${x.name}: ${STEP[x.state]}${x.models.length ? `, ${x.models.map(modelName).join(" and ")}` : ""}${x.rounds > 1 ? `, ${x.rounds} rounds` : ""}`;
+  return el("ol", {class: "steps", "aria-label": "Phases"}, list.map(x => el("li", {title: text(x), "aria-label": text(x), class: `${x.state} ${x.models.length ? letter(x.models[0]) : "P"}`},
+    x.state === "next" ? "" : x.models.length ? x.models.map(letter).join("") : x.by === "program" ? "\u2022" : "")));
+}
+function now(s, r) {
+  const i = (r.steps || []).findIndex(x => x.name === r.stage), x = r.steps && r.steps[i];
+  if (r.state !== "running" || !x) return null;
+  return el("div", {class: "now"}, `${i + 1} of ${s.order.length}: ${x.name}${x.busy ? `, ${[...new Set(x.models)].map(modelName).join(" and ")}` : ""}${x.rounds > 1 ? `, round ${x.rounds}` : ""}, since ${clock(r.since).slice(0, 5)}`);
+}
+const paused = r => r.state === "running" && (r.steps || []).some(x => x.state === "paused");
+
 function render(s) {
+  draw("legend", 1, legend);
   const rows = Object.entries(s.rows).map(([id, r]) => ({id, ...r})), count = f => rows.filter(f).length;
   const done = count(r => r.state === "done"), running = count(r => r.state === "running"), you = rows.filter(r => r.state in YOU), end = s.ended || s.now;
   document.title = `${you.length ? `(${you.length}) ` : ""}${done} of ${rows.length} complete`;
@@ -66,9 +96,9 @@ function render(s) {
     const d = n(r => r.state === "done"), w = n(r => r.state === "running"), y = n(r => r.state in YOU);
     return el("section", {}, el("div", {class: "phase-head"}, el("h2", {}, name), el("span", {class: "quiet num"}, `${d} of ${list.length} complete`)),
       el("div", {class: "bar", role: "img", "aria-label": `${d} complete, ${w} running, ${y} need a person, of ${list.length}`}, part("", d), part("running", w), part("you", y), el("i", {style: `flex: ${list.length - d - w - y}; background: none`})),
-      el("ul", {class: "tickets"}, list.map(r => el("li", {class: r.state in YOU ? "you" : r.state},
-        el("div", {class: "top"}, el("span", {}, r.url ? link(r.url, r.id) : r.id), el("span", {class: r.state in YOU ? "no" : r.state === "running" || r.state === "done" ? "yes" : "quiet"}, r.state === "running" ? `Running, ${r.stage}` : NAMES[r.state])),
-        el("b", {}, r.title || ""), r.state !== "done" && r.why ? el("p", {title: r.why}, r.why) : null,
+      el("ul", {class: "tickets"}, list.map(r => el("li", {class: r.state in YOU ? "you" : paused(r) ? "paused" : r.state},
+        el("div", {class: "top"}, el("span", {}, r.url ? link(r.url, r.id) : r.id), el("span", {class: "chip"}, paused(r) ? "Paused" : NAMES[r.state])),
+        el("b", {}, r.title || ""), steps(s, r), now(s, r), r.state !== "done" && r.why ? el("p", {title: r.why}, r.why) : null,
         el("div", {class: "quiet"}, issue(r), r.pr && " ", r.pr && link(r.pr, "pull request"))))));
   }));
   drawNudges(s);

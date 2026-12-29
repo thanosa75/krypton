@@ -334,6 +334,21 @@ def read_events(path):
     return events, good
 
 
+WORKERS = {"explore": "explorer", "plan": "planner", "review": "reviewer", "implement": "implementer", "verify": "verifier"}
+
+
+def progress(s):
+    """The phases of a run for the progress bars: where it is, and the models that work or last worked in each phase."""
+    at, out = PHASES.index(s["phase"]), []
+    for i, p in enumerate(PHASES):
+        mine = [a for a in s["agents"].values() if a["role"] == WORKERS.get(p)]
+        busy = [a["model"] for a in mine if a["state"] == "running"]
+        state = "past" if i < at or s["outcome"] == "merged" else "next" if i > at else "stuck" if s["waiting"] or s["outcome"] else "paused" if s["paused"] else "here"
+        out.append({"name": p, "state": state, "models": [] if state == "next" else busy or [a["model"] for a in mine[-1:]], "busy": bool(busy),
+                    "rounds": s["phases"][p]["visits"], "by": "agents" if p in WORKERS else "program"})
+    return out
+
+
 def load(run):
     s = new_state()
     for e in read_events(HOME / "runs" / run / "events.jsonl")[0]:
@@ -662,7 +677,7 @@ class Runner(Journal):
         with self.lock:
             s = json.loads(json.dumps({k: v for k, v in self.state.items() if k != "maps"}))
         return {**s, "order": PHASES, "ladder_order": LADDER, "limits": {r: n for r, (_, n) in ROLES.items()}, "flow": flow_url(),
-                "rungs": {r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r)] for r in ROLES}, "others": others(self.run)}
+                "rungs": {r: [{"lane": lane, **rung(s, lane)} for lane in lanes(r)] for r in ROLES}, "others": others(self.run), "steps": progress(s)}
 
     def board(self, status):
         """Shows the status on the project board. The board never holds up the work."""
@@ -1335,6 +1350,7 @@ class Flow(Journal):
 
     def __init__(self, name):
         super().__init__(HOME / "flows" / name, flow_step, new_flow())
+        self.looked, self.steps = None, {}  # for the page only: when GitHub was read, and the progress of each ticket
         self.name, self.stories, self.github, self.scope = name, {}, None, []
         self.next_look, self.seen, self.cache = 0, set(), {}
 
@@ -1345,8 +1361,8 @@ class Flow(Journal):
             scope = list(self.scope)
         for t in scope:
             if t in s["rows"]:
-                s["rows"][t].update(title=stories[t]["title"], phase=stories[t]["phase"], issue=self.github["number"].get(t))
-        return {**s, "places": MAX_TICKETS, "repo": self.config["repo"]}
+                s["rows"][t].update(title=stories[t]["title"], phase=stories[t]["phase"], issue=self.github["number"].get(t), steps=self.steps.get(t))
+        return {**s, "order": PHASES, "looked": self.looked, "places": MAX_TICKETS, "repo": self.config["repo"]}
 
     def look(self):
         """Reads stories and issues again: when a run ended, and every few minutes, because people close issues too."""
@@ -1360,7 +1376,7 @@ class Flow(Journal):
             self.next_look = time.time() + POLL * 4
             return
         with self.lock:
-            self.stories, self.github, self.scope = stories, g, scope
+            self.stories, self.github, self.scope, self.looked = stories, g, scope, time.time()
         if self.state["note"]:
             self.emit("note", text="")
         self.next_look = time.time() + POLL * 20
@@ -1379,6 +1395,7 @@ class Flow(Journal):
                 s, live = self.load(run), alive(run)
             except (OSError, KeyError):
                 continue
+            self.steps[t] = progress(s)
             row = {"stage": s["phase"], "url": s["url"] if live else "", "pr": (s["pr"] or {}).get("url", ""), "cost": s["cost"], "why": ""}
             if s["outcome"] == "aborted" or (s["halted"] and not live):
                 if (s["ended"] or (s["log"][-1]["t"] if s["log"] else 0)) < (self.state["resumed"] or 0):
