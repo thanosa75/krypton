@@ -35,7 +35,7 @@ would be found late. The plan limits the effect by keeping the vault logic indep
 and by compiling that logic for iOS from phase 4 onwards.
 
 **Requested from the owner:** the actions in [DECISIONS.md](DECISIONS.md), section 2. Every gap in [GAPS.md](GAPS.md) has a rule and a
-phase. None of the code exists yet.
+phase. Only the empty module for `peer` and `replica` exists (KR-026).
 
 ## 2. How the request was interpreted
 

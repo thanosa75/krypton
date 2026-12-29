@@ -37,10 +37,12 @@ step() {
 }
 step "projects listed in dev/gate.env" sh dev/projects.sh
 step "go version pins" sh dev/go-version.sh check
+step "go.mod tidy" make -s tidy-check
 step "format" make -s fmt-check
 step "vet" make -s vet
 step "lint" make -s lint
 step "known vulnerabilities" make -s vuln
+step "library dependencies and builds without C" make -s lib-check
 step "tests, race detector, coverage" make -s cover-check RACE=-race
 if [ -n "$WEB_DIRS" ]; then
     step "web typecheck, lint, tests" make -s web-check

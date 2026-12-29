@@ -1,6 +1,6 @@
 # Remaining work: push gate and CI, 2026-12-29
 
-The push gate and CI are in place, but the only code they check so far is the vector generator in `doc/vectors`. Close an item by removing it here in the change that completes it.
+The push gate and CI are in place. The first module, `sync/`, and the vector generator in `doc/vectors` are checked now; the rest of the code does not exist yet. Close an item by removing it here in the change that completes it.
 
 ## For the owner
 
@@ -12,14 +12,13 @@ The push gate and CI are in place, but the only code they check so far is the ve
 
 | No. | Item | Story |
 |---|---|---|
-| 5 | Add to `make ci`: the check that `go.mod` is tidy, the forbidden dependencies, and the builds for macOS and Windows with `CGO_ENABLED=0` | KR-026 |
 | 6 | Run vet, lint and tests on macOS and Windows. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
 | 7 | Set the version constant and its rule | KR-065 |
 | 8 | Fill `WEB_DIRS`, and add the web build to `GEN` in the Makefile if Go embeds its output | KR-065 |
 | 9 | Fill `INTEGRATION_RE` with the first integration test | First such test |
 | 12 | Draw both receiving key pairs (Q-30) and the two parts of the group key in `doc/diagrams/vault-keys.mmd`, and render the PNG again. [PEER_SPEC.md](PEER_SPEC.md) already has two pairs | KR-027 |
-| 13 | Decide how a removed device still reaches the notice of its removal. KR-038 requires the notice, but KR-143 criterion 3 refuses connections of devices taken off the list. [PEER_SPEC.md](PEER_SPEC.md) section 3.6 names the open point | KR-024, KR-143 |
 | 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
+| 15 | Decide how a removed device still reaches the notice of its removal. KR-038 requires the notice, but KR-143 criterion 3 refuses connections of devices taken off the list. [PEER_SPEC.md](PEER_SPEC.md) section 3.6 names the open point | KR-024, KR-143 |
 
 ## Dark factory
 
