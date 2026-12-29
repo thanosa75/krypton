@@ -972,43 +972,62 @@ func readSpec(t *testing.T, name string) string {
 	return string(data)
 }
 
-// TestObjectLimitsMatchSpec checks the limits of the code against the text of PEER_GROUPS_SPEC.md
-// and PEER_NETWORK_SPEC.md. Each phrase must be in the text and must carry the value of its limit.
-// The signed sizes of table G-03 are checked on their own lines.
+// section returns the text of a section of a document, from its heading line to the next level-2 heading.
+// It fails the test when the heading is missing.
+func section(t *testing.T, text, heading string) string {
+	t.Helper()
+	start := strings.Index(text, "\n"+heading+"\n")
+	if start < 0 {
+		t.Fatalf("heading %q not found", heading)
+	}
+	rest := text[start+1:]
+	if end := strings.Index(rest[len(heading):], "\n## "); end >= 0 {
+		return rest[:len(heading)+end]
+	}
+	return rest
+}
+
+// TestObjectLimitsMatchSpec checks the limits of the code against the text of the specifications. The
+// limits of section 21 of PEER_GROUPS_SPEC.md are checked there, the list and text limits of the tables of
+// section 3 in section 3, and the record limits in PEER_NETWORK_SPEC.md. Each phrase must be in its text
+// and must carry the value of its limit. The signed sizes of table G-03 are checked on their own lines.
 func TestObjectLimitsMatchSpec(t *testing.T) {
 	groups := readSpec(t, "PEER_GROUPS_SPEC.md")
 	network := readSpec(t, "PEER_NETWORK_SPEC.md")
-	spec := groups + "\n" + network
+	assumptions := section(t, groups, "## 21 Assumptions")
+	bodies := section(t, groups, "## 3 Bodies")
 	limits := []struct {
+		text   string
 		phrase string
 		value  int
 	}{
-		{"64 devices", maxDevices},
-		{"`device entries`, a list of 1 to 64", maxDevices},
-		{"64 people", maxPeople},
-		{"`people`, a list of at most 64", maxPeople},
-		{"63 recoveries", maxRecoveries},
-		{"256 removed devices", maxRemoved},
-		{"`removed devices`, a list of at most 256", maxRemoved},
-		{"512 cut-offs", maxCutoffs},
-		{"`vault cut-offs`, a list of at most 512", maxCutoffs},
-		{"`shared vaults`, a list of at most 64", maxSharedVaults},
-		{"`access`, a list of at most 64", maxAccess},
-		{"`relay regions`, a list of at most 16", maxRelayRegions},
-		{"At most 16 addresses are allowed", maxRecordAddresses},
-		{"100 bytes for a device name", maxDeviceName},
-		{"200 bytes for a group name", maxGroupName},
-		{"`group name`, a text of 0 to 200 bytes", maxGroupName},
-		{"`name`, a text of 0 to 200 bytes", maxPersonName},
-		{"200 bytes for a relay list address", maxRelayListAddress},
-		{"1,024 bytes for contact", maxContact},
-		{"signature of 3,309 bytes", signatureLength},
-		{"It has 132 bytes, plus 18 bytes for each address", recordHeadLength},
-		{"It has 132 bytes, plus 18 bytes for each address", recordAddressLength},
-		{"at most 420 bytes", recordHeadLength + maxRecordAddresses*recordAddressLength},
+		{assumptions, "64 devices", maxDevices},
+		{assumptions, "64 people", maxPeople},
+		{assumptions, "63 recoveries", maxRecoveries},
+		{assumptions, "256 removed devices", maxRemoved},
+		{assumptions, "512 cut-offs", maxCutoffs},
+		{assumptions, "100 bytes for a device name", maxDeviceName},
+		{assumptions, "200 bytes for a group name", maxGroupName},
+		{assumptions, "200 bytes for a relay list address", maxRelayListAddress},
+		{assumptions, "1,024 bytes for contact", maxContact},
+		{bodies, "`device entries`, a list of 1 to 64", maxDevices},
+		{bodies, "`people`, a list of at most 64", maxPeople},
+		{bodies, "`removed devices`, a list of at most 256", maxRemoved},
+		{bodies, "`vault cut-offs`, a list of at most 512", maxCutoffs},
+		{bodies, "`shared vaults`, a list of at most 64", maxSharedVaults},
+		{bodies, "`access`, a list of at most 64", maxAccess},
+		{bodies, "`relay regions`, a list of at most 16", maxRelayRegions},
+		{bodies, "`group name`, a text of 0 to 200 bytes", maxGroupName},
+		{bodies, "`name`, a text of 0 to 200 bytes", maxPersonName},
+		{bodies, "`device name`, a text of 0 to 100 bytes", maxDeviceName},
+		{network, "At most 16 addresses are allowed", maxRecordAddresses},
+		{groups, "signature of 3,309 bytes", signatureLength},
+		{network, "It has 132 bytes, plus 18 bytes for each address", recordHeadLength},
+		{network, "It has 132 bytes, plus 18 bytes for each address", recordAddressLength},
+		{network, "at most 420 bytes", recordHeadLength + maxRecordAddresses*recordAddressLength},
 	}
 	for _, l := range limits {
-		if !strings.Contains(spec, l.phrase) || !strings.Contains(l.phrase, thousands(int64(l.value))) {
+		if !strings.Contains(l.text, l.phrase) || !strings.Contains(l.phrase, thousands(int64(l.value))) {
 			t.Errorf("spec does not state %q for the value %d", l.phrase, l.value)
 		}
 	}

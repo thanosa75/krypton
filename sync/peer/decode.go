@@ -115,8 +115,8 @@ func (r *reader) fail(code Code, format string, args ...any) {
 	}
 }
 
-// check records MALFORMED_OBJECT unless ok holds or a refusal is recorded already.
-func (r *reader) check(ok bool, format string, args ...any) {
+// require records MALFORMED_OBJECT unless ok holds or a refusal is recorded already.
+func (r *reader) require(ok bool, format string, args ...any) {
 	if r.err == nil && !ok {
 		r.fail(MalformedObject, format, args...)
 	}
@@ -208,7 +208,7 @@ func (r *reader) count(field string, limit int) int {
 // ascending checks that key is above the key before it, so that a list is sorted
 // and has no duplicate. A nil prev means that key is the first one.
 func (r *reader) ascending(field string, prev *[]byte, key []byte) {
-	r.check(*prev == nil || bytes.Compare(*prev, key) < 0, "%s is not strictly ascending", field)
+	r.require(*prev == nil || bytes.Compare(*prev, key) < 0, "%s is not strictly ascending", field)
 	*prev = key
 }
 
@@ -300,37 +300,36 @@ func readDevice(r *reader) deviceEntry {
 	d.receiving1 = r.take("device receiving key 1", receivingPublicKeyLength)
 	d.receiving2 = r.take("device receiving key 2", receivingPublicKeyLength)
 	sum := sha256.Sum256(d.transport)
-	r.check(bytes.Equal(sum[:], d.id[:]), "device identifier does not match its transport key")
+	r.require(bytes.Equal(sum[:], d.id[:]), "device identifier does not match its transport key")
 	return d
 }
 
 // parseBase decodes the body of a base (section 3.3). It checks the fixed fields,
 // the order and the limits of every list, that each device and each vault access
 // names a person of the base, and that the cut-offs resume above their last record
-// or do not resume. The fields point into body.
+// or do not resume. The first baseHeadLength bytes are read by parseBaseHead, the
+// rest by the reader. The head is a copy; the rest points into body.
 func parseBase(body []byte) (*baseBody, error) {
-	r := &reader{b: body}
-	r.format()
+	head, err := parseBaseHead(body)
+	if err != nil {
+		return nil, err
+	}
+	r := &reader{b: body, off: baseHeadLength}
 	var b baseBody
-	copy(b.head.group[:], r.take("group identifier", identifierLength))
-	copy(b.head.link[:], r.take("link digest", identifierLength))
-	b.head.version = r.u64("base version")
-	b.head.keyNumber = r.u32("base key number")
-	b.head.keyCheck = r.take("base key check", identifierLength)
-	r.check(b.head.version >= 1 && b.head.keyNumber >= 1, "base version and key number start from 1")
+	b.head = head
 	b.groupName = r.text("group name", maxGroupName)
 
 	n := r.count("relay regions", maxRelayRegions)
 	for i := 0; i < n && r.err == nil; i++ {
 		v := r.u16("relay region")
 		if i > 0 {
-			r.check(v > b.relayRegions[i-1], "relay regions are not strictly ascending")
+			r.require(v > b.relayRegions[i-1], "relay regions are not strictly ascending")
 		}
 		b.relayRegions = append(b.relayRegions, v)
 	}
 
 	b.relayListAddress = r.text("relay list address", maxRelayListAddress)
-	r.check(b.relayListAddress == "" || strings.HasPrefix(b.relayListAddress, relayListScheme),
+	r.require(b.relayListAddress == "" || strings.HasPrefix(b.relayListAddress, relayListScheme),
 		"relay list address does not start with %s", relayListScheme)
 
 	people := map[string]bool{}
@@ -345,12 +344,12 @@ func parseBase(body []byte) (*baseBody, error) {
 	}
 
 	n = r.count("device entries", maxDevices)
-	r.check(n >= 1, "a base has at least one device")
+	r.require(n >= 1, "a base has at least one device")
 	prev = nil
 	for i := 0; i < n && r.err == nil; i++ {
 		d := readDevice(r)
 		r.ascending("device entries", &prev, d.id[:])
-		r.check(people[string(d.person)], "device person is not a person of the base")
+		r.require(people[string(d.person)], "device person is not a person of the base")
 		b.devices = append(b.devices, d)
 	}
 
@@ -360,7 +359,7 @@ func parseBase(body []byte) (*baseBody, error) {
 		v := sharedVault{id: r.take("vault identifier", vaultLength)}
 		v.keyNumber = r.u32("vault key number")
 		pending := r.u8("vault key pending mark")
-		r.check(v.keyNumber >= 1 && pending <= 1, "vault key number starts from 1 and the pending mark is 0 or 1")
+		r.require(v.keyNumber >= 1 && pending <= 1, "vault key number starts from 1 and the pending mark is 0 or 1")
 		v.keyPending = pending == 1
 		r.ascending("shared vaults", &prev, v.id)
 		m := r.count("vault access entries", maxAccess)
@@ -369,8 +368,8 @@ func parseBase(body []byte) (*baseBody, error) {
 			a := vaultAccess{person: r.take("vault access person", personLength)}
 			a.role = Role(r.u8("vault access role"))
 			r.ascending("vault access", &prevPerson, a.person)
-			r.check(a.role == RoleReader || a.role == RoleEditor, "vault access role is not reader or editor")
-			r.check(people[string(a.person)], "vault access person is not a person of the base")
+			r.require(a.role == RoleReader || a.role == RoleEditor, "vault access role is not reader or editor")
+			r.require(people[string(a.person)], "vault access person is not a person of the base")
 			v.access = append(v.access, a)
 		}
 		b.vaults = append(b.vaults, v)
@@ -397,7 +396,7 @@ func parseBase(body []byte) (*baseBody, error) {
 		c.lastRecord = r.u64("cut-off last record")
 		c.resume = r.u64("cut-off resume")
 		r.ascending("vault cut-offs", &prevKey, c.key())
-		r.check(c.resume == 0 || c.resume > c.lastRecord, "cut-off resumes at or below its last record")
+		r.require(c.resume == 0 || c.resume > c.lastRecord, "cut-off resumes at or below its last record")
 		b.cutoffs = append(b.cutoffs, c)
 	}
 
@@ -458,7 +457,7 @@ func parseUpdate(body []byte) (*updateBody, error) {
 		r.fail(LimitExceeded, "contact has %d bytes, the limit is %d", n, maxContact)
 	}
 	r.take("contact", n)
-	r.check(u.counter >= 1, "counter starts from 1")
+	r.require(u.counter >= 1, "counter starts from 1")
 	if err := r.finish(); err != nil {
 		return nil, err
 	}
@@ -527,8 +526,8 @@ func parseRecord(body []byte) (*recordBody, error) {
 	tunnel := r.take("tunnel address", tunnelAddressLength)
 	slots := r.take("relay regions", recordRegions*2)
 	r.u8("number of addresses")
-	r.check(rec.keyNumber >= 1, "record key number starts from 1")
-	r.check(rec.sequence >= 1, "record sequence number starts from 1")
+	r.require(rec.keyNumber >= 1, "record key number starts from 1")
+	r.require(rec.sequence >= 1, "record sequence number starts from 1")
 
 	if r.err == nil {
 		rs := make([]uint16, recordRegions)
@@ -540,11 +539,11 @@ func parseRecord(body []byte) (*recordBody, error) {
 			used++
 		}
 		for _, v := range rs[used:] {
-			r.check(v == 0, "relay region follows an unused slot")
+			r.require(v == 0, "relay region follows an unused slot")
 		}
 		for i, v := range rs[:used] {
 			for _, w := range rs[:i] {
-				r.check(v != w, "relay region is repeated")
+				r.require(v != w, "relay region is repeated")
 			}
 		}
 		rec.regions = rs[:used]
@@ -645,7 +644,7 @@ func parseObject(kind ObjectKind, raw []byte) (*signedObject, error) {
 // verify checks the signature of the object with the public key of its signer. The
 // result for each key is kept, so that a second check with the same key costs
 // nothing. A key that does not parse, or a signature that does not verify, gives
-// BAD_SIGNATURE.
+// BAD_SIGNATURE. It is not safe for concurrent use, because it writes the map of results.
 func (o *signedObject) verify(public []byte) error {
 	key := string(public)
 	if err, ok := o.checked[key]; ok {

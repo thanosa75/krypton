@@ -531,4 +531,11 @@ Checks against related stories:
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
-Of this document, the network key pair (N-01, KR-027), the joining code (N-07 to N-09) and its validity (N-10, KR-034), and the relay list of N-28 with the address rules of N-29 (KR-045), have been tested in code, in `sync/peer`. Nothing else has. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
+Of this document, these parts have been tested in code, in `sync/peer`:
+
+- the network key pair (N-01, KR-027);
+- the joining code (N-07 to N-09) and its validity (N-10, KR-034);
+- the tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16, KR-031);
+- the relay list of N-28 with the address rules of N-29 (KR-045).
+
+Nothing else has. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
