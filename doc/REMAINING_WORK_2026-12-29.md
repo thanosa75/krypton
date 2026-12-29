@@ -19,6 +19,7 @@ The push gate and CI are in place, but the only code they check so far is the ve
 | 9 | Fill `INTEGRATION_RE` with the first integration test | First such test |
 | 12 | Draw both receiving key pairs (Q-30) and the two parts of the group key in `doc/diagrams/vault-keys.mmd`, and render the PNG again. [PEER_SPEC.md](PEER_SPEC.md) already has two pairs | KR-027 |
 | 13 | Decide how a removed device still reaches the notice of its removal. KR-038 requires the notice, but KR-143 criterion 3 refuses connections of devices taken off the list. [PEER_SPEC.md](PEER_SPEC.md) section 3.6 names the open point | KR-024, KR-143 |
+| 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
 
 ## Dark factory
 
