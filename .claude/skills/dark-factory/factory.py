@@ -75,8 +75,10 @@ UNION_FILES = ["CHANGELOG.md", "doc/MEMORY.md"]
 SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore): \S.{2,80}")
 
 READ_TOOLS = ["--tools", "Read,Grep,Glob", "--permission-mode", "manual"]
+# A hook of the user may put "rtk" before a command to shorten its output. These are commands that the agents may run without it too.
+RTK = [f"Bash(rtk {c} *)" for c in ("go", "gofmt", "make", "npm", "git status", "git diff", "git log", "git show", "ls", "grep", "read", "wc")] + ["Bash(rtk git status)", "Bash(rtk git diff)"]
 WRITE_TOOLS = ["--tools", "Read,Grep,Glob,Edit,Write,Bash,Skill", "--permission-mode", "acceptEdits",
-               "--allowedTools", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)",
+               "--allowedTools", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)", *RTK,
                "--disallowedTools", "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)", "Bash(git checkout *)", "Bash(gh *)"]
 
 
@@ -690,6 +692,8 @@ class Runner(Journal):
         # The pane and session variables would make the child report its state as the orchestrator's.
         drop = re.compile(r"HERDR_|TMUX|AI_AGENT$|CLAUDECODE$|CLAUDE_(PID|EFFORT)$|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SESSION|CHILD|MESSAGING|STARTER)")
         env = {k: v for k, v in os.environ.items() if not drop.match(k)}
+        if chrome := shutil.which("google-chrome") or shutil.which("chromium"):
+            env.setdefault("PUPPETEER_EXECUTABLE_PATH", chrome)  # mmdc renders with it when its own browser is not installed
         with self.lock:
             if self.stopping:
                 raise AgentError("the runner is stopping")
@@ -1072,11 +1076,16 @@ class Runner(Journal):
     def finish(self, merged):
         self.end_turn()
         for tidy in (self.close_issue, lambda: self.delete_remote_branch(merged)):
-            try:
-                tidy()
-            except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:  # the merge stands; report what is left
-                self.leftovers.append(one_line(e, 200))
-                self.emit("status", text=f"Not tidied: {self.leftovers[-1]}")
+            for n in range(1, 4):  # one failed call to GitHub is not worth the attention of a person
+                try:
+                    tidy()
+                    break
+                except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:  # the merge stands; report what is left
+                    problem = one_line(e, 200)
+                time.sleep(min(POLL, 5))
+            else:
+                self.leftovers.append(problem)
+                self.emit("status", text=f"Not tidied: {problem}")
         sh("git", "worktree", "remove", "--force", str(self.tree), check=False)
         sh("git", "branch", "-D", self.state["branch"], check=False)
         return None
