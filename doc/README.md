@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for owner review.** Of what is described as proposed, only the device keys (KR-027), the joining code and the invitation (KR-034) are implemented. |
+| Status | **Draft for owner review.** Of what is described as proposed, only the device keys (KR-027), the joining code, the invitation (KR-034) and the creation of a group (KR-029) are implemented. |
 | Version | 0.16, 2026-12-29. 0.2: multi-way sync across 6 to 20 devices. 0.3: shared group key, existing pairing code for joining, timestamps. 0.4: connections between different networks. 0.5: group setup and group signing key. 0.6: joining from any network. 0.7: walkthrough and rendered diagrams. 0.8: Wails v3.2.0. 0.9: one-time codes, chosen design and screen checklist. 0.10: several separate groups, such as Home and Office; "family" becomes "group". 0.11: app name Krypton, one master password for each group. 0.12: Mac and Windows first, iPhone and iPad later; a rule for every gap. 0.13: relays from Tailscale's public list, BSD-3-Clause licence. 0.14: user stories, approved screen design, open assumptions. 0.15: own repository, network connections through `tsnet` without a Tailscale account, shorter joining code. 0.16: Go 1.27.5, because 1.27.4 has known vulnerabilities. |
 | Audience | Project owner |
 | Base | Go 1.27.5 (the trials ran on earlier versions, named with each result); `tailscale.com` v1.106.8 (package `tsnet`); Wails v3.2.0 |
