@@ -70,6 +70,20 @@ Receiving pair 1 works while locked and receives only the new session part. Rece
 | Not after | `9999-12-31T23:59:59Z` |
 | Extensions | none |
 
+The DER encoding of these fields is also fixed, because it decides the certificate bytes:
+
+| Element | Encoding |
+|---|---|
+| Version | explicit tag `[0]`, INTEGER 2 (version 3) |
+| Three `AlgorithmIdentifier`s: in the signed part, outside it, and in the public key | SEQUENCE with the OID above only; the parameters are absent, not NULL |
+| Issuer and subject | one relative distinguished name with one attribute, `commonName` (OID `2.5.4.3`), as `PrintableString` (tag 0x13) |
+| Not before | `UTCTime` (tag 0x17): `200101000000Z` |
+| Not after | `GeneralizedTime` (tag 0x18): `99991231235959Z` |
+| Public key | BIT STRING with 0 unused bits that holds the 1,952-byte key of FIPS 204 |
+| Unique identifiers and extensions | the fields are omitted |
+
+The signature is computed over the DER bytes of the signed part (`tbsCertificate`).
+
 The certificate names no person, group or device.
 
 **P-07** A session sends exactly one certificate. It is at most 8,192 bytes long. A longer certificate is refused with `MESSAGE_TOO_LONG` (section 7).
@@ -306,7 +320,13 @@ Table 6. Other secrets.
 
 **P-54** The KEM and the key schedule are as follows. Only the first message of a context uses the nonce `base_nonce`.
 
-1. Recipient public key: `pk` = `pkM` (1,184 bytes) `||` `pkX` (32 bytes), from the receiving seed.
+1. Recipient key pair, from the 32-byte receiving seed, as in the key generation of X-Wing (IETF draft `draft-connolly-cfrg-xwing-kem`):
+   - `x` = SHAKE256(seed), 96 bytes of output;
+   - the ML-KEM-768 key pair is `ML-KEM.KeyGen_internal(d, z)` of FIPS 203, with `d` = `x[0:32]` and `z` = `x[32:64]`. `pkM` is its encapsulation key (1,184 bytes);
+   - the X25519 private key `skX` is `x[64:96]`. `pkX` = X25519(`skX`, base point) (RFC 7748, 32 bytes);
+   - the public key is `pk` = `pkM` `||` `pkX` (1,216 bytes).
+
+   The recipient computes `ssM` with the ML-KEM decapsulation key and `ssX` = X25519(`skX`, `ctX`), and then follows steps 4 and 6 to 10.
 2. ML-KEM-768 encapsulation with 32 bytes of randomness gives `ssM` and `ctM` (1,088 bytes).
 3. Ephemeral X25519 private key `e` (32 bytes). `ctX` is its public key. `ssX` is X25519(`e`, `pkX`).
 4. `shared` = SHA3-256(`ssM` `||` `ssX` `||` `ctX` `||` `pkX` `||` `5c2e2f2f5e5c`).
@@ -486,7 +506,7 @@ Table 11. Assumptions that have not been verified.
 | A-01 | The system key stores return 32-byte secrets while the group is locked (Q-03) | KR-002, deferred (VD-44) | The storage interface of KR-027 changes. The locked state of section 4 needs another design |
 | A-02 | This TLS profile works between a Mac and a PC over `tsnet` | KR-007, deferred (VD-44) | The profile changes. The session takes any `net.Conn`, so the carrier can change without changing the session code |
 | A-03 | Go selects the cipher, which may be AES-128-GCM (Q-05, GAP-16) | KR-007. The result comes from one Linux computer only | A 256-bit session cipher needs a separate record layer (section 8) |
-| A-04 | The HPKE codepoints and the MLKEM768-X25519 combiner of P-50 and P-54 are as written | None | Not checked against the final IETF text. A difference changes the key delivery bytes and the vectors |
+| A-04 | The HPKE codepoints, the seed expansion and the MLKEM768-X25519 combiner of P-50 and P-54 are as written | None | Not checked against the final IETF text. A difference changes the receiving public keys, the key delivery bytes and the vectors |
 | A-05 | The numeric limits of this document are right | None | A limit that proves too small raises the specification version |
 | A-06 | Owner assumptions Q-03, Q-05, Q-24 and Q-30 hold | None; owner decision | Sections 3.4, 4.2, 4.4 and 8 change |
 
