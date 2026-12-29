@@ -330,7 +330,7 @@ Table 13. Settings of `peer`, with the proposed defaults. A test checks each row
 | Setting | Default | Meaning |
 |---|---|---|
 | `RetryFirst` | 1 s | First wait after a refusal, a rate message, or when no path works |
-| `RetryMax` | 5 min | Longest wait between two attempts |
+| `RetryMax` | 5 min | Largest base of the wait. The random variation of N-46 is added on top, so a wait can be just under 6 min |
 | `RetryVariation` | 20% | Random variation added to each wait, upwards only (N-46) |
 | `RetryReset` | 1 min | A connection that lasted this long resets the wait to `RetryFirst` |
 | `ProbeInterval` | 10 s | Interval between probes of a path |
@@ -365,6 +365,8 @@ Check against the other values: a path that is lost after 30 s (`PathLost`), the
 - wait = base + floor(base × r / 327,680), where r is a random value from 0 to 65,535.
 
 The random term adds 0% to just under 20% of the base. The wait is never less than the base. Table 14 gives the bases.
+
+A device counts the refusals, n, separately for each group and each region. A connection to the region that lasted at least `RetryReset` (1 min) resets the count, so the next refusal has n = 1. After a restart of the app, no waiting time is shorter than `RetryFirst` (1 s).
 
 Table 14. Base of the wait, in milliseconds.
 
