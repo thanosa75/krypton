@@ -296,16 +296,26 @@ func (e *encoder) u64(v uint64) {
 	}
 }
 
+// length16 converts n to a two-byte length. It refuses n outside 0 to math.MaxUint16,
+// so that the conversion cannot overflow.
+func length16(n int) (uint16, bool) {
+	if n < 0 || n > math.MaxUint16 {
+		return 0, false
+	}
+	return uint16(n), true
+}
+
 // count writes the number of elements of a list, which is at most limit.
 func (e *encoder) count(name string, n, limit int) {
 	if e.err != nil {
 		return
 	}
-	if n < 0 || n > limit {
+	v, ok := length16(n)
+	if !ok || n > limit {
 		e.fail("%s has %d elements, the limit is %d", name, n, limit)
 		return
 	}
-	e.buf = binary.BigEndian.AppendUint16(e.buf, uint16(n))
+	e.buf = binary.BigEndian.AppendUint16(e.buf, v)
 }
 
 // varBytes writes a length of two bytes and the bytes, which are at most limit.
@@ -314,11 +324,12 @@ func (e *encoder) varBytes(name string, b []byte, limit int) {
 		return
 	}
 	n := len(b)
-	if n < 0 || n > limit {
+	v, ok := length16(n)
+	if !ok || n > limit {
 		e.fail("%s has %d bytes, the limit is %d", name, n, limit)
 		return
 	}
-	e.buf = binary.BigEndian.AppendUint16(e.buf, uint16(n))
+	e.buf = binary.BigEndian.AppendUint16(e.buf, v)
 	e.buf = append(e.buf, b...)
 }
 

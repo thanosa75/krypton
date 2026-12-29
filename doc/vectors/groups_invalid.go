@@ -161,7 +161,7 @@ func invalidExamples(s *scenario) ([]invalidExample, error) {
 		err := c.check(c.input)
 		got, ok := refusalOf(err)
 		if !ok || got != c.rule {
-			return nil, fmt.Errorf("invalid example %s: got %v, want %s", c.name, err, c.rule)
+			return nil, fmt.Errorf("invalid example %s: got %w, want %s", c.name, err, c.rule)
 		}
 		out = append(out, invalidExample{Name: c.name, Refusal: string(c.rule), Hex: hex.EncodeToString(c.input)})
 	}
