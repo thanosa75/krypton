@@ -154,6 +154,14 @@ class Rules(unittest.TestCase):
         f.step(s, {"t": 9, "type": "decision", "choice": "retry", "note": "smaller"})
         self.assertEqual((f.rung(s, "planner")["exhausted"], s["notes"]), (False, ["smaller"]))
 
+    def test_replan_hands_the_old_plan_and_its_findings_to_the_planner(self):
+        old = plan(("a", ["x"], []))
+        s = events(("plan", {"plan": old}), verdict(False, "planner"))
+        found = s["findings"]
+        self.assertTrue(found)
+        f.step(s, {"t": 9, "type": "decision", "choice": "replan", "note": ""})
+        self.assertEqual((s["plan"], s["findings"]), (old, found))
+
     def test_same_log_gives_the_same_state(self):
         log = [("phase", {"name": "plan"}), verdict(False), ("phase", {"name": "review"}), ("done", {"outcome": "merged"})]
         self.assertEqual(json.dumps(events(*log)), json.dumps(events(*log)))
