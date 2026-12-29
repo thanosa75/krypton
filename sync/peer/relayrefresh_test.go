@@ -485,12 +485,6 @@ func TestConcurrentRefreshDownloadsOnce(t *testing.T) {
 	for range callers - 1 {
 		go refresh()
 	}
-	select {
-	case <-store.later:
-		t.Fatal("a second Refresh saved an attempt while the first was in progress")
-	case <-time.After(200 * time.Millisecond):
-		// A bounded wait for an event that must not happen. The correct code never reports one.
-	}
 	releaseOnce()
 
 	trues := 0
@@ -502,6 +496,11 @@ func TestConcurrentRefreshDownloadsOnce(t *testing.T) {
 		if res.ok {
 			trues++
 		}
+	}
+	// Every call has returned here, so any save by a second call has already been reported. The first call makes
+	// one save after the first, the list it stored; a save of a second call would make it two.
+	if n := len(store.later); n != 1 {
+		t.Fatalf("saves after the first = %d, want 1 (only the first call's result)", n)
 	}
 	if trues != 1 {
 		t.Fatalf("Refresh returned true %d times, want exactly once", trues)
