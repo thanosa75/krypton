@@ -13,7 +13,7 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 
 | No. | Item | Story |
 |---|---|---|
-| 6 | The tests of `sync` run on Windows in the CI job `desktop`. They have not run on macOS: GitHub twice had no free `macos-15` machine within 15 minutes, so the owner had it left out for now. Add it to the job again; KR-028 asks for it. The integration tests of `peer` (build tag `integration`) must run in this job on both systems (KR-143); no run on either is recorded. Vet, lint, the race detector, windows-11-arm and the app are still open. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
+| 6 | The CI job `desktop` is set up to run, on Windows only, the unit tests of `sync` and the integration tests of `peer` (build tag `integration`, KR-143). No run of the integration tests on Windows or macOS is recorded. Adding macOS back to the job is open, and KR-028 asks for it. GitHub twice had no free `macos-15` machine within 15 minutes, so the owner had it left out for now. Vet, lint, the race detector, windows-11-arm and the app are still open. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
 | 7 | Set the version constant and its rule | KR-065 |
 | 8 | Fill `WEB_DIRS`, and add the web build to `GEN` in the Makefile if Go embeds its output | KR-065 |
 | 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
@@ -44,6 +44,6 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 
 - The nightly job has not run yet.
 - The web step has not run, because no npm project exists.
-- The integration tests of `sync/peer` ran on Linux (amd64) only, on the author's machine. The job `integration` has run on GitHub and failed once. No passing run of it in CI, and no run of the job `desktop`, is recorded.
+- The integration tests of `sync/peer` ran on Linux (amd64) only, on the author's machine. The job `integration` has run on GitHub and failed once. No passing run of them in CI is recorded, in the job `integration` or in the job `desktop`.
 - The hooks were tested on Linux only.
 - The dark factory has not sent a nudge through a real tmux, has not yet merged on GitHub, and has run on Linux only.
