@@ -33,7 +33,7 @@ Tell the user the address, then **end your turn**, as for a single ticket.
   to record what the missing trial leaves unverified.
 - **Waiting.** A ticket that needs a decision gives its place to another one. With 5 such tickets the flow starts nothing new. When nothing can start, the
   flow nudges once and goes on when an issue is closed on GitHub.
-- **Usage limits.** Agents pause until the reset of the limit and then continue. No decision is needed.
+- **Usage limits.** Agents pause until the reset of the limit and then continue. No decision is needed. When the user has added credits, run `uv run $F wake`.
 - **Stop.** `flow stop` launches nothing more and lets running tickets finish. `flow stop --all` stops them too.
 
 ## Status on the project board
@@ -99,6 +99,7 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | `uv run $F flow status` | One line for each open ticket of the flow |
 | `uv run $F flow view` | Address of the page of the last flow |
 | `uv run $F view KR-026` | Address of the page, also after the end of the run |
+| `uv run $F wake` | Ends the pause of all tickets at a usage limit |
 | `uv run $F stop KR-026` | Stops the runner and its agents. `start KR-026` resumes at the same phase |
 | `uv run .claude/skills/dark-factory/test_factory.py` | Tests, in about 35 seconds, with stand-ins for claude, gh and herdr |
 

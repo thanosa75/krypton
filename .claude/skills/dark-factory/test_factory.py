@@ -63,8 +63,8 @@ elif me == "claude":
     elif role == "verifier":
         ok = ticket != "KR-001" or n > 4
         out = {"approved": ok, "summary": "checked", "findings": [] if ok else no}
-    if ticket == "KR-004" and role == "explorer" and n == 1:
-        print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": time.time() + 1}}))
+    if ticket == "KR-004" and role == "explorer" and n <= 2:
+        print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": time.time() + (3600 if n == 1 else 1)}}))
         print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit"})); sys.exit(1)
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.5, "structured_output": out}))
 elif me == "gh":
@@ -380,6 +380,10 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.cli("flow", "stop").returncode, 0)  # the running tickets go on
         self.until(lambda: "stopped" in self.cli("flow", "status").stdout.splitlines()[0])
         self.assertEqual(self.cli("flow", "start", "--no-browser").returncode, 0)
+
+        paused = lambda: any(e["type"] == "paused" and e["until"] > time.time() + 60 for e in f.read_events(self.w / "home/runs/KR-004/events.jsonl")[0])
+        self.until(paused)
+        self.assertEqual(self.cli("wake").returncode, 0)  # that limit would last an hour
 
         s = self.until(lambda: (x := self.flow())["stall"] and x)
         self.assertEqual({t: r["state"] for t, r in s["rows"].items()}, {"KR-001": "done", "KR-004": "done", "KR-007": "done", "KR-008": "manual", "KR-009": "blocked"})
