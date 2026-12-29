@@ -900,6 +900,13 @@ func TestBuffersOverwritten(t *testing.T) {
 	}
 	check("sign record", store)
 
+	netSeed, err := id.networkKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(netSeed)
+	check("network key", store)
+
 	session := []byte(secretMarker)
 	sessionCopy := bytes.Clone(session)
 	if err := id.StoreSessionPart(ctx, 1, session); err != nil {

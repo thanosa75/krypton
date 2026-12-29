@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -359,6 +360,66 @@ class Rules(unittest.TestCase):
             self.assertIn(f"Bash({command} *)", f.WRITE_TOOLS[no:])
         self.assertNotIn("Bash", f.READ_TOOLS[f.READ_TOOLS.index("--tools") + 1].split(","))
 
+    def test_checks_of_a_branch_behind_the_base_are_not_awaited(self):
+        runner = next(c for c in vars(f).values() if isinstance(c, type) and hasattr(c, "do_checks"))
+        r = runner.__new__(runner)
+        r.state, r.config = {"pr": {"number": 1}}, {"checks": ["lint"]}
+        r.head, r.behind, r.finish = lambda: "a", lambda: True, lambda sha: f"finished {sha}"
+        pr = {"state": "OPEN", "headRefOid": "a", "statusCheckRollup": []}
+        old = f.online
+        f.online = lambda *a: subprocess.CompletedProcess(a, 0, json.dumps(pr), "")
+        try:
+            self.assertEqual(r.do_checks(), "publish")
+            pr["state"] = "MERGED"  # the base holds the merge itself then
+            self.assertEqual(r.do_checks(), "finished a")
+        finally:
+            f.online = old
+
+    def test_a_failed_check_is_corrected_with_its_log(self):
+        r = f.Runner.__new__(f.Runner)
+        r.state, r.config, r.head, r.behind, r.emit, judged = {"pr": {"number": 1}}, {"checks": ["test"]}, lambda: "a", lambda: False, lambda *a, **k: 0, []
+        r.judge = lambda *a: judged.append(a[2][0]["problem"])
+        check = lambda name, status, end: {"__typename": "CheckRun", "name": name, "status": status, "conclusion": end, "detailsUrl": "https://x/runs/1/job/2"}
+        rolls = [[check("test", "COMPLETED", "FAILURE"), check("lint", last, end)] for last, end in (("IN_PROGRESS", ""), ("COMPLETED", "CANCELLED"))]
+        online = lambda *a: subprocess.CompletedProcess(a, 0, json.dumps({"state": "OPEN", "headRefOid": "a", "statusCheckRollup": rolls.pop(0)}), "")
+        logs = ["", "test\tRun make\t2026-12-29T22:13:47.1Z --- FAIL: TestX\n"]
+
+        def sh(*a, **kw):
+            self.assertEqual(rolls, [], "GitHub gives no log while another check runs")
+            return subprocess.CompletedProcess(a, 0, logs.pop(0) if logs else "", "")
+
+        with unittest.mock.patch.multiple(f, online=online, sh=sh, POLL=0):
+            self.assertEqual(r.do_checks(), "implement")
+            self.assertTrue(judged[0].endswith("log:\n--- FAIL: TestX"), judged)
+            with self.assertRaises(f.Blocked):
+                r.ci_log(check("test", "COMPLETED", "FAILURE"))
+
+    def test_a_ticket_keeps_its_turn_until_it_is_merged_or_needs_a_decision(self):
+        class Fake(f.Runner):
+            def __init__(self):
+                self.state, self.merge_turn, self.tree, self.said, self.behind_base = {"ticket": "KR-001", "branch": "b", "pr": {"number": 1}}, None, home, [], 1
+
+            def emit(self, kind, **e):
+                self.said.append(e.get("text", kind))
+
+            def git(self, *a, **kw):
+                return subprocess.CompletedProcess(a, self.behind_base if a[0] == "merge-base" else 1 if a[0] == "push" else 0,
+                                                   "AGENTS.md\n" if "--diff-filter=U" in a else "", "pre-push: gate failed")
+
+            def judge(self, *a):
+                pass
+
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(f, "HOME", Path(d)), unittest.mock.patch.object(f, "fetch"):
+            home = Path(d)
+            t, free = Fake(), lambda: bool((lock := f.try_lock(home / "merge.lock")) and (lock.close() or True))
+            self.assertEqual((t.do_publish(), free()), ("implement", False), "a conflict")
+            self.assertEqual((home / "merge.lock").read_text(), "KR-001")
+            t.behind_base = 0
+            self.assertEqual((t.do_publish(), free()), ("implement", False), "a failed gate")
+            self.assertEqual(sum("turn to merge" in x for x in t.said), 1)
+            t.end_turn()
+            self.assertTrue(free())
+
     def test_agents_start_through_rtk_where_it_is_installed(self):
         old = f.shutil.which
         try:
@@ -486,6 +547,14 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(one["ladder"]["implementer-one"]["model"], "sonnet")  # its verifiers rejected twice
         self.assertNotIn("implementer-two", {k for k, r in one["ladder"].items() if r["model"] != "haiku"})  # nobody rejected its work
         self.assertIn(("CI", False), [(v["judge"], v["approved"]) for v in two["verdicts"]])
+
+        turns = []  # nobody else gets the turn between a ticket's first turn and its merge, although a check of KR-002 failed on GitHub
+        for run in ("KR-001", "KR-002"):
+            log = f.read_events(self.w / "home/runs" / run / "events.jsonl")[0]
+            starts = [e["t"] for e in log if "turn to merge" in e.get("text", "")]
+            self.assertEqual(len(starts), 1)
+            turns.append((starts[0], next(e["t"] for e in log if e.get("text") == "All checks passed; merging")))
+        self.assertLess(min(turns)[1], max(turns)[0])
 
         show = lambda path: subprocess.run(["git", "show", f"develop:{path}"], cwd=self.w / "origin.git", text=True, capture_output=True).stdout
         self.assertIn("KR-001 by sonnet", show("doc/kr-001.md"))

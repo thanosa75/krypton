@@ -1026,7 +1026,7 @@ class Runner(Journal):
                 problems = [finding("'make ci' failed. End of its output:\n" + tail, fix="Correct the cause. Do not weaken the check.")]
         if problems:
             self.judge("gate", "implementer", problems)
-            return self.back_to_work()
+            return "implement"
         self.emit("status", text="make ci passed")
         return "publish" if self.state["verified"] else "verify"
 
@@ -1054,24 +1054,24 @@ class Runner(Journal):
         ok = self.judge("verify", "implementer", [f for o in outs if not o["approved"] for f in o["findings"]])
         return "publish" if ok else "implement"
 
-    def back_to_work(self):
-        self.end_turn()
-        return "implement"
-
     def end_turn(self):
         if self.merge_turn:
+            (HOME / "merge.lock").write_text("")
             self.merge_turn.close()
             self.merge_turn = None
 
     def do_publish(self):
-        """One ticket at a time from here on, so that each is tested on top of the one merged before it."""
+        """One ticket at a time from here on, so that each is tested on top of the one merged before it. It keeps its turn while it corrects conflicts
+        and failed checks, so nothing is merged in between. The turn ends with the merge, a decision or the end of the process."""
         s = self.state
         if not self.merge_turn:
             path = HOME / "merge.lock"
             self.merge_turn = try_lock(path)
             if not self.merge_turn:
-                self.emit("status", text="Waiting for another ticket to finish its merge")
+                self.emit("status", text=f"Waiting for {path.read_text() or 'another ticket'} to finish its merge")
                 self.merge_turn = try_lock(path, wait=True)
+            path.write_text(s["ticket"])
+            self.emit("status", text="It is this ticket's turn to merge; the others wait")
         fetch()
         if self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode:
             return self.take_base()
@@ -1087,7 +1087,7 @@ class Runner(Journal):
             if "pre-push: gate failed" not in out:
                 raise Blocked(f"git push failed 4 times: {one_line(out[-300:], 300)}")
             self.judge("push gate", "implementer", [finding("The pre-push gate failed. End of its output:\n" + out[-6000:])])
-            return self.back_to_work()
+            return "implement"
         if not s["pr"]:
             fields = ("gh", "pr", "list", "--head", s["branch"], "--state", "open", "--json", "number,url")
             if not json.loads(sh(*fields).stdout):
@@ -1118,7 +1118,7 @@ class Runner(Journal):
             conflicts.remove(f)
         if conflicts:
             self.emit("conflict", findings=[finding(f"Conflict with {BASE}. Keep the intent of both sides and remove the markers.", file=f) for f in conflicts])
-            return self.back_to_work()
+            return "implement"
         self.git("commit", "-q", "-m", f"Merge {BASE} into {self.state['branch']}")
         self.emit("commit", by="factory", sha=self.head(), subject=f"Merge {BASE}")
         return "gate"
@@ -1134,29 +1134,37 @@ class Runner(Journal):
     def manual_checks(self):
         return "\n".join(f"- [ ] {one_line(c, 600)}".replace("@", "@\u200b") for c in (self.state["plan"] or {}).get("manual_checks") or [])
 
+    def behind(self):
+        """True if the base branch has commits that this branch lacks."""
+        fetch()
+        return bool(self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode)
+
     def do_checks(self):
         s, n = self.state, str(self.state["pr"]["number"])
         sha, end = self.head(), time.time() + CHECKS_TIMEOUT
         required = self.config["checks"]
-        shown = None
+        shown, entered = None, True
         while time.time() < end:
             pr = json.loads(online("gh", "pr", "view", n, "--json", "state,headRefOid,statusCheckRollup").stdout)
             if pr["state"] == "MERGED":
                 return self.finish(pr["headRefOid"])
             if pr["state"] == "CLOSED":
                 raise Blocked(f"Pull request #{n} was closed without a merge")
+            if entered and self.behind():  # after a wait: GitHub starts no checks while the branch conflicts with the base
+                return "publish"
+            entered = False
             checks = [c for c in pr["statusCheckRollup"] or [] if c["__typename"] == "CheckRun"]
             if pr["headRefOid"] == sha and checks:
                 ended = {c["name"]: c["conclusion"] for c in checks if c["status"] == "COMPLETED"}
-                if "CANCELLED" in ended.values():
+                bad = [c for c in checks if c["conclusion"] in ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")]
+                if "CANCELLED" in ended.values() and not bad:
                     raise Blocked(f"A check of pull request #{n} was cancelled")
-                if bad := [c for c in checks if c["conclusion"] in ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")]:
+                if bad and all(c["status"] == "COMPLETED" for c in checks):  # GitHub gives no log before the whole run has ended
                     self.judge("CI", "implementer", [finding(f"The check '{c['name']}' failed on GitHub. End of its log:\n{self.ci_log(c)}") for c in bad])
-                    return self.back_to_work()
+                    return "implement"
                 passed = {name for name, end_state in ended.items() if end_state == "SUCCESS"}
                 if set(required) <= passed and all(c["status"] == "COMPLETED" for c in checks):
-                    fetch()
-                    if self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode:
+                    if self.behind():
                         return "publish"  # someone else merged meanwhile
                     self.emit("status", text="All checks passed; merging")
                     sh("gh", "pr", "merge", n, "--merge", "--match-head-commit", sha)
@@ -1169,8 +1177,13 @@ class Runner(Journal):
         raise Blocked(f"The checks of pull request #{n} did not finish in {CHECKS_TIMEOUT // 60} minutes")
 
     def ci_log(self, check):
-        m = re.search(r"/runs/(\d+)/job/(\d+)", check["detailsUrl"] or "")
-        return sh("gh", "run", "view", "--job", m[2], "--log-failed", check=False).stdout[-5000:] if m else "no log"
+        """End of the log. An agent without it can only guess, so a missing log needs a decision."""
+        if m := re.search(r"/runs/(\d+)/job/(\d+)", check["detailsUrl"] or ""):
+            for _ in range(10):  # the log can come a little later than the result
+                if log := sh("gh", "run", "view", "--job", m[2], "--log-failed", check=False).stdout.strip():
+                    return re.sub(r"(?m)^[^\t\n]*\t[^\t\n]*\t\ufeff?(\S+Z )?", "", log)[-8000:]
+                time.sleep(POLL)
+        raise Blocked(f"The check '{check['name']}' failed on GitHub, and its log could not be read: {check['detailsUrl']}")
 
     def finish(self, merged):
         self.end_turn()

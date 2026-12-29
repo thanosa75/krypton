@@ -68,6 +68,32 @@ func TestErrorWrappedByCallers(t *testing.T) {
 	}
 }
 
+func TestVersionError(t *testing.T) {
+	cause := &peer.VersionError{Own: 1, Other: 2}
+	want := "the other device uses version 2, this device uses version 1"
+	if got := cause.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+
+	err := &peer.Error{Code: peer.CodeUnknownVersion, Err: cause}
+	wrapped := fmt.Errorf("session: %w", err)
+
+	var found *peer.Error
+	if !errors.As(wrapped, &found) {
+		t.Fatalf("errors.As did not find *peer.Error in %v", wrapped)
+	}
+	if found.Code != peer.CodeUnknownVersion {
+		t.Errorf("Code = %q, want %q", found.Code, peer.CodeUnknownVersion)
+	}
+	var version *peer.VersionError
+	if !errors.As(wrapped, &version) {
+		t.Fatalf("errors.As did not find *peer.VersionError through *peer.Error")
+	}
+	if version.Own != 1 || version.Other != 2 {
+		t.Errorf("versions = %d and %d, want 1 and 2", version.Own, version.Other)
+	}
+}
+
 func TestCodeText(t *testing.T) {
 	tests := []struct {
 		code peer.Code
@@ -86,6 +112,31 @@ func TestCodeText(t *testing.T) {
 		{code: peer.CodeTimeout, want: "TIMEOUT"},
 		{code: peer.CodeDeviceRemoved, want: "DEVICE_REMOVED"},
 		{code: peer.CodeWrongKit, want: "WRONG_KIT"},
+		{code: peer.CodePeerClassicalOnly, want: "PEER_CLASSICAL_ONLY"},
+		{code: peer.CodeUnknownVersion, want: "UNKNOWN_VERSION"},
+		{code: peer.CodeWrongDeviceKey, want: "WRONG_DEVICE_KEY"},
+		{code: peer.CodeWrongGroupKey, want: "WRONG_GROUP_KEY"},
+		{code: peer.CodeMessageTooLong, want: "MESSAGE_TOO_LONG"},
+		{code: peer.CodeMessageOutOfOrder, want: "MESSAGE_OUT_OF_ORDER"},
+		{code: peer.CodeMalformedMessage, want: "MALFORMED_MESSAGE"},
+		{code: peer.CodeTimedOut, want: "TIMED_OUT"},
+		{code: peer.CodeHandshakeFailed, want: "HANDSHAKE_FAILED"},
+		{code: peer.CodeDeviceRemoved, want: "DEVICE_REMOVED"},
+		{code: peer.CodeCanceled, want: "CANCELED"},
+		{code: peer.CodeSessionClosed, want: "SESSION_CLOSED"},
+		{code: peer.CodeConnectionFailed, want: "CONNECTION_FAILED"},
+		{code: peer.CodeRefused, want: "REFUSED"},
+		{code: peer.JoinCodeMalformed, want: "CODE_MALFORMED"},
+		{code: peer.JoinCodeUnknownVersion, want: "CODE_UNKNOWN_VERSION"},
+		{code: peer.JoinCodeChecksum, want: "CODE_CHECKSUM"},
+		{code: peer.RegionNotInList, want: "REGION_NOT_IN_LIST"},
+		{code: peer.WrongCode, want: "WRONG_CODE"},
+		{code: peer.InvitationUsed, want: "INVITATION_USED"},
+		{code: peer.InvitationExpired, want: "INVITATION_EXPIRED"},
+		{code: peer.TooManyAttempts, want: "TOO_MANY_ATTEMPTS"},
+		{code: peer.InvitationCancelled, want: "INVITATION_CANCELLED"},
+		{code: peer.TimedOut, want: "TIMED_OUT"},
+		{code: peer.InvalidSettings, want: "INVALID_SETTINGS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
