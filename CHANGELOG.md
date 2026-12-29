@@ -17,7 +17,6 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Specification of how devices find and reach each other, [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md), version 3, with test vectors. Version 2 was reviewed in KR-025; the changes of version 3 come from KR-143 and are not reviewed.
 - Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The second program reports no difference for the three vector files.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published, with no session protocol yet. `make ci` checks
-- Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.
 - Package `peer` holds a copy of Tailscale's default relay list, refreshes it at most once in 24 hours, keeps the last valid list when a refresh fails, and accepts another https address for each group. No app uses it yet.
 - Package `peer` creates and reads joining codes. An invitation ends after one use, 10 minutes (proposed, Q-08), 5 failed proofs or cancelling, and names the reason. The connection between the devices is not built yet (KR-034).
