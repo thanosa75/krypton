@@ -996,18 +996,22 @@ class Runner(Journal):
         return not self.git("diff", "--quiet", f"origin/{BASE}", "HEAD", "--", path, check=False).returncode
 
     def gate(self):
-        log = self.dir / "gate.log"
+        return self.long("gate", "make", "ci")
+
+    def long(self, name, *cmd):
+        """Runs a command that stop() must be able to end with everything it started. Returns whether it passed, and the end of its output."""
+        log = self.dir / f"{name}.log"
         with open(log, "w") as f:
-            p = subprocess.Popen(["make", "ci"], cwd=self.tree, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-            self.children["gate"] = p
+            p = subprocess.Popen(cmd, cwd=self.tree, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+            self.children[name] = p
             try:
                 code = p.wait(GATE_TIMEOUT)
             except subprocess.TimeoutExpired:
                 code = 1
                 f.write(f"\nstopped after {GATE_TIMEOUT // 60} minutes\n")
             finally:
-                kill_group(p.pid)
-                self.children.pop("gate", None)
+                end_group(p.pid)
+                self.children.pop(name, None)
         return code == 0, log.read_text(errors="replace")[-6000:]
 
     def do_gate(self):
@@ -1077,13 +1081,13 @@ class Runner(Journal):
             return self.take_base()
         self.emit("status", text="Pushing; the pre-push gate runs")
         for n in range(1, 5):  # GitHub sometimes refuses a push with an internal error
-            p = self.git("push", "-q", "-u", "origin", s["branch"], check=False, timeout=GATE_TIMEOUT)
-            out = (p.stdout + p.stderr).strip()
-            if not p.returncode or "pre-push: gate failed" in out or n == 4:
+            ok, out = self.long("push", "git", "push", "-q", "-u", "origin", s["branch"])
+            out = out.strip()
+            if ok or "pre-push: gate failed" in out or n == 4:
                 break
             self.emit("status", text=f"The push failed, attempt {n} of 4: {one_line(out[-200:], 200)}")
             time.sleep(min(POLL * n, 60))
-        if p.returncode:
+        if not ok:
             if "pre-push: gate failed" not in out:
                 raise Blocked(f"git push failed 4 times: {one_line(out[-300:], 300)}")
             self.judge("push gate", "implementer", [finding("The pre-push gate failed. End of its output:\n" + out[-6000:])])
@@ -1281,8 +1285,8 @@ class Runner(Journal):
     def stop(self):
         with self.lock:
             self.stopping = True
-            for p in list(self.children.values()):
-                kill_group(p.pid)
+            for name, p in list(self.children.items()):
+                (end_group if name == "push" else kill_group)(p.pid)
             self.emit("stopped")
         os._exit(0)
 
@@ -1295,6 +1299,17 @@ def claude():
 def kill_group(pid):
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, signal.SIGKILL)
+
+
+def end_group(pid, seconds=10):
+    """Asks a process group to end, so that the pre-push hook can remove its temporary worktree, and kills what is left."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGTERM)
+        end = time.time() + seconds
+        while time.time() < end:
+            time.sleep(0.05)
+            os.killpg(pid, 0)
+    kill_group(pid)
 
 
 def kill_lost(state):
@@ -2008,6 +2023,11 @@ def cmd_stop(args):
     if not alive(run):
         sys.exit(f"{run}: not running")
     os.kill(load(run)["pid"], signal.SIGTERM)
+    end = time.time() + 20  # a push needs a moment to clean up
+    while alive(run) and time.time() < end:
+        time.sleep(0.1)
+    if alive(run):
+        sys.exit(f"{run}: still stopping")
     print(f"{run}: stopped. 'start {args.ticket.upper()}' resumes it")
 
 
