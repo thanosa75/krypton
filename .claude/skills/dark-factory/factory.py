@@ -72,7 +72,8 @@ COLUMNS = {"Todo": ("GREEN", "This item hasn't been started"), "Planning": ("BLU
            "Done": ("PURPLE", "This has been completed")}
 NEEDED_ON_BASE = ["AGENTS.md", "CLAUDE.md", "Makefile", "dev/gates.sh", "dev/githooks/pre-push", ".github/workflows/ci.yml"]
 # These switch the checks on or off, so a change to them must be named in the approved plan.
-PROTECTED = ["dev/", ".github/", ".claude/", "Makefile", ".golangci.yml", "AGENTS.md", "CLAUDE.md"]
+# AGENTS.md is left out by a decision of the owner: a ticket may correct facts in it, and the verifiers refuse a change to its rules.
+PROTECTED = ["dev/", ".github/", ".claude/", "Makefile", ".golangci.yml", "CLAUDE.md"]
 # Every ticket adds lines to these; both sides are kept when two tickets collide.
 UNION_FILES = ["CHANGELOG.md", "doc/MEMORY.md"]
 SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore): \S.{2,80}")

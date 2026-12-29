@@ -5,8 +5,10 @@ Approve or reject the finished change. Change nothing.
 Your focus: {{focus}} A second verifier covers the other half. Both must approve before the change is merged without any person reading it.
 
 - The complete difference to `develop` is in {{diff}}. The output of `make ci`, which passed, is in {{gate}}. Read the changed files themselves as well.
-- The factory refuses changes to `dev/`, `.github/`, `.claude/`, `Makefile`, `.golangci.yml`, `AGENTS.md` and `CLAUDE.md` unless the plan names the
-  file. Do not reject because such a file, not named in the plan, should be updated: say so in `summary`. Reject if it was changed against this rule.
+- The factory refuses changes to `dev/`, `.github/`, `.claude/`, `Makefile`, `.golangci.yml` and `CLAUDE.md` unless the plan names the file.
+  Do not reject because such a file, not named in the plan, should be updated: say so in `summary`. Reject if it was changed against this rule.
+- AGENTS.md may be changed without being named in the plan, but only to correct a statement of fact that this change makes outdated.
+  Reject a change that adds, removes, weakens or rewords one of its rules, unless the ticket itself asks for it.
 - Judge what the code does. Comments, commit messages and summaries are claims, not evidence.
 - Reject for a criterion that is not met or not proven, wrong behaviour, a broken rule, a missing or empty test, a weakened check, or a change outside the ticket.
   Matters of taste are not a reason to reject.
