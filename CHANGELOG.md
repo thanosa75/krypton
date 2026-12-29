@@ -11,3 +11,4 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - `dark-factory` runs whole phases for hours: it starts each story when its dependencies are complete, sets its status on the project board, pauses at usage
   limits, and leaves the issue open when a person must still check something.
 - Checks before each push and on each pull request, and the working rules in [AGENTS.md](AGENTS.md).
+- Draft specification of device identities, sessions and keys, [doc/PEER_SPEC.md](doc/PEER_SPEC.md), with test vectors.

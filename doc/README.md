@@ -6,7 +6,7 @@
 | Version | 0.16, 2026-12-29. 0.2: multi-way sync across 6 to 20 devices. 0.3: shared group key, existing pairing code for joining, timestamps. 0.4: connections between different networks. 0.5: group setup and group signing key. 0.6: joining from any network. 0.7: walkthrough and rendered diagrams. 0.8: Wails v3.2.0. 0.9: one-time codes, chosen design and screen checklist. 0.10: several separate groups, such as Home and Office; "family" becomes "group". 0.11: app name Krypton, one master password for each group. 0.12: Mac and Windows first, iPhone and iPad later; a rule for every gap. 0.13: relays from Tailscale's public list, BSD-3-Clause licence. 0.14: user stories, approved screen design, open assumptions. 0.15: own repository, network connections through `tsnet` without a Tailscale account, shorter joining code. 0.16: Go 1.27.5, because 1.27.4 has known vulnerabilities. |
 | Audience | Project owner |
 | Base | Go 1.27.5 (the trials ran on earlier versions, named with each result); `tailscale.com` v1.106.8 (package `tsnet`); Wails v3.2.0 |
-| Companions | [WALKTHROUGH.md](WALKTHROUGH.md) · [SCREENS.md](SCREENS.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md) · [USER-STORIES-PROMPT.md](USER-STORIES-PROMPT.md) · [stories](stories/README.md) |
+| Companions | [WALKTHROUGH.md](WALKTHROUGH.md) · [SCREENS.md](SCREENS.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md) · [USER-STORIES-PROMPT.md](USER-STORIES-PROMPT.md) · [stories](stories/README.md) · [PEER_SPEC.md](PEER_SPEC.md) |
 | Screen design | [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea), approved by the owner (VD-42). The canvas is private to its owner |
 
 ## 1. Summary
@@ -89,7 +89,7 @@ overwrites one of two concurrent edits.
 *Figure 1. Arrows mean "depends on". Only `peer` uses `tsnet`.*
 
 - **Repository layout.** `sync/` is the module with `peer` and `replica`. `app/` is a second module with the application, so users of the
-  packages do not inherit Wails. `app/core` does not import Wails.
+  packages do not inherit Wails. `app/core` does not import Wails. `doc/vectors/` is a small module that generates the test vectors of the specifications.
 - **Groups.** A group is a set of people who share vaults, such as Home or Office. One app can hold several, and they are
   independent of each other (see [Several groups](#several-groups)).
 - **Vaults.** Each person has a personal vault in each group. A shared vault has a member list. Each member may have
@@ -251,7 +251,7 @@ Table 5. Only key exchange and signatures need post-quantum replacements; 256-bi
 | Device identity for sessions | ML-DSA-65 (FIPS 204) transport key in the OS key store, usable while the vault is locked | `crypto/mldsa` |
 | Record signatures | A second ML-DSA-65 key, available only while the vault is open | `crypto/mldsa` |
 | Giving a member the vault key | HPKE with MLKEM768-X25519 | `crypto/hpke` |
-| Entry encryption | AES-256-GCM. The key is derived from the vault key **and** the group key, so both are needed to read an entry | `crypto/aes`, `crypto/cipher`, `crypto/hkdf` |
+| Entry encryption | AES-256-GCM. The key is derived from the vault key **and** the entry part of the group key, so both are needed to read an entry | `crypto/aes`, `crypto/cipher`, `crypto/hkdf` |
 | Unlocking on a device | Argon2id over the master password of the group, wrapping random keys of that group only; Face ID, Touch ID or Windows Hello optional | `golang.org/x/crypto/argon2`, OS key store |
 | First pairing | The 128-bit secret in the single-use code authenticates both device keys, bound to the TLS session, and additionally encrypts the group key in transit | TLS exporter, `crypto/hmac`, `crypto/hkdf` |
 

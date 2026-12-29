@@ -1,7 +1,7 @@
 # Decisions
 
 Status: **no question blocks the start of work**, 2026-12-28. The user stories rest on assumptions that the owner has not confirmed (section 6). Section 0 holds the owner's decisions. Sections 1 and 3 hold working
-defaults, adopted on 2026-12-28 because the owner asked for the gaps to be closed. The owner has not confirmed each one and can change any of them by number.
+defaults, adopted on 2026-12-28 (VD-45 on 2026-12-29) because the owner asked for the gaps to be closed. The owner has not confirmed each one and can change any of them by number.
 Section 2 lists what only the owner can do.
 In all documents, "v1" means the first release (Mac and Windows) and the second release (iPhone and iPad) together.
 
@@ -76,6 +76,7 @@ These do not prevent user stories from being written. Each is needed before the 
 | VD-29 | Relay technology | DERP, not TURN | One service provides both contact and forwarding, over HTTPS, with a Go implementation, and `tsnet` uses it. TURN is a formal standard but needs a second service for contact. |
 | VD-30 | Is there a group key pair as well as the shared group key? | Yes, for administration only, held by the administering device | It proves who may change the group. The recovery kit has its own key (VD-41). |
 | VD-38 | What is a set of people called? | "Group", with a name chosen by the user | "Family" does not fit an office. "Vault" is already the name of a container inside it. |
+| VD-45 | Formats, limits and key labels of `peer` | Those of [PEER_SPEC.md](PEER_SPEC.md), version 1, a draft until KR-025. Among them: messages of at most 65,536 bytes; certificates of at most 8,192 bytes; 10 s for the handshake and 10 s for the proofs; the session part of the group key as input for everything that a locked device must derive; a second proof under the older key number when one device missed a key change (Q-24); and a signed removal that is sent to a removed device without evaluating its group key proof, because the old key may already be erased. | No document gave these values and rules; they are proposed. Not verified, because the trials are deferred (VD-44): that the system key stores return 32-byte secrets while a group is locked (KR-002), and that the session works between a Mac and a PC over `tsnet` (KR-007). Storage and connection are behind interfaces of the caller, so either can change. |
 
 ## 4. What stays in esync
 
@@ -90,7 +91,7 @@ The file-transfer library was goal 1 of the plan up to version 0.14 and phase 1 
 
 1. Confirm or change the assumptions in section 6. The user stories are written ([stories/README.md](stories/README.md)).
 2. Run phase 0 and add its results here.
-3. Write the detailed `peer` and `replica` specifications (message formats, key schedule, test vectors) for review before coding them.
+3. Write the detailed `peer` and `replica` specifications (message formats, key schedule, test vectors) for review before coding them. The draft for `peer` is [PEER_SPEC.md](PEER_SPEC.md).
 
 ## 6. Assumptions that wait for the owner
 

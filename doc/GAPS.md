@@ -71,7 +71,7 @@ None remain here. They belong to esync.
 | ID | Finding | Needed | Size |
 |---|---|---|---|
 | GAP-09 | No sync among many devices exists. The esync engine copies one way, between one sender and one receiver. | New `replica` package with its own specification | L |
-| GAP-10 | Nothing gives a device a lasting identity in a group. The network keys of `tsnet` identify a node, but prove identity with X25519 only. | New `peer` package with ML-DSA-65 device keys | L |
+| GAP-10 | Nothing gives a device a lasting identity in a group. The network keys of `tsnet` identify a node, but prove identity with X25519 only. | New `peer` package with ML-DSA-65 device keys. Draft: [PEER_SPEC.md](PEER_SPEC.md). | L |
 | GAP-11 | A device cannot be found again after its address changes. `tsnet` needs a relay or a known address for the first contact. | Last known address, local discovery and manual address | M |
 | GAP-12 | Devices on different networks cannot connect without help from outside. | `tsnet` with DERP relays from Tailscale's list, and direct connections where the networks allow them (README section 4). Not yet tested between real networks | L |
 | GAP-13 | An immutable record history grows without limit, and ML-DSA-65 adds 3,309 bytes to each record. | Keep the full history in the first release and measure it at the capacity target. Decide on cleanup for iPhone in phase 6 (VD-18) | S |
@@ -96,7 +96,7 @@ None remain here. They belong to esync.
 
 | ID | Finding | Needed | Size |
 |---|---|---|---|
-| GAP-15 | WireGuard in `tsnet` proves identity with X25519, and its hybrid key exchange depends on the version at both ends. | `peer` adds TLS 1.3 with a hybrid key exchange and ML-DSA-65 identity inside the connection (VD-08) | M |
+| GAP-15 | WireGuard in `tsnet` proves identity with X25519, and its hybrid key exchange depends on the version at both ends. | `peer` adds TLS 1.3 with a hybrid key exchange and ML-DSA-65 identity inside the connection (VD-08). Draft: [PEER_SPEC.md](PEER_SPEC.md). | M |
 | GAP-16 | Go does not let a program choose the TLS 1.3 cipher. The trial negotiated AES-128-GCM. | Accept: entries inside are already encrypted with AES-256-GCM. If a 256-bit session cipher is mandatory, a separate record layer is required (VD-08) | S |
 | GAP-17 | Derived keys are not fully wiped from memory after use. Go and JavaScript strings cannot be wiped reliably. | Keep secrets in byte slices, shorten their lifetime, state the limit honestly | M |
 | GAP-18 | There is no storage for long-lived secrets. | Transport key in the OS key store, usable while locked; vault and record-signing keys wrapped under Argon2id | M |
@@ -111,7 +111,7 @@ None remain here. They belong to esync.
 | GAP-53 | With a master password for each group, users may forget one or use the same one everywhere. If the passwords are the same, knowing one opens every group on the device. | Say so when the password is chosen; offer unlock by face or fingerprint for each group. The app cannot compare the passwords without all groups being open, and does not try | S |
 | GAP-54 | A member who forgets the master password on their only device loses their personal vault. The administrator can let them join again, but cannot open that vault and must not be able to. | Offer members a recovery kit of their own, which opens the backup of their personal vault (VLT-19). Replacing the key of a personal vault after a device is removed is an open point (Q-40) | S |
 | GAP-20 | Nobody independent has reviewed the design. | External review before real use | L |
-| GAP-34 | There is no shared group key. Go's TLS and HPKE packages expose no mode for adding an external shared key. | Mix it in above them with HMAC and HKDF from the standard library; include this in the external review | M |
+| GAP-34 | There is no shared group key. Go's TLS and HPKE packages expose no mode for adding an external shared key. | Mix it in above them with HMAC and HKDF from the standard library; include this in the external review. Draft: [PEER_SPEC.md](PEER_SPEC.md). | M |
 | GAP-35 | A joining code that is seen by others or stays valid could admit a stranger. | QR display and scanning; single use, expiry and approval in `peer` | M |
 
 ## 4. Platform gaps
