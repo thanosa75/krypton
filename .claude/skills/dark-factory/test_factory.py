@@ -359,6 +359,21 @@ class Rules(unittest.TestCase):
             self.assertIn(f"Bash({command} *)", f.WRITE_TOOLS[no:])
         self.assertNotIn("Bash", f.READ_TOOLS[f.READ_TOOLS.index("--tools") + 1].split(","))
 
+    def test_checks_of_a_branch_behind_the_base_are_not_awaited(self):
+        runner = next(c for c in vars(f).values() if isinstance(c, type) and hasattr(c, "do_checks"))
+        r = runner.__new__(runner)
+        r.state, r.config = {"pr": {"number": 1}}, {"checks": ["lint"]}
+        r.head, r.behind, r.finish = lambda: "a", lambda: True, lambda sha: f"finished {sha}"
+        pr = {"state": "OPEN", "headRefOid": "a", "statusCheckRollup": []}
+        old = f.online
+        f.online = lambda *a: subprocess.CompletedProcess(a, 0, json.dumps(pr), "")
+        try:
+            self.assertEqual(r.do_checks(), "publish")
+            pr["state"] = "MERGED"  # the base holds the merge itself then
+            self.assertEqual(r.do_checks(), "finished a")
+        finally:
+            f.online = old
+
     def test_agents_start_through_rtk_where_it_is_installed(self):
         old = f.shutil.which
         try:
