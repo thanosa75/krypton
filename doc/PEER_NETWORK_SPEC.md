@@ -91,7 +91,7 @@ The vector text is `4ZtbU7EiPYQn52dWwertcR5WoYA1`. It is a public test value and
 
 An error names its step. An error text never contains the code, the secret or a derived key (N-12).
 
-**N-10** A code is valid for `CodeLifetime`, 10 minutes (Q-08). After that time the relay of the code refuses a join request, and the inviting device makes a new code.
+**N-10** A code is valid for `CodeLifetime`, 10 minutes (Q-08). After that time the inviting device leaves the temporary address, stops announcing the invitation and drops any later `JOIN_REQUEST` without an answer. A new code is then needed.
 
 Table 4. Values derived from the secret. The secret is `202122232425262728292a2b2c2d2e2f` and the salt is `303132333435363738393a3b3c3d3e3f`. Both are public test values.
 
@@ -150,11 +150,11 @@ Table 6. Kinds of exchange messages.
 |---|---|---|---|
 | `0x01` | `JOIN_REQUEST` | Device record, key number 0 | `join-request-key` |
 | `0x02` | `JOIN_ANSWER` | Device record, key number 0 | `join-answer-key` |
-| `0x03` | `INTRODUCTION` | Signed record payload with the signed addition | Contact seal key of the pair (N-24, step 3) |
-| `0x04` | `INTRODUCTION_ANSWER` | Signed record payload, no attachment | Contact seal key of the pair |
-| `0x05` | `REMOVAL` | Signed removal (KR-023) | Contact seal key of the pair |
+| `0x03` | `INTRODUCTION` | Signed record payload with the signed addition | `contact-seal-key` of the recipient |
+| `0x04` | `INTRODUCTION_ANSWER` | Signed record payload, no attachment | `contact-seal-key` of the recipient |
+| `0x05` | `REMOVAL` | Signed removal (KR-023) | `contact-seal-key` of the recipient |
 
-An answer to a contact message is sealed for the identifier of the device that asked. The signed addition and the signed removal are defined by KR-023. The vectors use placeholders of 34 and 33 bytes for them.
+The key for kinds `0x03` to `0x05` is `derive(session part, contact-seal-key, identifier of the recipient)`, an AES-256 key (vector 17). A receiver therefore opens a message with the key for its own identifier. An answer is sealed for the identifier of the device that asked. The signed addition and the signed removal are defined by KR-023. The vectors use placeholders of 34 and 33 bytes for them.
 
 **N-20** Carriers:
 
@@ -185,13 +185,13 @@ Table 7. Sizes of the vectors, in bytes.
 3. The inviting device answers only a valid request, and only to the sender of that request. It handles one new device at a time. It gives the record of the new device to its node, with the packet filter of the joining service (N-05).
 4. The inviting device leaves the temporary address within 5 s after use, after expiry (N-10), after a rejection, or after cancelling (NET-10).
 
-A person who holds the code can also occupy the temporary address first. The 10-minute validity of N-10 limits that window. A stronger check is open (section 9).
+A person who holds the code can also occupy the temporary address first. The protection against this is the six-digit number that both devices show (SEC-V17, specified in KR-023, built in KR-036). It must match and be confirmed before the approval on the inviting device. The validity of N-10 also limits the window.
 
 **N-24** Introduction (NET-16). A device that joined through one member can introduce itself to a device that has not yet heard of it:
 
 1. The sender connects to the contact address of the receiver, with its own contact relay key.
-2. The receiver checks that the sender's address is the contact address of the identifier in the record. This check applies on a relay only.
-3. The receiver opens the message with `contact-seal-key` of the sender's identifier.
+2. The receiver opens the message with `contact-seal-key` of its own identifier, the recipient (section 3). It tries each session part that it keeps.
+3. The receiver checks that the sender's address is the contact address of the identifier in the record. This check applies on a relay only.
 4. Then the receiver follows one case:
    - **member** of the group: it checks the signature, applies the record, and answers with `INTRODUCTION_ANSWER`;
    - **unknown** device: it checks the signed addition by the rules of KR-023, then the signature, then it does as for a member;
@@ -201,7 +201,7 @@ A person who holds the code can also occupy the temporary address first. The 10-
 **N-25** Removed device. A removed device is never given to a node, and its open connections end (KR-143 criterion 3). It learns of the removal only through the exchange:
 
 1. It introduces itself at the contact address of the old key number.
-2. An informed device that still keeps the old session part answers with `REMOVAL`, sealed with the old contact seal key. The message holds only the signed removal.
+2. An informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds only the signed removal.
 3. The answer holds no network key, no region and no address.
 
 Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another connection, and to a session that is open when the removal arrives. Rule P-40 of `PEER_SPEC.md` gives the same rule.
@@ -262,7 +262,7 @@ Table 9. Fields of a local announcement.
 | TXT `v` | `1` |
 | TXT `k` | `d` for a device, `j` for an invitation |
 | TXT `s` | The salt: 16 random bytes, written as 32 hexadecimal digits |
-| TXT `t` | The tag: 16 bytes, written as 32 hexadecimal digits. Made with `derive` and the label `local-device-tag`, from the session part, the salt and the device identifier (N-38) |
+| TXT `t` | The tag: 16 bytes, written as 32 hexadecimal digits. For a device (`k=d`): the first 16 bytes of `derive(session part, local-device-tag, salt \|\| device identifier)`, with the 16-byte salt first. For an invitation (`k=j`): see Table 4 |
 
 **N-37** A device sends no other TXT key. A receiver ignores keys that it does not know. The instance name, the salt and the tag are new at each start, after each change of address, and every `AnnounceInterval`, 60 s. No device identifier, group name or personal name appears in clear text (SECURITY-BULLETIN.md, section 6).
 
@@ -275,7 +275,7 @@ Example, made from the vectors `local-device-tag` and `join-local-tag`, with the
 - A member device: `_krypton-peer._tcp`, instance `k-5f0c2a7e91d34b86`, TXT `v=1`, `k=d`, `s=303132333435363738393a3b3c3d3e3f`, `t=47a31fdc46fc9b1df34655a4f28a7dd4` (vector 21, under the test session part).
 - An invitation: the same service type and fields, with `k=j` and `t=cb3e234f35d5cacbe2b9a11106f63eef` (vector 7).
 
-An observer on the local network still sees that the Krypton service is present, the IP and MAC addresses of the device, and the times and sizes of the announcements (N-47).
+An observer on the local network still sees that the Krypton service is present, the IP and MAC addresses of the device, and the times and sizes of the announcements (N-37).
 
 ## 7. Paths and the control server
 
@@ -317,8 +317,8 @@ Table 12. Destinations allowed by the function of N-42.
 | Address of the relay list (https) | Yes |
 | Addresses from valid device records | Yes |
 | Addresses with a valid local tag, and typed addresses | Yes |
-| Multicast, for local discovery | Yes. NET-15 does not name it; the owner must confirm it (section 9) |
-| The local router, for port mapping | Yes. NET-15 does not name it; the owner must confirm it (section 9) |
+| Multicast, for local discovery | Yes. NET-15 does not name it (section 12) |
+| The local router, for port mapping | Yes. NET-15 does not name it (section 12) |
 | Log and control servers of Tailscale, and everything else | No. Refused with an error |
 
 A tunnel address is dialled only after the device record has been loaded. Until then the call waits. It never goes to the ordinary network.
@@ -345,7 +345,7 @@ Table 13. Settings of `peer`, with the proposed defaults. A test checks each row
 | `ControlKeepAlive` | 50 s | Keep-alive of the long-running control request (N-41) |
 | `RelayRate` | 256 KiB/s | Traffic of one group through the relays (N-47) |
 | `RelayWindow` | 10 s | Window over which `RelayRate` is measured (N-47) |
-| `AppName` | empty | Name sent to a relay (N-44) |
+| `AppName` | empty | Name sent to a relay (N-45) |
 
 **N-44** Three settings answer criterion 4 of KR-024, each with a value that a test can change:
 
@@ -387,7 +387,7 @@ Both measures end when the wait ends. When all three regions wait, local and dir
 
 **N-49** A group has at most one connection to a region for its node, and one connection to a region for its contact address. This holds for each key number that the device keeps. Two key numbers are kept only during a key change (Q-24). An open invitation adds one more connection.
 
-**N-50** If the relays refuse the app. KR-008 has no result, so this case is prepared and not established. The list to use instead is <https://tailcat.dev/derpmap.json>. The owner of this list, its terms and its number of relays are NOT VERIFIED. Whether Krypton may use it is not known either (GAP-36).
+**N-50** If the relays refuse the app. KR-008 has no result, so this case is prepared and not established. The list to use instead is <https://tailcat.dev/derpmap.json>. It holds the four separate, rate-limited relays that Tailscale runs for its tool `tailcat` and may withdraw at any time (GAP-36; source [T2] in `README.md`). Whether Krypton may use them is not known.
 
 The other choice is an own list. The administering device changes the list address of the group (N-29). The app never switches to another list by itself. The default stays the list of VD-25, and it stays configurable.
 
@@ -400,8 +400,7 @@ The other choice is an own list. The administering device changes the list addre
 - A hostile relay can drop or delay messages. It cannot forge or change them (N-16).
 - The length of a message shows the number of addresses in the record.
 - An observer on the local network sees that the app runs, and sees the times and sizes of the announcements (N-37).
-- Multicast and the local router's port mapping are used by the one function of N-42, but NET-15 does not name them. The owner must confirm them or remove them.
-- The check that protects a join against a person who holds the code is open (N-23). Only the 10-minute validity of N-10 limits it.
+- Multicast and the local router's port mapping are allowed by the one function of N-42, but NET-15 does not name them (section 12).
 
 ## 10. Assumptions not verified
 
@@ -474,7 +473,7 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 | NET-12 | N-28 (default list, copy, daily refresh, last valid copy) |
 | NET-13 | N-30 to N-35 (the order fills the places of missing regions) |
 | NET-14 | N-46 to N-51 (limits, waits, loopback tests) |
-| NET-15 | N-42 and Table 12 (one function); section 12, checks against related documents |
+| NET-15 | N-42 and Table 12 (one function); section 12, check against a related requirement |
 | NET-16 | N-24 (introduction, signed addition) |
 | GAP-11 | Section 6 (N-39); N-38 |
 | GAP-12 | Section 5 (N-30 to N-32); section 8 |
@@ -485,6 +484,10 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 | GAP-57 | N-42 (one function, log upload off); N-41 |
 | Q-20 | N-46 and N-48 (the wait and the stop of the relay) |
 | Q-29 | N-47 (limit of 256 KiB/s in 10 s) |
+
+Check against a related requirement:
+
+- **NET-15.** It names only the group and the relay list as destinations. N-42 also allows multicast, for local discovery, and the local router, for port mapping. KR-025 decides whether NET-15 names them or N-42 drops them.
 
 Checks against related stories:
 
