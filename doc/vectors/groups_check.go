@@ -1008,9 +1008,9 @@ func (s *groupState) inForce() (chain, *signedBase) {
 	return bestChain, bestBase
 }
 
-// checkUpdate checks a device update against the list and the update held for the
-// same device, which may be nil.
-func checkUpdate(devices []deviceEntry, held *deviceUpdate, raw []byte) (*deviceUpdate, error) {
+// checkUpdate checks a device update against the group identifier, the list and the
+// update held for the same device, which may be nil.
+func checkUpdate(group []byte, devices []deviceEntry, held *deviceUpdate, raw []byte) (*deviceUpdate, error) {
 	body, sig, err := openBounded(raw, maxUpdateSigned)
 	if err != nil {
 		return nil, err
@@ -1018,6 +1018,9 @@ func checkUpdate(devices []deviceEntry, held *deviceUpdate, raw []byte) (*device
 	u, err := decodeUpdate(body)
 	if err != nil {
 		return nil, err
+	}
+	if !bytes.Equal(u.Group, group) {
+		return nil, refuse(refusalWrongGroup, "update of another group")
 	}
 	d := findDevice(devices, u.Device)
 	if d == nil {
@@ -1295,8 +1298,11 @@ func checkRemovalNotice(held chain, own, payload []byte) error {
 			if err != nil {
 				return err
 			}
+			// A create link has no previous link. It must be the held one, and
+			// checkLink then checks it as the start of a chain.
 			at := held.index(l.PrevDigest)
-			if at < 0 {
+			create := l.Kind == linkKindCreate && bytes.Equal(digest(labelSignLink, body), held[0].digest)
+			if at < 0 && !create {
 				return refuse(refusalBrokenChain, "the links do not connect to a held link")
 			}
 			noticed = held[:at+1]

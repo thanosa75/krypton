@@ -15,6 +15,7 @@ stateDiagram-v2
   state "expired" as INVITATION_EXPIRED
   state "too many attempts" as TOO_MANY_ATTEMPTS
   state "cancelled" as INVITATION_CANCELLED
+  state "invitation ended" as InvitationEnded
 
   [*] --> Open : code made
   Open --> Open : failed proof, 5 at most
@@ -27,9 +28,12 @@ stateDiagram-v2
   CodeProved --> Committed : JOIN_COMMIT both sides
   Committed --> Open : lost before JOIN_OPEN
   Committed --> NumbersShown : JOIN_OPEN, invitation ends
+  Committed --> InvitationEnded : JOIN_OPEN sent, then lost or mismatch
   NumbersShown --> NUMBERS_DIFFER : JOIN_DECISION 2
   NumbersShown --> REJECTED : JOIN_DECISION 3
+  NumbersShown --> InvitationEnded : connection lost or JOIN_DECISION 4
   NumbersShown --> Approved : JOIN_DECISION 1
+  Approved --> InvitationEnded : lost before JOIN_READY
   Approved --> Ready : JOIN_READY
   Ready --> NotCompleted : lost before JOIN_PACKAGE
   Ready --> PackageSent : JOIN_PACKAGE
@@ -44,3 +48,4 @@ stateDiagram-v2
   TOO_MANY_ATTEMPTS --> [*]
   INVITATION_EXPIRED --> [*]
   INVITATION_CANCELLED --> [*]
+  InvitationEnded --> [*]

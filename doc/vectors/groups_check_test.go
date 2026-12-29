@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -757,11 +758,11 @@ func TestValidObjectsAccepted(t *testing.T) {
 		t.Fatalf("%d devices, results %v", len(devices), results)
 	}
 	update := w.sign(s.admin.transportSeed, labelSignUpdate, s.update.encode)
-	held, err := checkUpdate(devices, nil, update)
+	held, err := checkUpdate(b.Group, devices, nil, update)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkUpdate(devices, held, update); err != nil {
+	if _, err := checkUpdate(b.Group, devices, held, update); err != nil {
 		t.Fatalf("the held update again: %v", err)
 	}
 	conf := w.sign(s.member.transportSeed, labelSignConfirmation, s.confirmation.encode)
@@ -850,11 +851,24 @@ func permutations(n int) [][]int {
 	return out
 }
 
-// TestAdditionsAnyOrder checks that evaluation does not depend on arrival (G-13).
+// TestUpdateOfAnotherGroup checks that a listed device cannot bring in an update
+// that it signed for another group.
+func TestUpdateOfAnotherGroup(t *testing.T) {
+	w := newTestWorld(t)
+	b := w.checkedBase(w.signedBase())
+	update := w.s.update
+	update.Group = pattern(0x99, identifierLength)
+	_, err := checkUpdate(b.Group, b.Devices, nil, w.sign(w.s.admin.transportSeed, labelSignUpdate, update.encode))
+	expectRefusal(t, err, refusalWrongGroup)
+}
+
+// TestAdditionsAnyOrder checks that evaluation does not depend on arrival, also
+// for an addition by a removed device (G-13, G-14).
 func TestAdditionsAnyOrder(t *testing.T) {
 	w := newTestWorld(t)
 	s := w.s
-	w.base = s.base
+	// This base holds A and C, and B is removed.
+	w.base = s.baseRemoval
 	b := w.checkedBase(w.signedBase())
 	add := func(signer testDevice, entry deviceEntry) *signedAddition {
 		a := addition{Group: w.chain[0].digest, Signer: signer.id, Entry: entry}
@@ -864,15 +878,29 @@ func TestAdditionsAnyOrder(t *testing.T) {
 		}
 		return out
 	}
-	renamed := s.further.entry()
+	renamed := w.devices["D"].entry()
 	renamed.Name = "Other name"
+	// Only the removal of its signer B makes the addition of this device void.
+	void := s.outsider.entry()
+	void.Person = s.member.person
 	all := []*signedAddition{
-		add(s.member, s.further.entry()), add(s.member, renamed), add(s.member, w.devices["E"].entry()),
-		add(s.outsider, w.devices["D"].entry()), add(s.member, s.admin.entry()), add(s.member, w.devices["D"].entry()),
+		add(s.further, w.devices["D"].entry()), add(s.further, renamed), add(s.further, w.devices["E"].entry()),
+		add(s.outsider, w.devices["D"].entry()), add(s.further, s.admin.entry()), add(s.member, void),
+	}
+	// Of the two entries for D, the one with the higher digest is the conflict.
+	conflict := all[0]
+	if bytes.Compare(all[1].digest, all[0].digest) > 0 {
+		conflict = all[1]
+	}
+	want := map[string]refusal{
+		hex.EncodeToString(conflict.digest): refusalAdditionConflict,
+		hex.EncodeToString(all[2].digest):   refusalOtherPerson,
+		hex.EncodeToString(all[3].digest):   refusalUnknownSigner,
+		hex.EncodeToString(all[5].digest):   refusalAdditionByRemoved,
 	}
 	devices, results := evaluate(b, all)
-	if len(devices) != 4 || len(results) != 3 {
-		t.Fatalf("%d devices, results %v", len(devices), results)
+	if len(devices) != 3 || findDevice(devices, w.devices["D"].id) == nil || !maps.Equal(results, want) {
+		t.Fatalf("%d devices, results %v, want %v", len(devices), results, want)
 	}
 	for _, p := range permutations(len(all)) {
 		shuffled := make([]*signedAddition, len(all))
@@ -1140,7 +1168,9 @@ func TestCompetingRecoveriesConverge(t *testing.T) {
 			}
 			check(state, nil)
 
-			for seed := range 40 {
+			// From here on the cases only read what they share.
+			t.Parallel()
+			for seed := range 200 {
 				order := arrivalOrder(seed, len(events))
 				state := newGroupState()
 				for _, i := range order {
@@ -1275,10 +1305,33 @@ func TestRemovalNotice(t *testing.T) {
 		t.Fatalf("older links that the device holds: %v", err)
 	}
 	expectRefusal(t, check(held, w.links[2:]), refusalBrokenChain)
+	// A chain of 7 links or fewer fits into the payload with its create link.
+	for _, c := range []chain{held, w.chain} {
+		if err := check(c, w.links); err != nil {
+			t.Errorf("all links, for a device that holds %d: %v", len(c), err)
+		}
+	}
+	unsigned := bytes.Clone(w.links[0])
+	unsigned[len(unsigned)-1] ^= flipMask
+	expectRefusal(t, check(held, [][]byte{unsigned, w.links[1], w.links[2]}), refusalBadSignature)
+	foreign := w.s.create
+	foreign.AdminID = removed.id
+	expectRefusal(t, check(held, [][]byte{w.sign(w.s.groupSeed0, labelSignLink, foreign.encode)}), refusalBrokenChain)
 	// A device on a winning recovery refuses the notice of the losing chain.
 	other := newTestWorld(t)
 	other.recover()
 	expectRefusal(t, check(other.chain, w.links[1:]), refusalLostFork)
+	expectRefusal(t, check(other.chain, w.links), refusalLostFork)
+}
+
+// TestRemovalNoticeVector checks that the device named in the published vector
+// message-removal-notice accepts its payload (G-19).
+func TestRemovalNoticeVector(t *testing.T) {
+	w := newTestWorld(t)
+	message := outputsByName(mustGroups(t))[gvecMessageRemovalNotice]
+	if err := checkRemovalNotice(w.chain, w.s.member.id, message[headerLength:]); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestHandoverHoldBack checks who may offer and who holds back (G-41, G-50).

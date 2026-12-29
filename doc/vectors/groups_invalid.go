@@ -399,11 +399,11 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 		if err != nil {
 			return err
 		}
-		held, err := checkUpdate(b.Devices, nil, in[2])
+		held, err := checkUpdate(b.Group, b.Devices, nil, in[2])
 		if err != nil {
 			return err
 		}
-		_, err = checkUpdate(b.Devices, held, in[3])
+		_, err = checkUpdate(b.Group, b.Devices, held, in[3])
 		return err
 	}, create, baseOne, fixed("held_update", g.sign(s.admin.transportSeed, labelSignUpdate, newer.encode)),
 		chained("next_update", gvecDeviceUpdate))
