@@ -1,12 +1,32 @@
 package peer
 
+// The tests of this file pin the acceptance criteria of KR-028, by their numbers in the ticket:
+//
+//	1  two devices exchange 1 MiB in both directions over loopback TCP
+//	2  a device with another identifier is refused, and only the accepted devices get a session
+//	3  a classical peer, which lacks TLS 1.3 or X25519MLKEM768, is refused
+//	4  a frame of another version is refused, and the answer is REFUSE of version 1 with code 2
+//	5  a changed or cut stream ends the session, and later calls give the same error
+//	6  the session works over any net.Conn
+//	7  cancelling the context, or a time limit, ends the session at once
+//
+// Other tests name the rule of PEER_SPEC.md that they pin.
+
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +37,10 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+// networkLimit bounds each network operation of a test, so that a fault ends the test
+// instead of hanging it. A passing test does not reach it.
+const networkLimit = 20 * time.Second
 
 // freshIdentity returns the identity of a new device of a new group.
 func freshIdentity(t *testing.T) *Identity {
@@ -99,25 +123,30 @@ func (c *memConn) SetDeadline(time.Time) error      { return nil }
 func (c *memConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *memConn) SetWriteDeadline(time.Time) error { return nil }
 
-// connection is the outcome of connectConns.
+// connection is the outcome of connectSides.
 type connection struct {
 	dialer, listener   *Session
 	dialErr, acceptErr error
 }
 
-// connectConns runs Accept on lconn and Dial on dconn at the same time. The dialler
-// expects expected, and the listener accepts the devices in accepted.
-func connectConns(ctx context.Context, dconn, lconn net.Conn, dialID, listenID *Identity, expected DeviceID, accepted []DeviceID) connection {
+// connectSides runs Accept on lconn with lctx and Dial on dconn with dctx at the same time.
+// The dialler expects expected, and the listener accepts the devices in accepted.
+func connectSides(dctx, lctx context.Context, dconn, lconn net.Conn, dialID, listenID *Identity, expected DeviceID, accepted []DeviceID) connection {
 	var listener *Session
 	var acceptErr error
 	accepting := make(chan struct{})
 	go func() {
 		defer close(accepting)
-		listener, acceptErr = Accept(ctx, lconn, listenID, accepted)
+		listener, acceptErr = Accept(lctx, lconn, listenID, accepted)
 	}()
-	dialer, dialErr := Dial(ctx, dconn, dialID, expected)
+	dialer, dialErr := Dial(dctx, dconn, dialID, expected)
 	<-accepting
 	return connection{dialer: dialer, listener: listener, dialErr: dialErr, acceptErr: acceptErr}
+}
+
+// connectConns is connectSides with one context for both sides.
+func connectConns(ctx context.Context, dconn, lconn net.Conn, dialID, listenID *Identity, expected DeviceID, accepted []DeviceID) connection {
+	return connectSides(ctx, ctx, dconn, lconn, dialID, listenID, expected, accepted)
 }
 
 // closeConnection closes the sessions of c that exist.
@@ -130,8 +159,8 @@ func closeConnection(c connection) {
 	}
 }
 
-// mustConnect opens a session in which a dials and b accepts a. The sessions are
-// closed when the test ends.
+// mustConnect opens a session in which a dials and b accepts a, over memory pipes. The sessions
+// are closed when the test ends.
 func mustConnect(t *testing.T, a, b *Identity, accepted []DeviceID) (*Session, *Session) {
 	t.Helper()
 	dconn, lconn := pipeConns()
@@ -143,11 +172,132 @@ func mustConnect(t *testing.T, a, b *Identity, accepted []DeviceID) (*Session, *
 	return c.dialer, c.listener
 }
 
+// tcpConns returns the two ends of a loopback TCP connection, the dialler's end first. Both ends
+// have a deadline of networkLimit, and the listening socket is closed when the test ends.
+func tcpConns(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	deadline := time.Now().Add(networkLimit)
+	if err := ln.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	type accepted struct {
+		conn net.Conn
+		err  error
+	}
+	acceptedCh := async(func() accepted {
+		c, err := ln.AcceptTCP()
+		if err != nil {
+			return accepted{err: err}
+		}
+		return accepted{conn: c}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), networkLimit)
+	defer cancel()
+	dialled, err := (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dialled.Close() })
+	got := within(t, acceptedCh, networkLimit)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	t.Cleanup(func() { _ = got.conn.Close() })
+	if err := dialled.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := got.conn.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	return dialled, got.conn
+}
+
+// tcpSessions opens a session from a to b over loopback TCP. The sessions are closed when the test ends.
+func tcpSessions(t *testing.T, a, b *Identity, accepted []DeviceID) (*Session, *Session) {
+	t.Helper()
+	dconn, lconn := tcpConns(t)
+	c := connectConns(t.Context(), dconn, lconn, a, b, b.DeviceID(), accepted)
+	if c.dialErr != nil || c.acceptErr != nil {
+		t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
+	}
+	t.Cleanup(func() { closeConnection(c) })
+	return c.dialer, c.listener
+}
+
+// async runs f in a goroutine and returns a channel that receives its result.
+func async[T any](f func() T) <-chan T {
+	ch := make(chan T, 1)
+	go func() { ch <- f() }()
+	return ch
+}
+
+// within waits for a result on ch. It fails the test when none comes within limit of real time.
+func within[T any](t *testing.T, ch <-chan T, limit time.Duration) T {
+	t.Helper()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		t.Fatalf("no result within %v", limit)
+		var zero T
+		return zero
+	}
+}
+
 // checkCode fails the test unless err is an *Error with the code.
 func checkCode(t *testing.T, err error, want Code) {
 	t.Helper()
 	if got := codeOf(err); got != want {
 		t.Errorf("error %v has code %q, want %q", err, got, want)
+	}
+}
+
+// checkCanceled fails the test unless err is CANCELED and wraps context.Canceled.
+func checkCanceled(t *testing.T, err error) {
+	t.Helper()
+	checkCode(t, err, CodeCanceled)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error %v does not wrap context.Canceled", err)
+	}
+}
+
+// watchConn reports when its Close has returned. The session closes its connection in a
+// context.AfterFunc, which runs after the Receive that saw the cancellation may have returned.
+type watchConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func watch(c net.Conn) *watchConn {
+	return &watchConn{Conn: c, closed: make(chan struct{})}
+}
+
+func (c *watchConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
+}
+
+// checkClosed waits until conn is closed, then fails the test unless a read shows net.ErrClosed.
+func checkClosed(t *testing.T, conn *watchConn) {
+	t.Helper()
+	timer := time.NewTimer(networkLimit)
+	defer timer.Stop()
+	select {
+	case <-conn.closed:
+	case <-timer.C:
+		t.Fatal("the connection was not closed")
+	}
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("a read of the connection gives %v, want net.ErrClosed", err)
 	}
 }
 
@@ -162,16 +312,82 @@ func frameWithVersion(kind frameType, payload []byte, version byte) []byte {
 // receiving side and the error of the sending side, which reads the answer, if any.
 func deliver(t *testing.T, from, to *Session, raw []byte) (toErr, fromErr error) {
 	t.Helper()
-	got := make(chan error, 1)
-	go func() {
+	got := async(func() error {
 		_, err := to.Receive()
-		got <- err
-	}()
+		return err
+	})
 	if _, err := from.tls.Write(raw); err != nil {
 		t.Fatal(err)
 	}
 	_, fromErr = from.Receive()
-	return <-got, fromErr
+	return within(t, got, networkLimit), fromErr
+}
+
+// sendAll sends data as DATA frames of MaxDataLength bytes, the last one shorter if needed.
+func sendAll(s *Session, data []byte) error {
+	for len(data) > 0 {
+		n := min(len(data), MaxDataLength)
+		if err := s.Send(data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+// receiveAll receives DATA frames until total bytes have arrived, and returns the SHA-256 of their payloads.
+func receiveAll(s *Session, total int) ([]byte, error) {
+	h := sha256.New()
+	for got := 0; got < total; {
+		p, err := s.Receive()
+		if err != nil {
+			return nil, err
+		}
+		h.Write(p)
+		got += len(p)
+	}
+	return h.Sum(nil), nil
+}
+
+// randomBytes returns n random bytes.
+func randomBytes(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// transportCertificate returns the certificate of the transport key of id, as a session sends it.
+func transportCertificate(t *testing.T, id *Identity) tls.Certificate {
+	t.Helper()
+	key, err := id.signingKey(t.Context(), KeyTransport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := certificateDER(rand.Reader, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// signedCertificate returns a certificate of key that signs itself, with the extra extensions.
+func signedCertificate(t *testing.T, key crypto.Signer, extra []pkix.Extension) tls.Certificate {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber:    big.NewInt(1),
+		Subject:         pkix.Name{CommonName: certificateName},
+		NotBefore:       time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:        time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC),
+		ExtraExtensions: extra,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 // silentConn is a connection that never delivers a byte. Its reads end when it is closed.
@@ -223,34 +439,217 @@ func (c *tamperConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// TestSessionLoopback pins criteria 1 and 2: two devices exchange data over a session
-// that checks the identifiers of both, and the limits of a message are enforced.
+// cutWriter ends its connection in the middle of a write once it is armed. The other side reads
+// the first half of a record and then the end, as after a cut in the middle of a record.
+type cutWriter struct {
+	net.Conn
+	armed atomic.Bool
+}
+
+func (c *cutWriter) Write(p []byte) (int, error) {
+	if !c.armed.Load() {
+		return c.Conn.Write(p)
+	}
+	n, _ := c.Conn.Write(p[:len(p)/2])
+	_ = c.Close()
+	return n, io.ErrClosedPipe
+}
+
+// blockConn holds back the writes once it is armed. A held write returns when the connection is
+// closed or when a write deadline has passed, as a write to a full network buffer does.
+type blockConn struct {
+	net.Conn
+	armed      atomic.Bool
+	entered    chan struct{} // closed when the first write is held
+	enterOnce  sync.Once
+	expired    chan struct{} // closed when a deadline has passed
+	expireOnce sync.Once
+	done       chan struct{} // closed by Close
+	closeOnce  sync.Once
+}
+
+func newBlockConn(c net.Conn) *blockConn {
+	return &blockConn{Conn: c, entered: make(chan struct{}), expired: make(chan struct{}), done: make(chan struct{})}
+}
+
+func (c *blockConn) Write(p []byte) (int, error) {
+	if !c.armed.Load() {
+		return c.Conn.Write(p)
+	}
+	c.enterOnce.Do(func() { close(c.entered) })
+	select {
+	case <-c.done:
+		return 0, net.ErrClosed
+	case <-c.expired:
+		return 0, os.ErrDeadlineExceeded
+	}
+}
+
+func (c *blockConn) SetDeadline(t time.Time) error {
+	c.expire(t)
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *blockConn) SetWriteDeadline(t time.Time) error {
+	c.expire(t)
+	return c.Conn.SetWriteDeadline(t)
+}
+
+// expire closes expired when t is not in the future. The zero time is no deadline.
+func (c *blockConn) expire(t time.Time) {
+	if !t.IsZero() && !t.After(time.Now()) {
+		c.expireOnce.Do(func() { close(c.expired) })
+	}
+}
+
+func (c *blockConn) Close() error {
+	c.closeOnce.Do(func() { close(c.done) })
+	return c.Conn.Close()
+}
+
+// bareConn implements the methods of net.Conn and no others, over two io pipes. It has no
+// CloseWrite, no addresses and no deadlines, so the session may not rely on any of them.
+type bareConn struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+// bareConns returns the two ends of a pair of bareConns.
+func bareConns() (net.Conn, net.Conn) {
+	r1, w1 := io.Pipe()
+	r2, w2 := io.Pipe()
+	return &bareConn{r: r1, w: w2}, &bareConn{r: r2, w: w1}
+}
+
+func (c *bareConn) Read(p []byte) (int, error)  { return c.r.Read(p) }
+func (c *bareConn) Write(p []byte) (int, error) { return c.w.Write(p) }
+
+// Close ends both directions: the other end reads io.EOF, and its writes fail.
+func (c *bareConn) Close() error {
+	_ = c.r.Close()
+	return c.w.Close()
+}
+
+func (c *bareConn) LocalAddr() net.Addr              { return nil }
+func (c *bareConn) RemoteAddr() net.Addr             { return nil }
+func (c *bareConn) SetDeadline(time.Time) error      { return nil }
+func (c *bareConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *bareConn) SetWriteDeadline(time.Time) error { return nil }
+
+// rawClientConfig is the configuration of a raw TLS client that offers the profile of the session.
+// The listener checks the certificate, so the client does not.
+func rawClientConfig(certs []tls.Certificate, protos []string) *tls.Config {
+	return &tls.Config{
+		Certificates:       certs,
+		NextProtos:         protos,
+		MinVersion:         tls.VersionTLS13,
+		MaxVersion:         tls.VersionTLS13,
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768},
+		InsecureSkipVerify: true, // #nosec G402 -- the test client; the listener checks the certificate (P-07, P-08)
+	}
+}
+
+// acceptRawPeer runs Accept over memory pipes while a raw TLS client with cfg runs its handshake.
+// It returns the result of Accept.
+func acceptRawPeer(t *testing.T, cfg *tls.Config, accepted []DeviceID) (*Session, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), networkLimit)
+	t.Cleanup(cancel)
+	dconn, lconn := pipeConns()
+	t.Cleanup(func() { _ = dconn.Close() })
+	listenID := freshIdentity(t)
+	type outcome struct {
+		s   *Session
+		err error
+	}
+	accepting := async(func() outcome {
+		s, err := Accept(ctx, lconn, listenID, accepted)
+		return outcome{s: s, err: err}
+	})
+	client := tls.Client(dconn, cfg)
+	_ = client.HandshakeContext(ctx)
+	got := within(t, accepting, networkLimit)
+	if got.s != nil {
+		t.Cleanup(func() { _ = got.s.Close() })
+	}
+	return got.s, got.err
+}
+
+// TestSessionLoopback pins criterion 1: two devices exchange 1 MiB of random bytes in both directions
+// at once over loopback TCP, in frames of MaxDataLength bytes, and each side gets the bytes of the
+// other. Each session has TLS 1.3 with X25519MLKEM768, and each side knows the identifier of the other.
 func TestSessionLoopback(t *testing.T) {
 	a := freshIdentity(t)
 	b := freshIdentity(t)
-	d, l := mustConnect(t, a, b, []DeviceID{a.DeviceID()})
+	d, l := tcpSessions(t, a, b, []DeviceID{a.DeviceID()})
 	if d.Peer() != b.DeviceID() || l.Peer() != a.DeviceID() {
 		t.Errorf("peers are %v and %v, want %v and %v", d.Peer(), l.Peer(), b.DeviceID(), a.DeviceID())
 	}
-
-	big := bytes.Repeat([]byte("0123456789abcdef"), MaxDataLength/16)
-	for _, msg := range [][]byte{[]byte("hello"), big} {
-		if err := d.Send(msg); err != nil {
-			t.Fatal(err)
-		}
-		got, err := l.Receive()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, msg) {
-			t.Errorf("received %d bytes, want %d", len(got), len(msg))
+	for _, side := range []struct {
+		name string
+		s    *Session
+	}{{"dialler", d}, {"listener", l}} {
+		cs := side.s.tls.ConnectionState()
+		if cs.Version != tls.VersionTLS13 || cs.CurveID != tls.X25519MLKEM768 {
+			t.Errorf("the %s has version %#x and group %v, want TLS 1.3 and X25519MLKEM768", side.name, cs.Version, cs.CurveID)
 		}
 	}
-	if err := l.Send([]byte("back")); err != nil {
+
+	toListener := randomBytes(t, 1<<20)
+	toDialler := randomBytes(t, 1<<20)
+	type digest struct {
+		sum []byte
+		err error
+	}
+	atListener := async(func() digest {
+		sum, err := receiveAll(l, len(toListener))
+		return digest{sum: sum, err: err}
+	})
+	atDialler := async(func() digest {
+		sum, err := receiveAll(d, len(toDialler))
+		return digest{sum: sum, err: err}
+	})
+	sentToListener := async(func() error { return sendAll(d, toListener) })
+	sentToDialler := async(func() error { return sendAll(l, toDialler) })
+	for _, sent := range []<-chan error{sentToListener, sentToDialler} {
+		if err := within(t, sent, networkLimit); err != nil {
+			t.Errorf("send: %v", err)
+		}
+	}
+	for _, got := range []struct {
+		name string
+		ch   <-chan digest
+		want []byte
+	}{
+		{"listener", atListener, sha256Of(toListener)},
+		{"dialler", atDialler, sha256Of(toDialler)},
+	} {
+		r := within(t, got.ch, networkLimit)
+		if r.err != nil {
+			t.Errorf("the %s receives: %v", got.name, r.err)
+		} else if !bytes.Equal(r.sum, got.want) {
+			t.Errorf("the %s has other bytes than were sent", got.name)
+		}
+	}
+}
+
+// sha256Of returns the SHA-256 digest of b as a slice.
+func sha256Of(b []byte) []byte {
+	sum := sha256.Sum256(b)
+	return sum[:]
+}
+
+// TestSessionLimitsAndClose checks the frame limits of a message (P-19), and that close_notify ends the
+// other side with SESSION_CLOSED, caused by io.EOF. It runs over memory pipes.
+func TestSessionLimitsAndClose(t *testing.T) {
+	a := freshIdentity(t)
+	b := freshIdentity(t)
+	d, l := mustConnect(t, a, b, []DeviceID{a.DeviceID()})
+	if err := d.Send([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.Receive(); err != nil || string(got) != "back" {
-		t.Errorf("Receive = %q, %v; want \"back\"", got, err)
+	if got, err := l.Receive(); err != nil || string(got) != "hello" {
+		t.Errorf("Receive = %q, %v; want \"hello\"", got, err)
 	}
 
 	// A message of 0 bytes or above the limit is refused, and the session stays open.
@@ -309,8 +708,8 @@ func TestSessionConcurrentUse(t *testing.T) {
 	}
 }
 
-// TestSessionWhileLocked pins criterion 4 for the session: a locked group still opens a
-// session, because the transport key may be read while locked (P-01).
+// TestSessionWhileLocked checks that a session opens while the store of the group is locked. It
+// pins P-01 (each group has its own key pair). No criterion of KR-028 covers the lock.
 func TestSessionWhileLocked(t *testing.T) {
 	ctx := t.Context()
 	storeA := newMemoryStore()
@@ -329,8 +728,8 @@ func TestSessionWhileLocked(t *testing.T) {
 	}
 }
 
-// TestWrongDeviceKey pins criterion 3: a dialler that finds another device at the
-// address refuses it, with WRONG_DEVICE_KEY, and gets no session.
+// TestWrongDeviceKey pins criterion 2: a dialler that finds another device at the address
+// refuses it, with WRONG_DEVICE_KEY, and gets no session.
 func TestWrongDeviceKey(t *testing.T) {
 	a := freshIdentity(t)
 	b := freshIdentity(t)
@@ -346,8 +745,8 @@ func TestWrongDeviceKey(t *testing.T) {
 	}
 }
 
-// TestAnyConn pins the accepted set of the listener (P-15, P-16): only the listed devices get a session.
-func TestAnyConn(t *testing.T) {
+// TestAcceptedList pins criterion 2 for the listener (P-15, P-16): only the listed devices get a session.
+func TestAcceptedList(t *testing.T) {
 	a := freshIdentity(t)
 	b := freshIdentity(t)
 	other := freshIdentity(t)
@@ -383,7 +782,49 @@ func TestAnyConn(t *testing.T) {
 	}
 }
 
-// TestClassicalPeer pins criterion 8: a client that offers no X25519MLKEM768 or no TLS 1.3
+// TestSessionOverOtherConns pins criterion 6: the session works over any net.Conn. A net.Pipe end and
+// a connection with only the methods of net.Conn carry the same exchange as TCP does.
+func TestSessionOverOtherConns(t *testing.T) {
+	tests := []struct {
+		name  string
+		conns func() (net.Conn, net.Conn)
+	}{
+		{name: "net.Pipe", conns: net.Pipe},
+		{name: "minimal net.Conn", conns: bareConns},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := freshIdentity(t)
+			b := freshIdentity(t)
+			p1, p2 := tt.conns()
+			deadline := time.Now().Add(networkLimit)
+			_ = p1.SetDeadline(deadline)
+			_ = p2.SetDeadline(deadline)
+			c := connectConns(t.Context(), newAsyncConn(p1), newAsyncConn(p2), a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+			t.Cleanup(func() { closeConnection(c) })
+			if c.dialErr != nil || c.acceptErr != nil {
+				t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
+			}
+			if c.dialer.Peer() != b.DeviceID() || c.listener.Peer() != a.DeviceID() {
+				t.Error("the sessions name the wrong devices")
+			}
+			if err := c.dialer.Send([]byte("hello")); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := c.listener.Receive(); err != nil || string(got) != "hello" {
+				t.Errorf("Receive = %q, %v; want \"hello\"", got, err)
+			}
+			if err := c.listener.Send([]byte("back")); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := c.dialer.Receive(); err != nil || string(got) != "back" {
+				t.Errorf("Receive = %q, %v; want \"back\"", got, err)
+			}
+		})
+	}
+}
+
+// TestClassicalPeer pins criterion 3: a client that offers no X25519MLKEM768 or no TLS 1.3
 // is refused with PEER_CLASSICAL_ONLY, and the checks of the two sides refuse other
 // versions, groups, protocols and identifiers.
 func TestClassicalPeer(t *testing.T) {
@@ -498,8 +939,131 @@ func TestClassicalPeer(t *testing.T) {
 	})
 }
 
-// TestUnknownVersion pins criterion 9 for versions: a frame of another version is
-// answered with REFUSE, which tells the other side the versions of both devices (P-21).
+// TestClassicalServers pins criterion 3 for the dialler: a real listener that offers only X25519,
+// or TLS 1.2 at most, makes Dial fail with HANDSHAKE_FAILED. The control is a listener of the
+// profile with the same identity certificate, which must succeed, so that the refusals come from
+// the protocol and not from the certificate.
+func TestClassicalServers(t *testing.T) {
+	server := freshIdentity(t)
+	cert := transportCertificate(t, server)
+	tests := []struct {
+		name string
+		cfg  *tls.Config
+		want Code // empty for a session
+	}{
+		{
+			name: "X25519 only",
+			cfg:  &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519}},
+			want: CodeHandshakeFailed,
+		},
+		{
+			name: "TLS 1.2 at most",
+			cfg:  &tls.Config{MaxVersion: tls.VersionTLS12}, // #nosec G402 -- test server that offers TLS 1.2 to check that the dialler refuses it (P-12)
+			want: CodeHandshakeFailed,
+		},
+		{
+			name: "profile",
+			cfg:  &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := tt.cfg
+			cfg.Certificates = []tls.Certificate{cert}
+			cfg.NextProtos = []string{alpn}
+			dconn, sconn := tcpConns(t)
+			ctx := t.Context()
+			served := async(func() error {
+				tc := tls.Server(sconn, cfg)
+				err := tc.HandshakeContext(ctx)
+				_ = sconn.Close()
+				return err
+			})
+			client := freshIdentity(t)
+			s, err := Dial(ctx, dconn, client, server.DeviceID())
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("the control was refused: %v", err)
+				}
+				if s.Peer() != server.DeviceID() {
+					t.Error("the control session names the wrong device")
+				}
+				if err := s.Close(); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			checkCode(t, err, tt.want)
+			if s != nil {
+				t.Error("a session with a classical listener")
+			}
+			if serverErr := within(t, served, networkLimit); serverErr == nil {
+				t.Error("the listener completed a handshake with a classical client")
+			}
+		})
+	}
+}
+
+// TestRawPeers pins the checks of the listener on the certificate and the ALPN of a peer, which run
+// before a session is accepted (P-06, P-07, P-08). The profile is a control: the same client with
+// the right certificate gets a session.
+func TestRawPeers(t *testing.T) {
+	peer := freshIdentity(t)
+	good := transportCertificate(t, peer)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaCert := signedCertificate(t, ecKey, nil)
+	mldsaKey, err := peer.signingKey(t.Context(), KeyTransport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversized := signedCertificate(t, mldsaKey, []pkix.Extension{{
+		Id:    asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 1},
+		Value: make([]byte, maxCertificateLength),
+	}})
+	if len(oversized.Certificate[0]) <= maxCertificateLength {
+		t.Fatalf("the test certificate has %d bytes, want more than %d", len(oversized.Certificate[0]), maxCertificateLength)
+	}
+	twice := tls.Certificate{Certificate: [][]byte{good.Certificate[0], good.Certificate[0]}, PrivateKey: good.PrivateKey}
+	accepted := []DeviceID{peer.DeviceID()}
+	tests := []struct {
+		name   string
+		certs  []tls.Certificate
+		protos []string
+		want   Code // empty for a session
+	}{
+		{name: "profile", certs: []tls.Certificate{good}, protos: []string{alpn}},
+		{name: "ECDSA certificate", certs: []tls.Certificate{ecdsaCert}, protos: []string{alpn}, want: CodeWrongDeviceKey},
+		{name: "no certificate", protos: []string{alpn}, want: CodeHandshakeFailed},
+		{name: "certificate above the limit", certs: []tls.Certificate{oversized}, protos: []string{alpn}, want: CodeMessageTooLong},
+		{name: "two certificates", certs: []tls.Certificate{twice}, protos: []string{alpn}, want: CodeHandshakeFailed},
+		{name: "other ALPN", certs: []tls.Certificate{good}, protos: []string{"h2"}, want: CodeHandshakeFailed},
+		{name: "no ALPN", certs: []tls.Certificate{good}, want: CodeHandshakeFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := acceptRawPeer(t, rawClientConfig(tt.certs, tt.protos), accepted)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("the listener refused the control: %v", err)
+				}
+				if s.Peer() != peer.DeviceID() {
+					t.Error("the control session names the wrong device")
+				}
+				return
+			}
+			checkCode(t, err, tt.want)
+			if s != nil {
+				t.Error("a session with a refused peer")
+			}
+		})
+	}
+}
+
+// TestUnknownVersion pins criterion 4: a frame of another version is answered with REFUSE, which
+// tells the other side the versions of both devices (P-21).
 func TestUnknownVersion(t *testing.T) {
 	a := freshIdentity(t)
 	b := freshIdentity(t)
@@ -519,9 +1083,53 @@ func TestUnknownVersion(t *testing.T) {
 	checkCode(t, again, CodeUnknownVersion)
 }
 
-// TestChangedOrCutStream pins the reading of a stream that changed or ended early: a
-// changed record is a CONNECTION_FAILED, and a stream cut without close_notify is not
-// a clean end.
+// TestVersionRefusal pins criterion 4 in both directions. A REFUSE of version 2 with code 2, sent by a
+// raw peer, gives UNKNOWN_VERSION with ErrRefused and both versions. A DATA frame of version 2 is
+// answered with the bytes of a REFUSE of version 1 with code 2, which is followed by close_notify.
+func TestVersionRefusal(t *testing.T) {
+	a := freshIdentity(t)
+	b := freshIdentity(t)
+
+	t.Run("REFUSE from the other side", func(t *testing.T) {
+		d, l := tcpSessions(t, a, b, []DeviceID{a.DeviceID()})
+		toErr, _ := deliver(t, d, l, frameWithVersion(frameRefuse, []byte{0, 2}, 2))
+		checkCode(t, toErr, CodeUnknownVersion)
+		if !errors.Is(toErr, ErrRefused) {
+			t.Errorf("the error does not wrap ErrRefused: %v", toErr)
+		}
+		var ve *VersionError
+		if !errors.As(toErr, &ve) || ve.Own != 1 || ve.Other != 2 {
+			t.Errorf("the error does not name the versions 1 and 2: %v", toErr)
+		}
+	})
+
+	t.Run("bytes of the answer", func(t *testing.T) {
+		d, l := tcpSessions(t, a, b, []DeviceID{a.DeviceID()})
+		got := async(func() error {
+			_, err := l.Receive()
+			return err
+		})
+		if _, err := d.tls.Write(frameWithVersion(frameData, []byte("x"), 2)); err != nil {
+			t.Fatal(err)
+		}
+		answer := make([]byte, 8)
+		if _, err := io.ReadFull(d.tls, answer); err != nil {
+			t.Fatal(err)
+		}
+		if want := []byte{frameVersion, byte(frameRefuse), 0, 0, 0, 2, 0, 2}; !bytes.Equal(answer, want) {
+			t.Errorf("the answer is % x, want % x", answer, want)
+		}
+		if _, err := d.tls.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("after the REFUSE the read gives %v, want io.EOF from close_notify", err)
+		}
+		checkCode(t, within(t, got, networkLimit), CodeUnknownVersion)
+		_ = d.Close()
+	})
+}
+
+// TestChangedOrCutStream pins criterion 5: a stream that changes or ends early ends the session.
+// The good message before the damage still arrives, and each later call returns the first error.
+// A changed record is CONNECTION_FAILED, and a stream cut without close_notify is not a clean end.
 func TestChangedOrCutStream(t *testing.T) {
 	t.Run("changed record", func(t *testing.T) {
 		a := freshIdentity(t)
@@ -533,24 +1141,60 @@ func TestChangedOrCutStream(t *testing.T) {
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
+		if err := c.dialer.Send([]byte("good")); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.listener.Receive(); err != nil || string(got) != "good" {
+			t.Fatalf("Receive = %q, %v; want \"good\"", got, err)
+		}
 		tc.armed.Store(true)
 		if err := c.dialer.Send([]byte("changed")); err != nil {
 			t.Fatal(err)
 		}
-		_, err := c.listener.Receive()
-		checkCode(t, err, CodeConnectionFailed)
+		_, first := c.listener.Receive()
+		checkCode(t, first, CodeConnectionFailed)
+		_, again := c.listener.Receive()
+		checkCode(t, again, CodeConnectionFailed)
+		if !errors.Is(again, first) {
+			t.Errorf("the later Receive gives %v, not the first error %v", again, first)
+		}
 	})
 
 	t.Run("cut without close_notify", func(t *testing.T) {
 		a := freshIdentity(t)
 		b := freshIdentity(t)
 		d, l := mustConnect(t, a, b, []DeviceID{a.DeviceID()})
-		_ = d.raw.Close()
-		_, err := l.Receive()
-		checkCode(t, err, CodeConnectionFailed)
-		if !errors.Is(err, errCut) {
-			t.Errorf("error %v does not wrap errCut", err)
+		if err := d.Send([]byte("good")); err != nil {
+			t.Fatal(err)
 		}
+		if got, err := l.Receive(); err != nil || string(got) != "good" {
+			t.Fatalf("Receive = %q, %v; want \"good\"", got, err)
+		}
+		_ = d.raw.Close()
+		_, first := l.Receive()
+		checkCode(t, first, CodeConnectionFailed)
+		if !errors.Is(first, errCut) {
+			t.Errorf("error %v does not wrap errCut", first)
+		}
+		_, again := l.Receive()
+		if !errors.Is(again, first) {
+			t.Errorf("the later Receive gives %v, not the first error %v", again, first)
+		}
+	})
+
+	t.Run("cut during a send", func(t *testing.T) {
+		a := freshIdentity(t)
+		b := freshIdentity(t)
+		dconn, lconn := pipeConns()
+		cw := &cutWriter{Conn: lconn}
+		c := connectConns(t.Context(), dconn, cw, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+		t.Cleanup(func() { closeConnection(c) })
+		if c.dialErr != nil || c.acceptErr != nil {
+			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
+		}
+		cw.armed.Store(true)
+		checkCode(t, c.listener.Send(bytes.Repeat([]byte("m"), 100)), CodeConnectionFailed)
+		checkCode(t, c.listener.Send([]byte("again")), CodeConnectionFailed)
 	})
 
 	t.Run("cut during the handshake", func(t *testing.T) {
@@ -604,45 +1248,116 @@ func TestOutOfOrderAndMalformed(t *testing.T) {
 	}
 }
 
-// TestCancelLoopback pins criterion 10 in real time: cancelling the context ends a
-// blocked Receive on both sides with CANCELED, and a later Send gives the same code.
+// TestCancelLoopback pins criterion 7 over loopback TCP. Cancelling the context of both sides ends
+// their blocked Receive calls within a second of real time with CANCELED, and both connections are
+// closed. Cancelling the dialler alone ends its Receive with CANCELED, and the listener ends too,
+// with CONNECTION_FAILED, because the stream ends without close_notify.
 func TestCancelLoopback(t *testing.T) {
+	a := freshIdentity(t)
+	b := freshIdentity(t)
+	accepted := []DeviceID{a.DeviceID()}
+
+	t.Run("both sides", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		rawD, rawL := tcpConns(t)
+		dconn, lconn := watch(rawD), watch(rawL)
+		c := connectConns(ctx, dconn, lconn, a, b, b.DeviceID(), accepted)
+		t.Cleanup(func() { closeConnection(c) })
+		if c.dialErr != nil || c.acceptErr != nil {
+			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
+		}
+		dGot := async(func() error {
+			_, err := c.dialer.Receive()
+			return err
+		})
+		lGot := async(func() error {
+			_, err := c.listener.Receive()
+			return err
+		})
+		cancel()
+		checkCanceled(t, within(t, dGot, time.Second))
+		checkCanceled(t, within(t, lGot, time.Second))
+		checkClosed(t, dconn)
+		checkClosed(t, lconn)
+		checkCode(t, c.dialer.Send([]byte("x")), CodeCanceled)
+	})
+
+	t.Run("dialler only", func(t *testing.T) {
+		dctx, dcancel := context.WithCancel(t.Context())
+		defer dcancel()
+		rawD, rawL := tcpConns(t)
+		dconn, lconn := watch(rawD), watch(rawL)
+		c := connectSides(dctx, t.Context(), dconn, lconn, a, b, b.DeviceID(), accepted)
+		t.Cleanup(func() { closeConnection(c) })
+		if c.dialErr != nil || c.acceptErr != nil {
+			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
+		}
+		dGot := async(func() error {
+			_, err := c.dialer.Receive()
+			return err
+		})
+		lGot := async(func() error {
+			_, err := c.listener.Receive()
+			return err
+		})
+		dcancel()
+		checkCanceled(t, within(t, dGot, time.Second))
+		checkCode(t, within(t, lGot, time.Second), CodeConnectionFailed)
+		checkClosed(t, dconn)
+		checkClosed(t, lconn)
+	})
+}
+
+// TestCancelDuringSend pins criterion 7 for a blocked Send: a write that waits for the network
+// returns when the context is cancelled, and Send gives CANCELED.
+func TestCancelDuringSend(t *testing.T) {
 	a := freshIdentity(t)
 	b := freshIdentity(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	dconn, lconn := pipeConns()
-	c := connectConns(ctx, dconn, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+	bc := newBlockConn(dconn)
+	c := connectSides(ctx, t.Context(), bc, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
 	t.Cleanup(func() { closeConnection(c) })
 	if c.dialErr != nil || c.acceptErr != nil {
 		t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 	}
-
-	got := make(chan error, 2)
-	go func() {
-		_, err := c.listener.Receive()
-		got <- err
-	}()
-	go func() {
-		_, err := c.dialer.Receive()
-		got <- err
-	}()
+	bc.armed.Store(true)
+	sent := async(func() error { return c.dialer.Send([]byte("held")) })
+	_ = within(t, bc.entered, networkLimit)
 	cancel()
-	for range 2 {
-		select {
-		case err := <-got:
-			checkCode(t, err, CodeCanceled)
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("error %v does not wrap context.Canceled", err)
-			}
-		case <-time.After(10 * time.Second): // a failure guard, not a wait
-			t.Fatal("Receive did not return after the context was cancelled")
-		}
-	}
-	checkCode(t, c.dialer.Send([]byte("x")), CodeCanceled)
+	checkCanceled(t, within(t, sent, time.Second))
 }
 
-// TestCancelDuringHandshake pins criterion 10 for the handshake: cancelling the context
+// TestSessionCloseWhileRunning pins criterion 7 for Close: while a Send is blocked in a write and a
+// Receive waits for data, Close ends both with SESSION_CLOSED, and the sessions stay closed.
+func TestSessionCloseWhileRunning(t *testing.T) {
+	a := freshIdentity(t)
+	b := freshIdentity(t)
+	dconn, lconn := tcpConns(t)
+	bc := newBlockConn(dconn)
+	c := connectConns(t.Context(), bc, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+	t.Cleanup(func() { closeConnection(c) })
+	if c.dialErr != nil || c.acceptErr != nil {
+		t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
+	}
+	bc.armed.Store(true)
+	sent := async(func() error { return c.dialer.Send([]byte("held")) })
+	_ = within(t, bc.entered, networkLimit)
+	received := async(func() error {
+		_, err := c.dialer.Receive()
+		return err
+	})
+	if err := c.dialer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkCode(t, within(t, sent, networkLimit), CodeSessionClosed)
+	checkCode(t, within(t, received, networkLimit), CodeSessionClosed)
+	checkCode(t, c.dialer.Send([]byte("x")), CodeSessionClosed)
+}
+
+// TestCancelDuringHandshake pins criterion 7 for the handshake: cancelling the context
 // stops a Dial at once, closes the connection and gives CANCELED.
 func TestCancelDuringHandshake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -656,12 +1371,57 @@ func TestCancelDuringHandshake(t *testing.T) {
 		if s != nil {
 			t.Error("a session with a silent peer")
 		}
-		checkCode(t, err, CodeCanceled)
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("error %v does not wrap context.Canceled", err)
-		}
+		checkCanceled(t, err)
 		if got := time.Since(start); got != time.Second {
 			t.Errorf("Dial returned after %v, want 1s", got)
+		}
+		if !conn.closed.Load() {
+			t.Error("the connection was not closed")
+		}
+	})
+}
+
+// TestCancelDuringAccept pins criterion 7 for the handshake of Accept: cancelling the context
+// stops an Accept at once, closes the connection and gives CANCELED.
+func TestCancelDuringAccept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := freshIdentity(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(time.Second, cancel)
+		conn := &silentConn{done: make(chan struct{})}
+		start := time.Now()
+		s, err := Accept(ctx, conn, id, []DeviceID{{1}})
+		if s != nil {
+			t.Error("a session with a silent peer")
+		}
+		checkCanceled(t, err)
+		if got := time.Since(start); got != time.Second {
+			t.Errorf("Accept returned after %v, want 1s", got)
+		}
+		if !conn.closed.Load() {
+			t.Error("the connection was not closed")
+		}
+	})
+}
+
+// TestAcceptHandshakeLimit pins P-12 for Accept: a peer that never sends its hello ends the
+// handshake after handshakeLimit, with HANDSHAKE_FAILED, and the connection is closed.
+func TestAcceptHandshakeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := freshIdentity(t)
+		conn := &silentConn{done: make(chan struct{})}
+		start := time.Now()
+		s, err := Accept(t.Context(), conn, id, []DeviceID{{1}})
+		if s != nil {
+			t.Error("a session with a silent peer")
+		}
+		checkCode(t, err, CodeHandshakeFailed)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error %v does not wrap context.DeadlineExceeded", err)
+		}
+		if got := time.Since(start); got != handshakeLimit {
+			t.Errorf("Accept returned after %v, want %v", got, handshakeLimit)
 		}
 		if !conn.closed.Load() {
 			t.Error("the connection was not closed")
@@ -718,6 +1478,43 @@ func TestSessionDrainLimit(t *testing.T) {
 	})
 }
 
+// TestCancelDuringDrain pins criterion 7 for the drain after a refusal: cancelling the context
+// closes the connection at once, with no simulated time passed, and Receive returns the reason of
+// the refusal, MALFORMED_MESSAGE, which the listener already had.
+func TestCancelDuringDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := freshIdentity(t)
+		b := freshIdentity(t)
+		dconn, lconn := pipeConns()
+		lctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c := connectSides(t.Context(), lctx, dconn, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+		t.Cleanup(func() { closeConnection(c) })
+		if c.dialErr != nil || c.acceptErr != nil {
+			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
+		}
+		// The dialler sends a DATA frame without payload and never closes, so the listener drains.
+		if _, err := c.dialer.tls.Write(encodeFrame(frameData, nil)); err != nil {
+			t.Fatal(err)
+		}
+		got := async(func() error {
+			_, err := c.listener.Receive()
+			return err
+		})
+		synctest.Wait()
+		start := time.Now()
+		cancel()
+		err := within(t, got, networkLimit)
+		checkCode(t, err, CodeMalformedMessage)
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("the drain ended after %v of simulated time, want none", elapsed)
+		}
+		if !lconn.(*memConn).pipe.closed[1] {
+			t.Error("the connection of the listener was not closed")
+		}
+	})
+}
+
 // TestSessionCloseUnblocksReceive checks that Close ends a blocked Receive with
 // SESSION_CLOSED, that Close may be called again, and that later calls give the same code.
 func TestSessionCloseUnblocksReceive(t *testing.T) {
@@ -725,20 +1522,14 @@ func TestSessionCloseUnblocksReceive(t *testing.T) {
 	b := freshIdentity(t)
 	_, l := mustConnect(t, a, b, []DeviceID{a.DeviceID()})
 
-	got := make(chan error, 1)
-	go func() {
+	got := async(func() error {
 		_, err := l.Receive()
-		got <- err
-	}()
+		return err
+	})
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-got:
-		checkCode(t, err, CodeSessionClosed)
-	case <-time.After(10 * time.Second): // a failure guard, not a wait
-		t.Fatal("Receive did not return after Close")
-	}
+	checkCode(t, within(t, got, networkLimit), CodeSessionClosed)
 	if err := l.Close(); err != nil {
 		t.Errorf("second Close = %v, want nil", err)
 	}
@@ -814,7 +1605,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 }
 
 // TestSessionFailureCodes checks how a failed read or write is named, and that the
-// final error of a session is kept.
+// final error of a session is kept and comes first.
 func TestSessionFailureCodes(t *testing.T) {
 	live := t.Context()
 	canceled, cancel := context.WithCancel(t.Context())
@@ -824,6 +1615,8 @@ func TestSessionFailureCodes(t *testing.T) {
 		s    *Session
 		want Code
 	}{
+		{name: "final error before a cancelled context", s: &Session{ctx: canceled, final: &Error{Code: CodeTimedOut, Err: ErrRefused}}, want: CodeTimedOut},
+		{name: "final error before a closed session", s: &Session{ctx: live, closed: true, final: &Error{Code: CodeRefused, Err: ErrRefused}}, want: CodeRefused},
 		{name: "cancelled", s: &Session{ctx: canceled}, want: CodeCanceled},
 		{name: "closed", s: &Session{ctx: live, closed: true}, want: CodeSessionClosed},
 		{name: "dialler before a valid frame", s: &Session{ctx: live, dialler: true}, want: CodeHandshakeFailed},
@@ -836,7 +1629,11 @@ func TestSessionFailureCodes(t *testing.T) {
 		})
 	}
 
-	s := &Session{ctx: live, final: &Error{Code: CodeRefused, Err: ErrRefused}}
+	final := &Error{Code: CodeRefused, Err: ErrRefused}
+	s := &Session{ctx: live, final: final}
+	if got := s.transportError(errCut); !errors.Is(got, final) {
+		t.Errorf("transportError returned %v, not the final error %v", got, final)
+	}
 	checkCode(t, s.ended(), CodeRefused)
 	if got := s.record(&Error{Code: CodeTimedOut, Err: ErrRefused}); codeOf(got) != CodeRefused {
 		t.Errorf("record replaced the final error: %v", got)

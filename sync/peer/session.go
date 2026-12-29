@@ -341,18 +341,21 @@ func (s *Session) setValid() {
 	s.valid = true
 }
 
-// transportError maps a failed read or write that is not a protocol error. A context
+// transportError maps a failed read or write that is not a protocol error. The final
+// error of the session comes first, so that every later call reports the same reason,
+// also a Send that was inside a write when a REFUSE ended the session. Then a context
 // that ended gives CodeCanceled, and a local Close gives CodeSessionClosed. A dialler
 // that has not yet had a valid frame gives CodeHandshakeFailed, because the listener
 // may have refused this device (P-17). Anything else gives CodeConnectionFailed.
 func (s *Session) transportError(err error) error {
-	if cerr := s.ctx.Err(); cerr != nil {
-		return &Error{Code: CodeCanceled, Err: cerr}
-	}
 	s.mu.Lock()
-	closed, valid := s.closed, s.valid
+	final, closed, valid := s.final, s.closed, s.valid
 	s.mu.Unlock()
 	switch {
+	case final != nil:
+		return final
+	case s.ctx.Err() != nil:
+		return &Error{Code: CodeCanceled, Err: s.ctx.Err()}
 	case closed:
 		return &Error{Code: CodeSessionClosed, Err: net.ErrClosed}
 	case s.dialler && !valid:
