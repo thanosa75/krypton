@@ -180,6 +180,17 @@ class Rules(unittest.TestCase):
         f.step(s, {"t": 9, "type": "decision", "choice": "replan", "note": ""})
         self.assertEqual((s["plan"], s["findings"]), (old, found))
 
+    def test_progress_names_the_phase_and_the_models_in_it(self):
+        agent = lambda i, lane, model: ("agent.start", {"id": i, "lane": lane, "model": model, "label": "x", "pid": 1})
+        s = events(("phase", {"name": "explore"}), agent("e", "explorer-1", "haiku"), ("agent.end", {"id": "e", "ok": True, "summary": ""}),
+                   ("phase", {"name": "implement"}), agent("a", "implementer-1", "haiku"), ("agent.end", {"id": "a", "ok": True, "summary": ""}),
+                   agent("b", "implementer-1", "opus"), agent("c", "implementer-2", "opus"))
+        p = {x["name"]: (x["state"], x["models"]) for x in f.progress(s)}
+        self.assertEqual(list(p), f.PHASES)
+        self.assertEqual([p[k] for k in ("setup", "explore", "implement", "verify")], [("past", []), ("past", ["haiku"]), ("here", ["opus", "opus"]), ("next", [])])
+        f.step(s, {"t": 9, "type": "paused", "until": 99, "reason": "limit"})
+        self.assertEqual(f.progress(s)[f.PHASES.index("implement")]["state"], "paused")
+
     def test_same_log_gives_the_same_state(self):
         log = [("phase", {"name": "plan"}), verdict(False), ("phase", {"name": "review"}), ("done", {"outcome": "merged"})]
         self.assertEqual(json.dumps(events(*log)), json.dumps(events(*log)))

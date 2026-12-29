@@ -21,7 +21,8 @@ uv run $F flow start                 # resumes the last flow after a stop or a r
 ```
 
 A flow starts each ticket as soon as the tickets it depends on are complete, at most 5 at once, first the ticket that most others wait for. It ends when all
-tickets are complete. Its page shows the phases and links to the page of each ticket. Only the page of the flow opens in the browser. One flow runs at a time.
+tickets are complete. Its page shows a progress bar for each ticket, with H, S or O for the model in each phase, and links to the page of each ticket.
+Only the page of the flow opens in the browser. One flow runs at a time.
 Tell the user the address, then **end your turn**, as for a single ticket.
 
 - **Phases** are the milestones of the issues. Dependencies are those of the story together with the links "blocked by" on GitHub. An owner action holds a
