@@ -135,7 +135,9 @@ func serve(t *testing.T, n *Node, port uint16, handle func(net.Conn)) {
 }
 
 // answerPing reads "ping" and answers "pong". Any other first message gets no answer.
-// The connection closes at the end.
+// After the answer it waits for the peer to close, and only then closes its own side.
+// Closing first would end a recovery session at once, and the node would drop the
+// device before the answer has left (see Conn.Close). The deadline bounds the wait.
 func answerPing(c net.Conn) {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(integrationTimeout))
@@ -144,6 +146,7 @@ func answerPing(c net.Conn) {
 		return
 	}
 	_, _ = c.Write([]byte("pong"))
+	_, _ = io.Copy(io.Discard, c)
 }
 
 // pingPong dials the port of the device to from from, sends "ping" and expects "pong".

@@ -114,7 +114,10 @@ func (c *Conn) Device() DeviceID { return c.device }
 func (c *Conn) Access() NetAccess { return c.access }
 
 // Close ends the connection and releases its place in the node. For a device
-// with AccessRecovery the session is then over, and the node removes the device.
+// with AccessRecovery the session is then over, and the node removes the device at
+// once. Bytes that the side has written just before Close may then not reach the
+// peer, so the side that answers a recovery session waits for the peer to close
+// first. Whether the session of KR-028 needs a grace period instead is not decided.
 func (c *Conn) Close() error {
 	c.once.Do(func() { c.node.release(c) })
 	return c.Conn.Close()
