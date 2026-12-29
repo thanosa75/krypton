@@ -5,7 +5,7 @@
 Krypton is a planned password vault for a home, an office or any other group. Passwords sync between the members' own devices,
 directly or through a relay that carries only encrypted data. The first release is for Mac (Apple Silicon) and Windows. iPhone and iPad follow.
 
-**Status: in design.** The plan is a draft, the screen design is approved, and no application code exists yet. A Go module for the sync packages exists, without protocol code. No release date is set.
+**Status: in design.** The plan is a draft, the screen design is approved, and no application code exists yet. A Go module for the sync packages exists; it has no sessions or syncing yet. No release date is set.
 
 ## Contents
 
@@ -14,7 +14,7 @@ directly or through a relay that carries only encrypted data. The first release 
 | [doc](doc/README.md) | Plan, requirements, decisions, screens, walkthrough, open gaps, diagrams and user stories |
 | [press-kit](press-kit/README.md) | Logos, app icons, colours, rules for using the logo and facts for the press |
 | [site](site/index.html) | One-page landing page, not published |
-| [sync](#go-module) | Go module with the packages `peer` and `replica`, without protocol code |
+| [sync](#go-module) | Go module with the packages `peer` and `replica`; no sessions or syncing yet |
 | `dev` | Checks that run before each push and in CI |
 
 Start with these documents:
