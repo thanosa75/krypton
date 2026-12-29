@@ -1,6 +1,6 @@
 // Package peer will identify devices, join them and open encrypted sessions
 // between them. It is the only package of this module that may import
-// tailscale.com. Today it holds only the error type.
+// tailscale.com. Today it holds the error type, the settings and the relay list.
 package peer
 
 // Code identifies a kind of failure. The value of a code does not change between versions.
