@@ -45,6 +45,8 @@ MAX_TICKETS = 5  # at work at once; a ticket that waits for a decision gives its
 MAX_WAITING = 5  # a flow starts nothing new while this many tickets wait for a decision
 MAX_LAUNCHES = 4  # of one ticket by one flow, when its runner dies
 LADDER = ["haiku", "sonnet", "opus"]
+CI_JUDGES = ("gate", "push gate", "CI")  # all three run the checks of 'make ci'
+CI_FAILS = 4  # failures of them in a row on sonnet, before a decision is needed
 # role: (first model, most agents at once)
 ROLES = {
     "explorer": ("haiku", 2),
@@ -174,7 +176,31 @@ def lanes(role):
 
 
 def rung(state, lane):
-    return state["ladder"].get(lane) or {"model": ROLES[role_of(lane)][0], "rejects": 0, "exhausted": False}
+    return state["ladder"].get(lane) or {"model": ROLES[role_of(lane)][0], "rejects": 0, "exhausted": False, "ci_fails": 0, "top_fails": 0}
+
+
+def reject(r, lane, judge):
+    """Applies one rejection to a rung. Returns what it changes, for the log."""
+    at = LADDER.index(r["model"])
+    top = at + 1 == len(LADDER)
+    if role_of(lane) == "implementer":
+        if top:  # one correction on the highest model, then the one below it again
+            r.update(model=LADDER[at - 1], rejects=0, ci_fails=0, top_fails=r["top_fails"] + 1)
+            r["exhausted"] = r["top_fails"] == 2
+            return f"; work of {LADDER[at]} was rejected twice, a decision is needed" if r["exhausted"] else f"; {lane} goes back to {r['model']}"
+        if judge in CI_JUDGES and at + 2 == len(LADDER):  # failures of 'make ci' do not reach the highest model
+            r["ci_fails"] += 1
+            r["exhausted"] = r["ci_fails"] == CI_FAILS
+            return f"; {CI_FAILS} failed checks in a row on {r['model']}, a decision is needed" if r["exhausted"] else ""
+        r["ci_fails"] = 0
+    r["rejects"] += 1
+    if r["rejects"] < 2:
+        return ""
+    if top:
+        r["exhausted"] = True
+        return f"; {lane} is already on {r['model']}, a decision is needed"
+    r.update(model=LADDER[at + 1], rejects=0)
+    return f"; {lane} moves up to {r['model']}"
 
 
 def nudge_step(s, e):
@@ -238,17 +264,9 @@ def step(s, e):
         r = s["ladder"][e["lane"]] = dict(rung(s, e["lane"]))
         moved = ""
         if e["approved"]:
-            r["rejects"] = 0
+            r.update(rejects=0, ci_fails=0, top_fails=0)
         else:
-            r["rejects"] += 1
-            if r["rejects"] == 2:
-                at = LADDER.index(r["model"])
-                if at + 1 < len(LADDER):
-                    r.update(model=LADDER[at + 1], rejects=0)
-                    moved = f"; {e['lane']} moves up to {r['model']}"
-                else:
-                    r["exhausted"] = True
-                    moved = f"; {e['lane']} is already on {r['model']}, a decision is needed"
+            moved = reject(r, e["lane"], e["judge"])
         if role_of(e["lane"]) in ("planner", "implementer"):
             s["findings"] = [] if e["approved"] else e["findings"]
         if e["judge"] == "verify":
@@ -276,7 +294,7 @@ def step(s, e):
             s["notes"].append(e["note"])
         for r in s["ladder"].values():
             if r["exhausted"]:
-                r.update(rejects=0, exhausted=False)
+                r.update(rejects=0, exhausted=False, ci_fails=0, top_fails=0)
         if e["choice"] == "replan":
             s.update(built=[], verified=False)  # the planner gets the old plan and the open findings
         log = f"Decision: {e['choice']}" + (f" ({e['note']})" if e["note"] else "")
