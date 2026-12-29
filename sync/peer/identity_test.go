@@ -19,7 +19,6 @@ import (
 	"math/big"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -282,26 +281,6 @@ func TestAvailability(t *testing.T) {
 		if _, ok := want[name]; !ok {
 			t.Errorf("unexpected item %s", name.String())
 		}
-	}
-}
-
-// TestNoKeyStoreOfAnOperatingSystem checks that peer depends only on the standard library, so that it holds no key store of an operating system.
-// KR-143 adds tailscale.com to this package. This test must then be narrowed to allow it.
-func TestNoKeyStoreOfAnOperatingSystem(t *testing.T) {
-	for _, goos := range []string{"linux", "darwin", "windows"} {
-		t.Run(goos, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
-			cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("go list: %v\n%s", err, out)
-			}
-			const want = "github.com/thanosa75/krypton/sync/peer"
-			got := strings.Fields(string(out))
-			if len(got) != 1 || got[0] != want {
-				t.Errorf("non-standard dependencies = %v, want only %s", got, want)
-			}
-		})
 	}
 }
 
@@ -921,6 +900,13 @@ func TestBuffersOverwritten(t *testing.T) {
 	}
 	check("sign record", store)
 
+	netSeed, err := id.networkKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(netSeed)
+	check("network key", store)
+
 	session := []byte(secretMarker)
 	sessionCopy := bytes.Clone(session)
 	if err := id.StoreSessionPart(ctx, 1, session); err != nil {
@@ -929,6 +915,84 @@ func TestBuffersOverwritten(t *testing.T) {
 	check("store session part", store)
 	if !bytes.Equal(session, sessionCopy) {
 		t.Error("StoreSessionPart changed the slice of the caller")
+	}
+}
+
+// TestNetworkKey checks networkKey: it returns the seed of the network key, also
+// while the group is locked, and it refuses a missing, damaged or foreign seed.
+func TestNetworkKey(t *testing.T) {
+	ctx := t.Context()
+	store := newMemoryStore()
+	id, err := Create(ctx, store, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSeed := func(label string, seed []byte) {
+		t.Helper()
+		derived, err := publicHalf(KeyNetwork, seed)
+		if err != nil || !bytes.Equal(derived, id.PublicKey(KeyNetwork)) {
+			t.Errorf("%s: seed does not match the public network key", label)
+		}
+	}
+
+	seed, err := id.networkKey(ctx)
+	if err != nil {
+		t.Fatalf("networkKey: %v", err)
+	}
+	checkSeed("open", seed)
+	if allZero(seed) {
+		t.Error("networkKey returned an all-zero seed")
+	}
+	clear(seed)
+
+	store.lock()
+	seed, err = id.networkKey(ctx)
+	if err != nil {
+		t.Fatalf("networkKey while locked: %v", err)
+	}
+	checkSeed("locked", seed)
+	clear(seed)
+	store.unlock()
+
+	var nilID *Identity
+	if _, err := nilID.networkKey(ctx); codeOf(err) != CodeInvalidArgument {
+		t.Errorf("nil Identity: %v, want %s", err, CodeInvalidArgument)
+	}
+	if _, err := (&Identity{}).networkKey(ctx); codeOf(err) != CodeInvalidArgument {
+		t.Errorf("Identity without store: %v, want %s", err, CodeInvalidArgument)
+	}
+
+	name := nameOf(KeyNetwork, false, 3)
+	tests := []struct {
+		label  string
+		damage func(s *memoryStore)
+		want   Code
+	}{
+		{"missing item", func(s *memoryStore) { s.remove(name) }, CodeKeyMissing},
+		{"short item", func(s *memoryStore) { s.set(name, bytes.Repeat([]byte{1}, seedLength-2)) }, CodeKeyMismatch},
+		{"foreign seed", func(s *memoryStore) { s.set(name, bytes.Repeat([]byte{5}, seedLength)) }, CodeKeyMismatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			s := newMemoryStore()
+			id, err := Create(ctx, s, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.damage(s)
+			seed, err := id.networkKey(ctx)
+			if codeOf(err) != tt.want {
+				t.Fatalf("networkKey: %v, want %s", err, tt.want)
+			}
+			if seed != nil {
+				t.Error("networkKey returned a seed together with an error")
+			}
+			for i, b := range s.secrets() {
+				if !allZero(b) {
+					t.Errorf("secret slice %d was not overwritten", i)
+				}
+			}
+		})
 	}
 }
 

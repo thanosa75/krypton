@@ -47,9 +47,10 @@ jobs:
         with: {go-version: "${{ steps.go.outputs.version }}", cache-dependency-path: "**/go.sum"}
       - run: make cover-check RACE=-race
 
-  # KR-028 asks for the tests of the sync module on macOS and Windows. macos-15 is
-  # left out for now, because GitHub had no free machine for it. KR-066 adds it
-  # again, with the app, the race detector and windows-11-arm.
+  # KR-028 asks for the tests of the sync module on macOS and Windows, and KR-143
+  # for the integration tests of the node there too. macos-15 is left out for now,
+  # because GitHub had no free machine for it. KR-066 adds it again, with the app,
+  # the race detector and windows-11-arm.
   desktop:
     if: github.event_name != 'schedule'
     strategy:
@@ -58,15 +59,36 @@ jobs:
         os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
-      # Before the checkout, so that Windows keeps the line ends of the files.
+      # Before the checkout, so that Windows keeps the line ends of the files. With
+      # CRLF, sh reads a carriage return into INTEGRATION_RE, so the job would
+      # pass without an integration test.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, fetch-depth: 0}
+      - id: go
+        run: |
+          version=$(sh dev/go-version.sh print)
+          [ -n "$version" ] || { echo "no Go version" >&2; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: {go-version-file: sync/go.mod, cache: false}
+        with: {go-version: "${{ steps.go.outputs.version }}", cache-dependency-path: "**/go.sum"}
       - run: go test ./... -count=1
         working-directory: sync
+      - name: Integration tests of the node, when the change touches INTEGRATION_RE
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          . dev/gate.env
+          [ -n "$INTEGRATION_RE" ] || { echo "INTEGRATION_RE is empty: the desktop tests cannot be selected" >&2; exit 1; }
+          # An unknown base (new branch, manual run) means run them.
+          if changed=$(git diff --name-only "$BASE" HEAD 2>/dev/null) && ! printf '%s\n' "$changed" | grep -qE "$INTEGRATION_RE"; then
+            echo "no change under INTEGRATION_RE"; exit 0
+          fi
+          cd sync && go test -tags=integration -count=1 ./peer
 
   web:
     if: github.event_name != 'schedule'

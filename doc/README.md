@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for owner review.** Of what is described as proposed, only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031) and the loading and refreshing of the relay list (KR-045) are implemented. |
+| Status | **Draft for owner review.** Of what is described as proposed, only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031), the network node of each group with its control server inside the app (KR-143) and the loading and refreshing of the relay list (KR-045) are implemented. |
 | Version | 0.16, 2026-12-29. 0.2: multi-way sync across 6 to 20 devices. 0.3: shared group key, existing pairing code for joining, timestamps. 0.4: connections between different networks. 0.5: group setup and group signing key. 0.6: joining from any network. 0.7: walkthrough and rendered diagrams. 0.8: Wails v3.2.0. 0.9: one-time codes, chosen design and screen checklist. 0.10: several separate groups, such as Home and Office; "family" becomes "group". 0.11: app name Krypton, one master password for each group. 0.12: Mac and Windows first, iPhone and iPad later; a rule for every gap. 0.13: relays from Tailscale's public list, BSD-3-Clause licence. 0.14: user stories, approved screen design, open assumptions. 0.15: own repository, network connections through `tsnet` without a Tailscale account, shorter joining code. 0.16: Go 1.27.5, because 1.27.4 has known vulnerabilities. |
 | Audience | Project owner |
 | Base | Go 1.27.5 (the trials ran on earlier versions, named with each result); `tailscale.com` v1.106.8 (package `tsnet`); Wails v3.2.0 |
@@ -194,9 +194,8 @@ The signed member list holds this identifier, a separate relay address and the l
 A device is recognised the same way on any network, because it must prove possession of its private key and of the group key.
 
 **`tsnet` makes the connections, and Krypton tells it who the other devices are** (VD-43). Each group has its own `tsnet` node in the app. A node normally asks a control server
-for its list of peers. In Krypton that server is a small part of the app, reached in memory. It gives the node the devices of the signed member list and nothing else.
-The node does not register with Tailscale's control server, and the upload of logs is switched off. The app
-makes one kind of request to a Tailscale address besides the relays: the refresh of the public relay list, at most once a day.
+for its list of peers. In Krypton that server is a small part of the app, reached in memory. It gives the node the relays, its own tunnel address and the devices that the caller passes to the node. The app passes the devices of the signed member list.
+The node does not register with Tailscale's control server, and the upload of logs is switched off. The node uses the relays that the caller passes in, and it does not contact Tailscale's control server, which is replaced by the server in memory. The refresh of the public relay list, at most once a day (N-28 of `PEER_NETWORK_SPEC.md`), is not built yet.
 
 **The relay protocol is DERP**, the open-source relay protocol of Tailscale (BSD-3-Clause) [T1]. A relay forwards encrypted packets, and it also carries the messages that two devices
 exchange before hole punching.

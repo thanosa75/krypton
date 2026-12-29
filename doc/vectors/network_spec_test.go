@@ -282,6 +282,9 @@ func TestSpecSettingsRows(t *testing.T) {
 		{"RelayRate", "256 KiB/s"},
 		{"RelayWindow", "10 s"},
 		{"AppName", "empty"},
+		{"RemovalClose", "10 s"},
+		{"NodeStop", "5 s"},
+		{"RecoveryWait", "60 s"},
 	}
 
 	lines := strings.Split(doc, "\n")

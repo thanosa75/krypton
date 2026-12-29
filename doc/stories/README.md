@@ -1,6 +1,6 @@
 # User stories for Krypton
 
-Status: **draft for owner review**, 2026-12-28. 132 stories for the Mac and Windows release: 48 user stories and 84 technical stories. No application code exists yet.
+Status: **draft for owner review**, 2026-12-28. 132 stories for the Mac and Windows release: 48 user stories and 84 technical stories. No application code exists yet; `sync/` holds the first `peer` code, to which KR-143 added the network node.
 The approved screen design is the canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea) (VD-42), which is private to its owner. Its Checklist page lists all 54 screens.
 They follow the plan in [../README.md](../README.md), version 0.15, and the rules in [../USER-STORIES-PROMPT.md](../USER-STORIES-PROMPT.md).
 
@@ -440,7 +440,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-35 | Rule fixed, work planned | KR-023, KR-034, KR-035, KR-047, KR-084, later (phase 6) |
 | GAP-36 | Needs an owner action | KR-008, KR-044, KR-045, KR-115, KR-136, KR-142 |
 | GAP-37 | Rule fixed, work planned | KR-024, KR-043, KR-144 |
-| GAP-38 | Rule fixed, work planned | KR-007, KR-008, KR-026, KR-143, KR-043, KR-064 |
+| GAP-38 | Rule fixed, built in part (KR-143) | KR-007, KR-008, KR-026, KR-143, KR-043, KR-064 |
 | GAP-39 | Rule fixed, work planned | KR-049, later (phase 6) |
 | GAP-40 | Rule fixed, work planned | KR-024, KR-047 |
 | GAP-41 | Rule fixed, work planned | KR-023, KR-025, KR-029, KR-041, KR-042, KR-121, KR-141 |
@@ -457,9 +457,9 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-52 | Needs an owner action | KR-065, KR-135, KR-142 |
 | GAP-53 | Accepted limit | KR-076, KR-086, KR-105, KR-116, KR-117, KR-118 |
 | GAP-54 | Rule fixed, work planned | KR-122, KR-141 |
-| GAP-55 | Rule fixed, work planned | KR-007, KR-024, KR-143 |
+| GAP-55 | Rule fixed, built (KR-143) | KR-007, KR-024, KR-143 |
 | GAP-56 | Rule fixed, work planned | KR-024, KR-144 |
-| GAP-57 | Rule fixed, work planned | KR-024, KR-143 |
+| GAP-57 | Rule fixed, built in part (KR-143) | KR-024, KR-143 |
 
 Where accepted limits are told to the user: GAP-17 in KR-128, GAP-44 in KR-094, GAP-48 in KR-109, GAP-49 in KR-115, GAP-51 in KR-102, KR-103 and KR-126, GAP-53 in KR-076, KR-086, KR-105 and KR-118.
 
