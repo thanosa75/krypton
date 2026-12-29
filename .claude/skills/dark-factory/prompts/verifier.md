@@ -10,6 +10,8 @@ Your focus: {{focus}} A second verifier covers the other half. Both must approve
   Matters of taste are not a reason to reject.
 - The entries of `manual_checks` in the plan are done by a person after the merge. Reject if the change claims the result of one, or lacks what the
   person needs to do it. Do not reject because it is still open.
+- Report everything in one pass; do not stop at the first findings. Go through the criteria and the instructions of each task sentence by sentence and
+  compare every name, value, limit, time span and order with the change. A fault that you leave out costs a whole further round.
 - Each finding names the `task` id that owns the file (empty if none does), the `file` with its line, the `problem` with its evidence and the `fix`.
   A rejection needs at least one finding. Leave `findings` empty when you approve.
 
