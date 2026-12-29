@@ -238,6 +238,39 @@ class Rules(unittest.TestCase):
             runner.do_implement(fake)
         self.assertEqual(order, [[("a", ["1"]), ("c", ["2"])], [("repair", ["3"])]])
 
+    def test_task_ids_are_written_in_the_required_form(self):
+        p = f.tidy_ids(plan(("T1", ["x"], []), ("Relay_List", ["y"], ["T1"])))
+        self.assertEqual([(t["id"], t["depends_on"]) for t in p["tasks"]], [("t1", []), ("relay-list", ["t1"])])
+        self.assertEqual(f.check_plan(p), [])
+        self.assertTrue(f.check_plan(f.tidy_ids(plan(("A", ["x"], []), ("a", ["y"], [])))))  # two tasks with one id
+
+    def test_a_protected_file_equal_to_the_base_is_no_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            git = lambda *a, check=True: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *a], cwd=d, text=True, capture_output=True, check=check)
+
+            def write(text):
+                Path(d, "AGENTS.md").write_text(text)
+                git("add", "-A")
+                git("commit", "-qm", text)
+            git("init", "-q", "-b", "develop")
+            Path(d, "dev").mkdir()
+            Path(d, "dev/gate.env").write_text("COVER_MIN=80\n")
+            write("old")
+            git("branch", "ticket")
+            write("new")  # another ticket was merged
+            git("update-ref", "refs/remotes/origin/develop", "HEAD")
+            git("checkout", "-q", "ticket")
+            runner = next(c for c in vars(f).values() if isinstance(c, type) and hasattr(c, "do_gate"))
+            r = runner.__new__(runner)
+            seen = []
+            r.state, r.tree, r.git = {"plan": plan(("a", ["x"], [])), "verified": False}, Path(d), git
+            r.gate, r.emit, r.back_to_work = lambda: (True, ""), lambda *a, **k: None, lambda: "implement"
+            r.judge = lambda judge, lane, findings: seen.append([x["file"] for x in findings])
+            write("mine")
+            self.assertEqual((r.do_gate(), seen), ("implement", [["AGENTS.md"]]))
+            write("new")
+            self.assertEqual((r.do_gate(), len(seen)), ("verify", 1))
+
     def test_same_log_gives_the_same_state(self):
         log = [("phase", {"name": "plan"}), verdict(False), ("phase", {"name": "review"}), ("done", {"outcome": "merged"})]
         self.assertEqual(json.dumps(events(*log)), json.dumps(events(*log)))

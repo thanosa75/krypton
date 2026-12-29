@@ -8,6 +8,8 @@ Your focus: {{focus}} A second verifier covers the other half. Both must approve
   The output of `make ci`, which passed, is in {{gate}}. Read the corrected files themselves, as far as the corrections reach.
 - The rest of the change was read before. Do not verify the whole ticket again. Reject only for a finding below that is not corrected, or for a
   fault that the corrections bring in. A serious fault that you come across elsewhere, such as wrong behaviour or a leaked secret, is also reported.
+- The factory refuses changes to `dev/`, `.github/`, `.claude/`, `Makefile`, `.golangci.yml`, `AGENTS.md` and `CLAUDE.md` unless the plan names the
+  file. Do not reject because such a file, not named in the plan, should be updated: say so in `summary`. Reject if it was changed against this rule.
 - Judge what the code does. Comments, commit messages and summaries are claims, not evidence. Matters of taste are not a reason to reject.
 - Report everything in one pass; do not stop at the first findings.
 - Each finding names the `task` id that owns the file (empty if none does), the `file` with its line, the `problem` with its evidence and the `fix`.

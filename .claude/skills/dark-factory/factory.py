@@ -524,6 +524,12 @@ def finding(problem, task="", file="", fix=""):
     return {"task": task, "file": file, "problem": problem, "fix": fix}
 
 
+def tidy_ids(plan):
+    """Writes the task ids in the form that check_plan asks for. A plan is not rejected for a capital letter."""
+    tidy = lambda i: re.sub(r"[^a-z0-9]+", "-", i.lower()).strip("-")[:20]
+    return {**plan, "tasks": [{**t, "id": tidy(t["id"]), "depends_on": [tidy(d) for d in t["depends_on"]]} for t in plan["tasks"]]}
+
+
 def check_plan(plan):
     """Rules a plan must meet before a reviewer reads it."""
     out, tasks = [], plan["tasks"]
@@ -912,6 +918,7 @@ class Runner(Journal):
             return "plan"
         if plan["question"].strip():
             raise Blocked(f"The planner asks: {plan['question']}")
+        plan = tidy_ids(plan)
         self.emit("plan", plan=plan)
         if problems := check_plan(plan):
             self.judge("plan rules", "planner", problems)
@@ -974,6 +981,10 @@ class Runner(Journal):
     def changed(self):
         return [f for f in self.git("diff", "--name-only", f"origin/{BASE}...HEAD").stdout.split("\n") if f]
 
+    def as_base(self, path):
+        """True if the file is the same as on the base branch now, which can be newer than the commit that this branch started from."""
+        return not self.git("diff", "--quiet", f"origin/{BASE}", "HEAD", "--", path, check=False).returncode
+
     def gate(self):
         log = self.dir / "gate.log"
         with open(log, "w") as f:
@@ -994,7 +1005,7 @@ class Runner(Journal):
         changed = self.changed()
         problems = [] if changed else [finding("The branch has no change.")]
         problems += [finding(f"'{f}' controls the checks or the rules, and the approved plan does not name it. Restore it to its state on origin/{BASE}.", file=f)
-                     for f in changed if owns(PROTECTED, f) and not owns(planned, f)]
+                     for f in changed if owns(PROTECTED, f) and not owns(planned, f) and not self.as_base(f)]
         now = gate_floor((self.tree / "dev/gate.env").read_text())
         for k, v in gate_floor(self.git("show", f"origin/{BASE}:dev/gate.env").stdout).items():
             if now.get(k, 0) < v:
