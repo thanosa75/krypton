@@ -6,12 +6,13 @@ For anyone who changes this repository, people and coding agents alike. Each rul
 ## 1. Overview
 
 Krypton is a planned password vault that syncs between the devices of a group. State on 2026-12-29: **design**, followed by a first Go module, `sync/`,
-which has no protocol code yet. The repository holds the plan, 132 user stories, a press kit, a static landing page, that module and the checks described
-here. It has no npm project, no container image and no deployment.
+which has no protocol code yet. The repository holds the plan, 132 user stories, a press kit, a static landing page, that module, the generator of test
+vectors in `doc/vectors` and the checks described here. It has no npm project, no container image and no deployment.
 
 | Path | Content |
 |---|---|
 | `doc/` | Plan, requirements, decisions, gaps, stories, diagrams |
+| `doc/vectors/` | Go module that generates the test vectors of the specifications; run `go run .` there after a change |
 | `site/` | Landing page: static HTML and CSS, not published |
 | `press-kit/` | Logos, icons, colours and facts |
 | `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code |
@@ -41,7 +42,7 @@ The app will run on the user's device. The project runs no server; the relays be
 | `make go-bump V=X.Y.Z` | Changes the Go version in every module and `golang:` image |
 
 Settings are in [`dev/gate.env`](dev/gate.env): modules, npm projects, coverage floor, tool versions. The Go targets run in every directory of `GO_DIRS`,
-which now holds `sync`. `LIB_DIRS` lists the modules that other programs import. Needed on the machine: Go, a C compiler (for the race detector), make, Python 3, and npm once `WEB_DIRS` is set.
+which now holds `sync` and `doc/vectors`. `LIB_DIRS` lists the modules that other programs import. Needed on the machine: Go, a C compiler (for the race detector), make, Python 3, and npm once `WEB_DIRS` is set.
 
 **Adding a Go module or npm project:** add its directory to `GO_DIRS` or `WEB_DIRS` in the same commit. `dev/projects.sh` fails when a tracked `go.mod`,
 `package.json` or `.go` file is not covered, because the gate would otherwise pass without checking it. (hook, CI)
@@ -154,6 +155,7 @@ Only what no hook checks:
 | [doc/REQUIREMENTS.md](doc/REQUIREMENTS.md) | Numbered requirements |
 | [doc/DECISIONS.md](doc/DECISIONS.md) | Decisions, working defaults, actions for the owner |
 | [doc/GAPS.md](doc/GAPS.md) | Known gaps and the rule for each |
+| [doc/PEER_SPEC.md](doc/PEER_SPEC.md) | Identities, sessions and keys of `peer`; draft until KR-025 |
 | [doc/WALKTHROUGH.md](doc/WALKTHROUGH.md) | Processes step by step |
 | [doc/SCREENS.md](doc/SCREENS.md) | The 54 approved screens |
 | [doc/stories/README.md](doc/stories/README.md) | Stories, order, dependencies, assumptions |
