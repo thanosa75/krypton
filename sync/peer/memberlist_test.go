@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net/netip"
 	"os"
@@ -68,10 +69,19 @@ func newListDevice(name string, person []byte, seed byte) (listDevice, error) {
 	}, nil
 }
 
+// keyNumberOf converts a key number computed in uint64 to the uint32 of the wire format, and
+// refuses a value that does not fit.
+func keyNumberOf(n uint64) (uint32, error) {
+	if n > math.MaxUint32 {
+		return 0, invalid("key number %d does not fit in 32 bits", n)
+	}
+	return uint32(n), nil
+}
+
 // fillerDevice returns a device entry whose keys are only bytes of the right lengths. It is for
 // tests that never check a signature of the device, so that 64 devices cost no key generation.
 // The identifier is the digest of the transport key, as the parser requires.
-func fillerDevice(i int, person []byte) deviceEntry {
+func fillerDevice(i uint32, person []byte) deviceEntry {
 	keys := make([][]byte, 4)
 	for k := range keys {
 		n := signingPublicKeyLength
@@ -79,7 +89,7 @@ func fillerDevice(i int, person []byte) deviceEntry {
 			n = receivingPublicKeyLength
 		}
 		keys[k] = make([]byte, n)
-		binary.BigEndian.PutUint32(keys[k], uint32(i))
+		binary.BigEndian.PutUint32(keys[k], i)
 		keys[k][4] = byte(k)
 	}
 	return deviceEntry{
@@ -230,7 +240,11 @@ func encodeRecord(device DeviceID, keyNumber uint32, sequence uint64, networkKey
 	for _, r := range slots {
 		body = binary.BigEndian.AppendUint16(body, r)
 	}
-	body = append(body, byte(len(addresses)))
+	count := len(addresses)
+	if count > math.MaxUint8 {
+		return nil, invalid("record has %d addresses", count)
+	}
+	body = append(body, byte(count))
 	for _, ap := range addresses {
 		a16 := ap.Addr().As16()
 		body = append(body, a16[:]...)
@@ -465,7 +479,9 @@ func TestMemberListHoldsAllFields(t *testing.T) {
 	// A recovery link of recovery number 2: the base must hold the key number of the link's lowest allowed.
 	recDigest, rl := f.recoveryLink(t, 2, 1)
 	state := newListState(f.group, recDigest, rl)
-	b2 := f.baseOf(2, uint32(state.lowestKeyNumber()), f.admin.entry)
+	lowest, err := keyNumberOf(state.lowestKeyNumber())
+	check(t, err)
+	b2 := f.baseOf(2, lowest, f.admin.entry)
 	b2.head.link = recDigest
 	after := mergeAll(t, state, []*signedObject{f.sealBase(t, b2)})
 	if after.list == nil || after.list.RecoveryNumber != 2 || after.list.Version != 2 ||
@@ -874,7 +890,7 @@ func TestErrorLeavesStateUnchanged(t *testing.T) {
 func TestSixtyFourDevicesRefuseAnother(t *testing.T) {
 	f := fixtures(t)
 	devices := []deviceEntry{f.admin.entry}
-	for i := 1; i < maxDevices; i++ {
+	for i := uint32(1); i < maxDevices; i++ {
 		devices = append(devices, fillerDevice(i, f.person1))
 	}
 	base := f.sealBase(t, f.baseOf(1, 1, devices...))
