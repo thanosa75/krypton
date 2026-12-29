@@ -189,6 +189,10 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 	badFormat := bytes.Clone(createSigned)
 	badFormat[0] = objectFormat + 1
 	add("link-unknown-format", refusalUnknownFormat, checkLinks, fixed("link", badFormat))
+	createKeyNumber := s.create
+	createKeyNumber.LastKeyNumber = 1
+	add("link-create-with-key-number", refusalMalformedObject, checkLinks,
+		fixed("link", g.sign(s.groupSeed0, labelSignLink, createKeyNumber.encode)))
 
 	vaultSet := s.keyGroup
 	vaultSet.Vault = s.sharedVault
@@ -331,6 +335,19 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 	tooLow.KeyNumber = 2
 	add("base-after-recovery-with-a-low-key-number", refusalKeyNumberTooLow, checkLastBase, create, recovery,
 		fixed("base", g.sign(s.groupSeed2, labelSignBase, tooLow.encode)))
+
+	// Key numbers over the ceiling of the recovery number 0 (G-04, R-24): correctly
+	// signed bases under the create link.
+	overKey := s.base
+	overKey.KeyNumber = 1<<31 + 1
+	add("base-key-number-over-limit", refusalLimitExceeded, checkLastBase, create,
+		fixed("base", g.sign(s.groupSeed0, labelSignBase, overKey.encode)))
+
+	overVault := s.base
+	overVault.Vaults = slices.Clone(s.base.Vaults)
+	overVault.Vaults[0].KeyNumber = 1<<31 + 1
+	add("base-vault-key-number-over-limit", refusalLimitExceeded, checkLastBase, create,
+		fixed("base", g.sign(s.groupSeed0, labelSignBase, overVault.encode)))
 
 	noAdmin := s.base
 	noAdmin.Devices = []deviceEntry{s.member.entry()}
@@ -546,7 +563,8 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 		add(name, rule, checkFrameInputs, fixed("allowed_types", types), fixed("frame", frameBytes))
 	}
 	listDone := []byte{protocolVersion, byte(frameListDone), 0, 0, 0, 0}
-	frameCase("frame-over-limit", refusalMessageTooLong, append(bytes.Clone(listDone), 0), frameListDone)
+	frameCase("frame-over-limit", refusalMessageTooLong,
+		[]byte{protocolVersion, byte(frameListDone), 0, 0, 0, 1, 0}, frameListDone)
 	oldKey := []frameType{frameRemovalNotice, frameListState, frameListPart, frameListDone, frameConfirm}
 	frameCase("handover-offer-in-an-old-key-session", refusalMessageOutOfOrder,
 		g.keep(handoverOfferFrame(s.createDigest, s.member.id)), oldKey...)
@@ -557,7 +575,7 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 	frameCase("frame-wrong-length", refusalMalformedMessage,
 		[]byte{protocolVersion, byte(frameJoinProof), 0, 0, 0, 0}, frameJoinProof)
 	frameCase("frame-header-length", refusalMalformedMessage,
-		[]byte{protocolVersion, byte(frameListDone), 0, 0, 0, 5}, frameListDone)
+		[]byte{protocolVersion, byte(frameJoinDecision), 0, 0, 0, 1}, frameJoinDecision)
 
 	return cases, g.err
 }

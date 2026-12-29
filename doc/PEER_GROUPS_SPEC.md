@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **draft until the review of KR-025 ends** |
-| Specification version | 1 |
+| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md). The external security review (SEC-V13) follows in phase 5 |
+| Specification version | 2 |
 | Date | 2026-12-29 |
 | Story | KR-023 |
 | Test vectors | `doc/vectors/groups.json`, made by `cd doc/vectors && go run .` |
@@ -74,7 +74,7 @@ Each table gives the fields in order. The total is the body size. The signed siz
 | `previous link digest` (zero in create) | 32 |
 | `serial` (create 1, then plus 1) | 4 |
 | `recovery number` (create 0, handover unchanged, recovery plus 1) | 4 |
-| `last key number` (newest group key number known to the signer, create 0) | 4 |
+| `last key number` (newest group key number known to the signer; zero in create, where any other value gives `MALFORMED_OBJECT`) | 4 |
 | `admin device identifier` | 32 |
 | `group signing public key` | 1,952 |
 | `recovery signing public key` | 1,952 |
@@ -86,7 +86,17 @@ The last two fields are the public half of the recovery key (G-06).
 
 - A handover keeps both recovery public keys. It changes the admin device identifier and the group signing key. A handover that keeps the group signing key or the admin device gives `BROKEN_CHAIN`. A handover with other recovery public keys gives `RECOVERY_KEY_CHANGED`.
 - A recovery changes both recovery public keys. A recovery that keeps one of them gives `RECOVERY_KEY_REUSED`.
+- A recovery with a new administering device (a take-over, R-02) names the last recovery link of the chain, or the create link if the chain has no recovery. It skips any later handover link, and it always makes a new group signing key. Its serial is the serial of the named link plus 1.
+- A recovery by which the present administrator replaces the kit names the last link of the chain, while the chain has fewer than 32 links. From 32 links on, such a recovery follows the take-over rule.
+- A chain holds at most 63 recoveries. A recovery that would be the 64th gives `LIMIT_EXCEEDED`. A group that has used them is created anew, and the old kit is destroyed (R-03).
 - A recovery may keep the group signing key only when the present administrator replaces the kit, so that the admin device identifier equals that of the previous link. A correctly signed recovery that names another administering device and keeps the group signing key gives `BROKEN_CHAIN`. Example: the previous link names device B as administrator, the recovery names device C and carries the group signing public key of the previous link. The receiver refuses it, because the device that lost the kit (B) still holds that key and could sign links with it.
+
+**Key number ceiling (R-01, R-24).** Let `ceiling(r) = 2^31 + r × 2^25`, where r is a recovery number. Under a last link with recovery number r:
+
+- the group key number of a base is at most ceiling(r), and each shared vault key number of that base is at most ceiling(r);
+- the last key number of a create or handover link with recovery number r is at most ceiling(r), and the last key number of a recovery link is at most ceiling(r − 1).
+
+A larger number gives `LIMIT_EXCEEDED`, and the chain closes. The ceiling leaves room for the 2^24 that each recovery adds to the key number (G-21). A recovery number is at most 63 (G-04), so the largest ceiling is ceiling(63) = 4,261,412,864, which is below 2^32 and fits the field. The check of a base comes after its signature, the admin device and the removed device checks, and before `KEY_NUMBER_TOO_LOW` (section 14). The check of a link comes after its signature and before the rules that keep or change a key (section 14). Personal vaults (G-17) have no ceiling.
 
 ### 3.2 Device entry (6,386 plus the name)
 
@@ -112,6 +122,7 @@ The last two fields are the public half of the recovery key (G-06).
 | `key check` | 32 |
 | `group name`, a text of 0 to 200 bytes | 2 + 0 to 200 |
 | `relay regions`, a list of at most 16, each 2 bytes | 2 + 2 per region |
+| `relay list address`, a text of 0 to 200 bytes. Empty means the default list of N-28 of [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). Otherwise it starts with `https://`. Only an administering device changes it | 2 + 0 to 200 |
 | `people`, a list of at most 64, key = person: `person` 16, `name`, a text of 0 to 200 bytes | 16 + 2 + 0 to 200 each |
 | `device entries`, a list of 1 to 64, key = device identifier (section 3.2) | 6,386 plus name each |
 | `shared vaults`, a list of at most 64, key = vault identifier: `vault` 16, `vault key number` 4 (from 1), `key pending` 1 (0 or 1), `access`, a list of at most 64, key = person: `person` 16, `role` 1 (1 reader, 2 editor) | 23 + 17 per access entry |
@@ -120,9 +131,11 @@ The last two fields are the public half of the recovery key (G-06).
 
 `key check` is `derive(session part, "key-check", empty)` ([PEER_SPEC.md](PEER_SPEC.md) P-42).
 
+The relay list address is a text of 0 to 200 bytes, so the field takes 2 to 202 bytes. A non-empty address must start with `https://`, else the result is `MALFORMED_OBJECT`. A length above 200 bytes gives `LIMIT_EXCEEDED` (R-06). Only an administering device changes it. The largest base has less than 2,097,152 bytes, which is the limit of G-03.
+
 The `removed devices` entry keeps the record-signing key, because records that the device wrote before its removal are still checked with it. A removed person need not be in `people`. Every device entry's person and every access person must be in `people`. Vault names are not in the base. Personal vaults are not in the base. The person of a cut-off's device need not have access any more.
 
-**G-05 Base writing.** Each new base keeps every removed entry and every cut-off of the base it replaces, has the next version (also under a new link), and never lowers a key number. A receiver does not check this against the base it holds, because the result would then depend on which base arrived first. Limit: an administering device that is restored from an old copy could break this rule (open point 7 in section 20).
+**G-05 Base writing.** Each new base has the next version. Under a new link, the first base has the next version, or version 1 if the replaced base had version 2^64 − 1 (G-12). Each new base keeps every removed entry and every cut-off of the base it replaces, and never lowers a key number. The one exception is the first base under a recovery link, which may drop entries under the rule of section 10 for a recovery (R-23). A receiver does not check this against the base it holds, because the result would then depend on which base arrived first. Limit: an administering device that is restored from an old copy could break this rule. That limit is accepted (R-18).
 
 ### 3.4 Addition (6,451 plus the name; signed at most 9,860)
 
@@ -139,7 +152,7 @@ An addition has no number and no time. The signer would choose either, so neithe
 
 | Object | Fields | Body | Signed |
 |---|---|---|---|
-| Device update | `format` 1, `group identifier` 32, `device identifier` 32, `counter` 8 (from 1), `network key` 32, `relay region` 2, `contact length` 2 (0 to 1,024), `contact bytes` (format not yet defined, open point 8) | 109 plus contact length; at most 1,133 | at most 4,442 |
+| Device update | `format` 1, `group identifier` 32, `device identifier` 32, `counter` 8 (from 1), `network key` 32, `relay region` 2, `contact length` 2 (0 to 1,024; senders write 0), `contact bytes` (receivers ignore the content; the addresses come from the signed device record, N-14 to N-18 of [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)). The vector `device-update` carries the 13 bytes of `admin contact` as an example for the parser only | 109 plus contact length; at most 1,133 | at most 4,442 |
 | Confirmation | `format` 1, `group identifier` 32, `device identifier` 32, `link digest` 32, `base version` 8, `base digest` 32, `group key number` 4 | 141 | 3,450 |
 | Key message | `format` 1, `group identifier` 32, `link digest` 32, `kind` 1 (1 session part, 2 group key, 3 vault key), `vault` 16 (zero for kinds 1 and 2), `key number` 4, `recipient device identifier` 32, `signer kind` 1 (1 group signing key, 2 record-signing key of the signer device), `signer device identifier` 32 (for signer kind 1: the admin device of the link), `sealed key` 1,168 | 1,319 | 4,628 |
 | Removal notice | `format` 1, `group identifier` 32, `link digest` 32, `base version` 8, `device identifier` 32, `last record number` 8 | 113 | 3,422 |
@@ -154,7 +167,7 @@ Only the device itself can change its network key, relay region or contact addre
 
 **G-06 Recovery key.** The kit holds a 32-byte random recovery secret. `derive(secret, "recovery-signing-seed")` is the ML-DSA-65 seed of the recovery signing key. `derive(secret, "recovery-receiving-seed")` is the HPKE seed of the recovery receiving pair, the same pair type as the receiving pairs of devices. The receiving pair serves backups (KR-112). A device that holds only the public half can write a backup.
 
-**G-07 Kit and check.** On creation the secret is kept only wrapped under the master password until the check of the printed kit succeeds, and is then erased (SEC-V19). Q-32 allows the check to be postponed, and in that case the secret stays wrapped under the master password, and a PDF copy of the kit may be kept. The printed kit and the PDF are both copies of the kit. SEC-V19 limits the secret to paper after the check, and Q-32 allows a PDF copy, so the two texts conflict (open point 15 in section 20). This specification follows Q-32 for the postponed check and does not decide the PDF copy.
+**G-07 Kit and check.** On creation the secret is kept only wrapped under the master password until the check of the printed kit succeeds, and is then erased (SEC-V19). Q-32 allows the check to be postponed. While the check is postponed, the secret stays wrapped under the master password, and the app reminds the user until the check is done (R-04). The printed copy and the PDF copy that Q-32 allows are both copies of the kit.
 
 **G-08 Replaced kit.** Replacing the kit is a recovery link. A recovery therefore gives a new group key (G-21). A handover keeps both recovery public keys and does not replace the kit (G-04).
 
@@ -174,9 +187,9 @@ No exception depends on local state. A chain that all listed devices have alread
 
 **G-11 Replaced recovery key.** A recovery link that names a previous link, but is signed with a recovery signing key of an earlier link of the same chain instead of the one that the previous link names, is refused with `REPLACED_RECOVERY_KEY`. This is checked from the chain alone. A signature by no such key, for example by the group signing key, is `BAD_SIGNATURE`.
 
-Limit, stated plainly: whoever holds a replaced kit can still start a competing chain at the point where that kit was valid. With the same recovery number it wins if its digest is lower, and the signer can try many links. With further links of its own it can reach a higher number. Refusing it by local state would split the group. Therefore the old kit must be destroyed, and the app reports each competing recovery. This is open point 1 in section 20.
+Limit, stated plainly: whoever holds a replaced kit can still start a competing chain at the point where that kit was valid. With the same recovery number it wins if its digest is lower, and the signer can try many links. With further links of its own it can reach a higher number. Refusing it by local state would split the group. Therefore the old kit must be destroyed, and the app reports each competing recovery. The limit is accepted (R-03). A chain can reach recovery number 63. The holder of a present kit may not outrank it at that point, and the group must then be created anew. The old kit is destroyed in that case as well.
 
-**G-12 Base (order rule 3).** Only a base under the last link counts. The higher version wins. With the same version and different digests, the lower digest wins and the caller is told.
+**G-12 Base (order rule 3).** Only a base under the last link counts. Versions are compared only under the same last link. The higher version wins. With the same version and different digests, the lower digest wins and the caller is told.
 
 **G-13 Additions (order rule 4).** Additions are evaluated as a set against the base, never one by one in arrival order. For each addition, in this order:
 
@@ -222,7 +235,7 @@ Personal vaults after a removal (Q-40, SEC-V07): the administering device does n
 - A device that already holds a valid message with a new key made after that removal makes no further key.
 - The old key stays, wrapped, to read old entries (G-25). A device that holds the new key does not write under the old one.
 
-If the person has no other device in the list, the key is not replaced. A device removed by the base of a recovery counts as removed here too. Two devices of the person that sync at the same time can each make a key with the same number. This draft does not settle which one is used for writing (open point 12).
+If the person has no other device in the list, the key is not replaced. A device removed by the base of a recovery counts as removed here too. Two devices of the person that sync at the same time can each make a key with the same number. Of the keys with the highest number of one personal vault, the device writes with the key whose SHA-256 of its 32 bytes is lowest, compared as bytes. The other keys stay for reading, and a reader tries each key of the number that an entry names. The order of the keys does not change the choice (R-05). A personal vault has no ceiling on its key number. When the highest known number is 2^32 − 1, the device creates a new personal vault with a new identifier and key number 1, writes its readable entries into it, and keeps the old vault for reading. If two devices do this at the same time, two vaults result.
 
 Person loses access to one shared vault (Q-04, KR-039 criterion 1): the person is taken from the access list of the vault. For each device of that person in the evaluated list, the base gets a cut-off with the last accepted record number in the group's numbering. The vault gets a new key, and the group key and its number stay the same.
 
@@ -245,9 +258,9 @@ The links hold public keys and identifiers but no secret key, no list and no nam
 
 **G-20 Leave notice.** A leave notice changes nothing until the administrator signs the removal (Q-23, Q-38). The leaving device deletes its data at once (Q-23). It tries for 10 s to send its signed leave notice to the group (Q-38). The administrator then confirms the removal.
 
-## 7 Key change
+## 7 Rules for a key change
 
-**G-21 Key number.** The new group key number is the old number plus 1. After a recovery it is the last key number, plus 1, plus the first 3 bytes of the recovery link digest read as a number. A base under a recovery link with a lower number is refused with `KEY_NUMBER_TOO_LOW`. So is a base under another link with a number below the maximum of the last key number and 1. This meets P-49 of [PEER_SPEC.md](PEER_SPEC.md) except by chance, about 1 in 16.7 million, and the recovery session covers that case. Replacing the kit is a recovery link too, so it brings a new group key. A handover alone does not change the group key.
+**G-21 Key number.** The new group key number is the old number plus 1. After a recovery it is the last key number, plus 1, plus the first 3 bytes of the recovery link digest read as a number. A base under a recovery link with a lower number is refused with `KEY_NUMBER_TOO_LOW`. So is a base under another link with a number below the maximum of the last key number and 1. A recovery adds at most 2^24 to the number (the plus 1 and the three bytes), which keeps every number under the ceiling of section 3.1 (R-01). This meets P-49 of [PEER_SPEC.md](PEER_SPEC.md) except by chance, about 1 in 16.7 million, and the recovery session covers that case. Replacing the kit is a recovery link too, so it brings a new group key. A handover alone does not change the group key.
 
 **G-22 Key change steps.** The administrator writes the base and the key messages (session part, group key and changed vault keys) for every remaining device in one transaction, then sends them. One new key wrapped for 25 devices takes 29,200 bytes (25 × 1,168). As signed key messages it takes 115,700 bytes (25 × 4,628).
 
@@ -271,27 +284,27 @@ No time limit ends the wait for a device that never returns. The app shows who h
 
 A device may be offline during several changes. The rules below say which key messages it can use after each change. Section 17 names the vectors that check the objects. The trace in G-39 checks the rest by reading.
 
-**G-28 Obligation 1: link of the chain.** Every key message must name a link of the chain in force, else `STALE_LINK`. Signer kind 1 is verified with the group signing key of the link it names. Signer kind 2 is verified with the record-signing key of the signer device.
+**G-28 Obligation 1: link of the chain.** Every key message must name a link of the chain in force, else `STALE_LINK`. Signer kind 1 is verified with the group signing key of the link it names. Signer kind 2 is verified with the record-signing key of the signer device. A key message that names a handover link which the chain in force skips (R-02) gives `STALE_LINK`. The recovering device then writes the new session part, group key and vault keys under its own link, and reseals the older keys (G-35). Its undelivered signer-kind-2 messages are signed again under the new last link (G-31).
 
 **G-29 Obligation 2: current use, signer kind 1.** This rule applies to key messages of signer kind 1. For sessions and writing, a session part and a group key with the current number must name the last link. A shared vault key with the current number of a vault that is not `key pending` may name any link of the chain at or after the last recovery link, or the create link if there was no recovery. Otherwise the result is `STALE_LINK`. A key message of signer kind 2 follows G-31 instead.
 
-**G-30 Obligation 3: read-only use.** A group key or shared vault key with a number below the current one, or with the current number of a `key pending` vault, may name any link of the chain in force, also one before the last recovery. It is marked old and serves only to open old entries, never for sessions or writing. A forged one can only fail to open an entry. An old key is stored with the digest of the link it came under, because competing recoveries can use the same vault key number. This lets a new or returning device read old entries.
+**G-30 Obligation 3: read-only use.** A group key or shared vault key with a number below the current one, or with the current number of a `key pending` vault, may name any link of the chain in force, also one before the last recovery. It is marked old and serves only to open old entries, never for sessions or writing. A forged one can only fail to open an entry. An old key is stored with the digest of the link it came under, because competing recoveries can use the same vault key number. This lets a new or returning device read old entries. An undelivered key message of a `key pending` vault that names a skipped link (G-28) is lost. Its recipient reads the old entries only when the administrator has access to the vault and reseals the old key (G-26).
 
 **G-31 Obligation 4: personal keys.** Signer kind 2 is valid only when signer and recipient belong to the same person (a further device or a personal vault), for any link of the chain in force, while the signer is in the evaluated list and not removed. Otherwise the result is `UNKNOWN_SIGNER`, or `NO_ACCESS` for another person. A vault that is not in the base is personal and needs signer kind 2, else `NO_ACCESS`. For a shared vault, the recipient's person needs access in the base, else `NO_ACCESS`.
 
-A current session part, group key or vault key of signer kind 2 may therefore name an earlier link of the chain, and it serves for sessions and writing. The link rule of G-29 does not refuse it. The new key of a personal vault after a removal is delivered in this way (G-17). G-28, G-30 and G-32 apply to both signer kinds.
+A current session part, group key or vault key of signer kind 2 may therefore name an earlier link of the chain, and it serves for sessions and writing. The link rule of G-29 does not refuse it. The new key of a personal vault after a removal is delivered in this way (G-17). G-28, G-30 and G-32 apply to both signer kinds. A signer-kind-2 message that names a link skipped by a recovery is signed again under the new last link, and is then valid under this rule (R-02).
 
 **G-32 Obligation 5: wrong number.** `WRONG_KEY_NUMBER` applies to a session part whose number is not the current one, and to a group key or shared vault key whose number is above that of the base.
 
 **G-33 Obligation 6: two messages.** Where two valid messages exist for the same recipient, kind, vault and number, signer kind 1 comes before signer kind 2, then the later link, then the lower digest. If the preferred one does not open or fails the key check, the next one is tried.
 
-**G-34 Obligation 7: new administrator after a handover.** In the transaction that writes its first base, the new administrator writes session part and group key messages for the current number under the new link, for every device of the list from which it holds no confirmation of the current key number under a link at or after the last recovery. It also keeps and passes on the undelivered shared vault key messages of the former administrator, which are valid under obligation 2. It may seal again those vault keys that it holds.
+**G-34 Obligation 7: new administrator after a handover.** In the transaction that writes its first base, the new administrator writes session part and group key messages for the current number under the new link, for every device of the list from which it holds no confirmation of the current key number under a link at or after the last recovery. It also keeps and passes on the undelivered shared vault key messages of the former administrator, which are valid under obligation 2. It may seal again those vault keys that it holds. A key message of the former administrator that names a link skipped by a recovery gives `STALE_LINK` (G-28). The recovering device's messages replace it.
 
-**G-35 Obligation 8: recovering device and key change.** In its transaction, a recovering device writes the new session part, group key and vault keys for every remaining device. It also writes the older group keys and shared vault keys that it holds, for the devices that have not confirmed them. Older keys go only to devices whose person has access. The same rule applies to an administrator's key change (G-22), so that a device that was offline during a key change gets the older keys as well. This draft extends the recovery rule to key changes and removals. The owner has not confirmed this extension, which differs from KR-039 criterion 4 (open point 11).
+**G-35 Obligation 8: recovering device and key change.** In its transaction, a recovering device writes the new session part, group key and vault keys for every remaining device. It also writes the older group keys and shared vault keys that it holds, for the devices that have not confirmed them. Older keys go only to devices whose person has access. The same rule applies to an administrator's key change (G-22), so that a device that was offline during a key change gets the older keys as well. This rule extends the recovery rule to key changes and removals. This extension differs from KR-039 criterion 4. The rule stays (R-19).
 
 **G-36 Obligation 9: late additions.** When the administrator learns of a valid addition of a device that has no key messages for the current number, it writes a new base (version plus 1) that takes the device in, with its key messages. A device of the same person writes signer kind 2 messages for its own further device that is not yet in the base.
 
-**G-37 Obligation 10: keeping and dropping.** A base and its key messages are stored in one transaction and sent together, so that whoever holds a base also holds the undelivered messages, and any remaining device can deliver them. A holder notes locally with which base (link and version) a message came. It drops a signer kind 1 message only when the recipient has confirmed that base or a later one of the chain in force (first the position of the link in the chain, then the version), when the recipient has left the list, or when the message is no longer valid under obligations 1 to 5. Signer kind 2 messages stay while recipient and signer are in the list.
+**G-37 Obligation 10: keeping and dropping.** A base and its key messages are stored in one transaction and sent together, so that whoever holds a base also holds the undelivered messages, and any remaining device can deliver them. A holder notes locally with which base (link and version) a message came. It drops a signer kind 1 message only when the recipient has confirmed that base or a later one of the chain in force (first the position of the link in the chain, then the version), when the recipient has left the list, or when the message is no longer valid under obligations 1 to 5. Signer kind 2 messages stay while recipient and signer are in the list. An undelivered message that names a skipped link is dropped under obligation 1 (G-28), but its signer re-signs a signer-kind-2 message under the new last link, so that the message stays (R-02).
 
 Exception: a newcomer that receives its base in `JOIN_PACKAGE` does not hold the undelivered key messages of other devices until its first normal session (G-56).
 
@@ -314,7 +327,7 @@ Limits: a former administrator who kept its signing key against the rule could s
 | 9 | H | K | old-key | Key of the change, written under the new link | G-22, G-29 |
 | 10 | H | H | normal | The group key k0, which is current. The links differ, so the hold-back rule does not apply; C gets the links and the base by `LIST_PART`. | G-12, G-50 |
 | 11 | H | R | old-key | Key of the removal, written under the new link | G-17, G-22, G-29 |
-| 12 | H | Rec | old-key | Key of the recovery, written by the recovering device. A recovery that did not know of the handover wins by its recovery number, so the handover link is not in the winning chain. Devices that hold that link move to the winning chain, and key messages that name it give `STALE_LINK`. C never held it. k0 stays valid under the create link to read old entries. | G-10, G-28, G-30, G-35 |
+| 12 | H | Rec | old-key | Key of the recovery, written by the recovering device. A recovery that did not know of the handover wins by its recovery number, so the handover link is not in the winning chain. Devices that hold that link move to the winning chain, and key messages that name it give `STALE_LINK`. C never held it. k0 stays valid under the create link to read old entries. The recovering device writes the new session part, group key and vault keys under its own link and reseals the older keys (G-35). It re-signs its undelivered signer-kind-2 messages under the new last link. An undelivered message of a `key pending` vault that names the handover link is lost (G-30). | G-10, G-28, G-30, G-31, G-35 |
 | 13 | Rec | K | old-key | Key of the key change, and the older keys of the recovery | G-22, G-35, G-38 |
 | 14 | Rec | R | old-key | Key of the removal, and the older keys of the recovery | G-17, G-22, G-35 |
 | 15 | Rec | H | old-key | Key of the recovery, written by the first base of the new administrator under the new link | G-34 |
@@ -327,7 +340,7 @@ Notes on the rows:
 - Row 10: the hold-back rule does not apply, because the link digests differ. Both sides hold k0, so the session is `normal`.
 - A removed device C gets only the notice, with up to 7 links (G-19), in any row where C is removed in the first or second change.
 
-**G-40 Limit found by the trace, and its obligation.** After a removal, a recovery by a device that did not know of the removal can list the removed device again and lack its cut-offs. It wins by its recovery number (row 8). Before it writes, the recovering device fetches the newest list from a reachable device when one is available (KR-042 criterion 1). A device whose earlier base has removed entries or cut-offs that the winning base lacks reports them to its caller, and the app shows the administrator which removals to repeat. This is open point 3 in section 20.
+**G-40 Limit found by the trace, and its obligation.** After a removal, a recovery by a device that did not know of the removal can list the removed device again and lack its cut-offs. It wins by its recovery number (row 8). Before it writes, the recovering device fetches the newest list from a reachable device when one is available (KR-042 criterion 1). A device whose earlier base has removed entries or cut-offs that the winning base lacks reports them to its caller, and the app shows the administrator which removals to repeat. This is accepted (R-17).
 
 ## 9 Handover
 
@@ -374,9 +387,26 @@ Frames: 0x10 to 0x14 and `REFUSE`. Other frames are out of order. One such sessi
    - (c) The dialler is in neither set. If its chain loses, the listener sends only its links and `LIST_DONE`, so that the dialler reports `LOST_FORK`, and closes. This shows only public keys and identifiers to somebody who already holds a chain of this group. In every other case not named under (a) to (c), the listener closes without sending.
 3. Both close. The next session is a `normal` one.
 
+**Take-over (R-02).** A recovery that names another administering device than the last link is a take-over. It names the last recovery link of the chain, or the create link if the chain has no recovery. It skips any later handover link. Its result wins under G-10 like any other recovery, and it always makes a new group signing key. It is signed by the recovery signing key of the link it names (G-11). A recovery by which the present administrator replaces the kit names the last link while the chain has fewer than 32 links. From 32 links on, it follows the take-over rule. Its serial is the serial of the named link plus 1.
+
+A receiver does not refuse a recovery that names a handover link. G-10 alone decides which chain wins, and the vector `link-recovery` stays valid. A key message that names a handover link skipped by the winning chain gives `STALE_LINK` (G-28). The recovering device then writes the new session part, group key and vault keys under its own link, and reseals the older keys (G-35). A chain holds at most 63 recoveries (G-04).
+
 **G-47 Recovering device.** The base that a recovering device writes names as removed every device it knows and does not keep. Its transaction follows G-35.
 
-How two devices reach each other is set out in [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). A removed device is never given to a `tsnet` node (P-40 of [PEER_SPEC.md](PEER_SPEC.md)). That document does not yet say how the two devices of a recovery session connect (open point 8).
+The first base under a recovery link may drop entries (R-23). Every other base keeps all removed entries and cut-offs (G-05). The rules of the first base are these:
+
+- An entry of a device that the recovering device lists in the new base is always dropped. The new removed entries of this recovery (at most 64) are never dropped.
+- If the list of removed devices has more than 192 entries after this step, old entries are dropped in order until 192 remain: (1) devices that the recovering device knows from no base that listed them, from no addition and from no record; (2) entries of persons without a device in the new list; (3) others. Within each group, the device identifiers are taken in ascending order.
+- If there are more than 448 cut-offs, they are dropped in order until 448 remain: (1) cut-offs of devices that are neither in the new list nor in the new removed entries; (2) cut-offs of vaults that are not in the new base; (3) cut-offs with a resume number; (4) others. Within each group, the keys are taken in ascending order.
+- A person, a device entry or a shared vault need not be kept. A shared vault may be dropped only when no remaining person has access to it.
+
+The rule leaves 64 free places in each list for the new entries of one recovery. Consequences:
+
+- A dropped device record cannot be checked any more. An old addition could bring a dropped device back, so the app may show dropped entries. G-40 reports them, and the administrator repeats the removal.
+- A recovery that replaces the kit is a recovery too, and follows the same rule.
+- Receivers do not check this rule, as with G-05.
+
+How two devices reach each other is set out in [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). A removed device is given to a node only in the exception of N-25 of that document, `Exception for a competing recovery`, which covers the session of ALPN `krypton-recovery` and nothing else. The receiver of that session checks the attachment with the checks of N-25, in the order given there.
 
 ## 11 Stage 2 of a session
 
@@ -400,7 +430,7 @@ Object kinds: 1 link, 2 base, 3 addition, 4 device update, 5 confirmation, 6 rem
 
 **G-49 Stage 2 flow.** Both sides send `LIST_STATE`. Each sends its links first, then the base, then the rest that the other may lack, and the key messages addressed to the other or not yet confirmed. Each then sends `LIST_DONE`. Each side merges and stores in one transaction, then sends `CONFIRM`. Each side sends `CONFIRM` only after it has received the other's `LIST_DONE`.
 
-Stage 2 ends when each side has sent and received `LIST_DONE` and `CONFIRM`, and both confirmations name the same link digest, base digest and key number. Otherwise the result is `LIST_DIFFERS`. The session then closes and no `REFUSE` is sent. `REFUSE` 7 is `MALFORMED_MESSAGE` in P-24 and Table 10 of [PEER_SPEC.md](PEER_SPEC.md), and no message was malformed here (open point 10).
+Stage 2 ends when each side has sent and received `LIST_DONE` and `CONFIRM`, and both confirmations name the same link digest, base digest and key number. Otherwise the result is `LIST_DIFFERS`. The session then closes and no `REFUSE` is sent. `REFUSE` 7 is `MALFORMED_MESSAGE` in P-24 and Table 10 of [PEER_SPEC.md](PEER_SPEC.md), and no message was malformed here (R-18).
 
 With `LIST_DIFFERS`, the objects that a side stored before its `CONFIRM` stay stored, and neither side undoes its transaction. Each object was checked on its own, and the order rules (section 5) decide what is in force. The caller's data does not flow, and the next session repeats the exchange.
 
@@ -414,7 +444,7 @@ If the link digests differ, nobody holds back. Under competing chains both sides
 
 ## 12 Join session
 
-A separate listener uses the TLS profile of P-12 of [PEER_SPEC.md](PEER_SPEC.md), except for ALPN `krypton-join`. It accepts any ML-DSA-65 certificate (open point 2). The newcomer is the TLS client. The exporter label is `EXPORTER-krypton-join-v1`, with an empty context and 32 bytes. The frame header is the same as in other sessions.
+A separate listener uses the TLS profile of P-12 of [PEER_SPEC.md](PEER_SPEC.md), except for ALPN `krypton-join`. It accepts any ML-DSA-65 certificate (R-16). The newcomer is the TLS client. The exporter label is `EXPORTER-krypton-join-v1`, with an empty context and 32 bytes. The frame header is the same as in other sessions.
 
 | Type | Name | Payload | Sent by |
 |---|---|---|---|
@@ -428,7 +458,7 @@ A separate listener uses the TLS profile of P-12 of [PEER_SPEC.md](PEER_SPEC.md)
 
 `REFUSE` is allowed at any time. 0x10 to 0x16 are out of order here, and 0x20 to 0x26 are out of order in every other session.
 
-**G-51 Proof.** The code secret is 16 bytes. The proof key is `derive(code secret, "join-proof-key", empty)`. The MAC is HMAC-SHA-256(proof key, `krypton/v1/` || label || 0x00 || exporter 32 || newcomer identifier 32 || inviter identifier 32), with label `join-proof-newcomer` or `join-proof-inviter`. A stranger without the code learns nothing beyond the inviter's certificate.
+**G-51 Proof.** The code secret is 16 bytes and never appears in logs or error texts (SEC-V09). The proof key is `derive(code secret, "join-proof-key", empty)`. The MAC is HMAC-SHA-256(proof key, `krypton/v1/` || label || 0x00 || exporter 32 || newcomer identifier 32 || inviter identifier 32), with label `join-proof-newcomer` or `join-proof-inviter`. A stranger without the code learns nothing beyond the inviter's certificate.
 
 **G-52 Opening and commitment.** The opening is the nonce 32 (random), followed by the device name (a text of 0 to 100 bytes; always empty for the inviter, because no name is given before approval), the transport public key 1,952, the record-signing public key 1,952, the receiving public key 1 1,216 and the receiving public key 2 1,216. The transport key must be the one of the certificate. The commitment is SHA-256(`krypton/v1/` || label || 0x00 || exporter || opening), with label `join-commit-newcomer` or `join-commit-inviter`.
 
@@ -438,15 +468,15 @@ The inviter sends `JOIN_DECISION` 1 (approved) only after the person at the invi
 
 **G-54 Sealed keys.** The plaintext is the count (2) followed by the signed key messages. It is encrypted with AES-256-GCM. The key is `derive(code secret, "join-delivery-key", exporter)`. The nonce is the first 12 bytes of `derive(code secret, "join-delivery-nonce", exporter)`, and there are no additional data. There is one encryption for each session. The result is at most 1,048,576 bytes with the tag of 16 bytes.
 
-**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof.
+**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms; at 600,000 ms it has expired) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof.
 
-The local reasons are `INVITATION_USED`, `INVITATION_EXPIRED`, `TOO_MANY_ATTEMPTS` and `INVITATION_CANCELLED`. Nothing of the group (key, list or name) is sent before approval. A connection lost before `JOIN_OPEN` was sent leaves the code valid until it expires. After an opening was sent, the invitation ends. This is stricter than KR-047 criterion 7, which allows the code to be used again until approval; this specification gives approval after the opening, so the code is spent before approval (see section 19 for item 8 and section 20 for the open point).
+The local reasons are `INVITATION_USED`, `INVITATION_EXPIRED`, `TOO_MANY_ATTEMPTS` and `INVITATION_CANCELLED`. Nothing of the group (key, list or name) is sent before approval. A connection lost before `JOIN_OPEN` was sent leaves the code valid until it expires. After an opening was sent, the invitation ends. KR-047 criterion 7 allows the code to be used again until an opening was sent. This specification keeps the code valid until `JOIN_OPEN` is sent, and ends the invitation after it. This agrees with KR-047 criterion 7 and with KR-085 (section 19, item 8).
 
 **G-56 After the proof.** After `JOIN_READY`, the inviter stores the new device together with the key messages for the newcomer. When the inviter is the administrator, it stores a new base (for a new person or a further device). When the inviter is another member, it stores an addition (only for a further device of the member's own person, with only the vault keys of that person). The inviter then sends the package. The newcomer stores everything in one transaction and sends `JOIN_DONE`. If the member was removed meanwhile, the addition is refused with `ADDITION_BY_REMOVED_DEVICE`. A member who is not the administrator and adds a new person gets `NOT_ADMIN`.
 
 The newcomer holds the base, but not the undelivered key messages of other devices, until its first normal session. G-37 gives this exception.
 
-Who confirms the number: the administrator for a new person, and the member on the existing device for a further device (Q-41). The owner has not decided Q-41. REQUIREMENTS SEC-V17 names the administrator for both cases (open point 9).
+Who confirms the number: the administrator for a new person, and the member on the existing device for a further device (Q-41). REQUIREMENTS SEC-V17 gives the same split. Q-41 holds (R-19).
 
 ## 13 Format of the vector file
 
@@ -456,7 +486,7 @@ A signed object has the inputs `seed` and `body`. `group-identifier` takes `link
 
 ## 14 Refusals and check order
 
-Check order for an object: total length, format, structure and counts, group identifier, named link or signer (for a link, also serial and recovery number), signature, then the remaining rules. For a link, the remaining rules are those on kept or changed keys and the admin device.
+Check order for an object: total length, format, structure and counts, group identifier, named link or signer (for a link, also serial and recovery number), signature, then the remaining rules. For a link, the rule on the last key number and the recovery number comes after the signature and before the rules on kept or changed keys, and it applies to create links too. The order for a base and for a key message is given below the table. A create link with a non-zero last key number is refused as `MALFORMED_OBJECT` when it is decoded (section 3.1).
 
 A `REFUSE` carries only a code of Table 10 of [PEER_SPEC.md](PEER_SPEC.md), never a name of the table below. The effects are:
 
@@ -473,8 +503,8 @@ A device that is in `removed` is refused with code 10 after its notice (G-19). T
 | Name | Condition | Effect | Example in `invalid` |
 |---|---|---|---|
 | `UNKNOWN_FORMAT` | Format byte not known | closes | `link-unknown-format` |
-| `MALFORMED_OBJECT` | Wrong length, trailing bytes, unknown kind or role, bad UTF-8, order or duplicate, identifier not matching its key, unknown person, zero where from 1 is required | closes | `group-key-with-a-vault`, `base-with-trailing-byte` |
-| `LIMIT_EXCEEDED` | Size over the limit of the kind, checked before memory is reserved; an addition above 64 devices is only ignored | closes | `addition-over-limit` |
+| `MALFORMED_OBJECT` | Wrong length, trailing bytes, unknown kind or role, bad UTF-8, order or duplicate, identifier not matching its key, unknown person, zero where from 1 is required, non-zero last key number in a create link (section 3.1) | closes | `group-key-with-a-vault`, `base-with-trailing-byte`, `link-create-with-key-number` |
+| `LIMIT_EXCEEDED` | Size over the limit of the kind, checked before memory is reserved; a text or a list over its maximum; a key number over the ceiling of the recovery number (section 3.1); a recovery number above 63 (G-04); an addition above 64 devices is only ignored | closes | `addition-over-limit`, `base-key-number-over-limit`, `base-vault-key-number-over-limit` |
 | `WRONG_GROUP` | Group identifier differs | closes | `base-of-another-group` |
 | `BAD_SIGNATURE` | Signature not valid under the signing key of its label | closes | `base-signed-with-another-key`, `recovery-signed-with-the-group-key`, `removal-signed-by-a-member` |
 | `BROKEN_CHAIN` | A link that does not follow its previous link in digest, serial or recovery number; a recovery that names another administering device and keeps the group signing key (G-04); a handover that keeps the group signing key or the admin device | closes | `handover-with-raised-recovery-number`, `handover-keeps-the-signing-key`, `handover-keeps-the-admin`, `recovery-by-another-device-keeps-the-signing-key`, `removal-notice-links-do-not-connect` |
@@ -488,7 +518,7 @@ A device that is in `removed` is refused with code 10 after its notice (G-19). T
 | `KEY_NUMBER_TOO_LOW` | Base with a key number below the rule of G-21 | closes | `base-after-recovery-with-a-low-key-number` |
 | `ADMIN_MISSING` | The admin device of the link is not in the base | closes | `base-without-the-admin` |
 | `REMOVED_DEVICE` | Base that lists a device as both listed and removed: closes. Addition for a removed device: ignored | closes (base); ignored (addition) | `base-lists-a-removed-device`, `addition-of-a-removed-device` |
-| `UNKNOWN_SIGNER` | Signer not in the base; kept aside (G-13) | ignored | `addition-by-an-unknown-signer`, `key-message-of-a-removed-signer` |
+| `UNKNOWN_SIGNER` | Signer not in the base, kept aside (G-13); a key message under the group signing key that names a device other than the admin device of its link | ignored | `addition-by-an-unknown-signer`, `key-message-of-a-removed-signer` |
 | `ADDITION_BY_REMOVED_DEVICE` | Addition signed by a removed device | ignored | `addition-by-a-removed-device`, `addition-by-a-removed-device-with-a-lower-digest` |
 | `OTHER_PERSON` | Addition for a person other than the signer's | ignored | `addition-for-another-person` |
 | `ADDITION_CONFLICT` | A second addition for the same device with other content | ignored, reported | `two-additions-for-one-device` |
@@ -513,6 +543,12 @@ A device that is in `removed` is refused with code 10 after its notice (G-19). T
 | `MESSAGE_TOO_LONG` | Message over its limit (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `frame-over-limit` |
 | `MESSAGE_OUT_OF_ORDER` | Frame not allowed in this session or stage (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `handover-offer-in-an-old-key-session`, `join-package-before-approval` |
 | `MALFORMED_MESSAGE` | Message that does not parse (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `frame-unknown-type`, `frame-short-header`, `frame-wrong-length`, `frame-header-length` |
+
+When an object breaks several rules, the first one in these orders gives the name:
+
+- Base: size, parsing, group identifier, link digest, signature, admin device, removed device, ceiling of the key numbers, lowest key number.
+- Key message: size, parsing, group identifier, link digest, signer, signature, recipient, access, key number, age of the link, opening.
+- Invitation: used, cancelled, 5 failed proofs, 10 minutes.
 
 There are 41 names. The last column gives the examples of each name in `invalid`. The three names at the end are those of [PEER_SPEC.md](PEER_SPEC.md), and the table uses them for the new frames.
 
@@ -554,6 +590,7 @@ Each row states what happens if the connection ends before the message is receiv
 | Erasing old keys | Erasure interrupted | Erasure done | Repeated at the next check |
 | Storing the handover link | One transaction with the erasure of the signing key | Stored | Repeated from the link held by A |
 | Recovery (link, base, keys and new recovery public half) | One transaction; nothing stored | One transaction; stored | Recovery repeated by the device |
+| Recovery that skips a handover link (G-28, G-47) | One transaction; nothing stored | One transaction; stored. Signer-kind-2 messages are signed again under the new link | Undelivered signer-kind-1 messages that name the skipped link are replaced by the recovering device's messages (G-35); `key pending` messages are lost (G-30) |
 | Moving to a competing recovery | Both chains kept until the storing finishes | Erasure after the winning chain is stored (G-27) | Repeated |
 | Leaving | Data deleted at once; leave notice may be lost | Administrator sees the leave notice | Administrator removes the device |
 | Group creation | Complete group or none | Complete group | Creation repeated from nothing |
@@ -644,38 +681,42 @@ Other limits belong to none of these gaps:
 - A member who copies data before a removal keeps that copy.
 - An administering device restored from an old copy could break the rule of G-05.
 - A former administrator that kept its signing key against the rule can sign a shared vault key message until the next recovery (G-38).
+- A recovery drops removed entries and cut-offs when its base is full (G-47). A dropped device record cannot be checked any more, and an old addition could bring the device back until the administrator repeats the removal (G-40).
+- An undelivered key message of a `key pending` vault that names a handover link skipped by a recovery is lost (G-30).
 - The limits named in sections 5 to 10 remain: the additions of a device that was not yet in a base, the void addition at a removal, and the key of a personal vault that only a removed or lost device held.
 
 ## 19 Answers to items of the security bulletin
 
 The items are those of section 9 of [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md). This document does not edit that file.
 
-- **Item 1 (old keys until all confirm).** Old session parts, old network keys and old contact addresses stay until every listed device has confirmed the current link and key number (G-25). No time limit ends the wait. The app shows who has not confirmed. Removing that device ends the wait. A device that never returns therefore keeps its old session part until it is removed. The owner decides whether a time limit is needed (open point 14).
+- **Item 1 (old keys until all confirm).** Old session parts, old network keys and old contact addresses stay until every listed device has confirmed the current link and key number (G-25). No time limit ends the wait. The app shows who has not confirmed. Removing that device ends the wait. A device that never returns therefore keeps its old session part until it is removed. There is no time limit (R-18).
 - **Item 2 (recovery key).** The recovery key is a 32-byte random secret. Two seeds are derived from it with `derive`: the ML-DSA-65 seed of the recovery signing key, which verifies signatures in the chain, and the HPKE seed of the recovery receiving pair, which serves backups (KR-112). The link holds both public halves: 1,952 bytes and 1,216 bytes (G-06). One printed secret serves both uses because both seeds derive from it, and the printed kit holds that secret. The algorithms are the ML-DSA-65 and the HPKE of PEER_SPEC P-50 to P-54.
-- **Item 4 (recovery and vaults that the recovering device cannot open).** This specification does not create new vault keys for such vaults. The vault is marked `key pending` and keeps its key number (G-26). The documents WALKTHROUGH section 9 and KR-121 say that recovery creates new vault keys. That statement conflicts with this specification, and the owner must choose (open point 5).
-- **Item 6 (further devices).** A stolen unlocked member device can add a further device only by an addition signed with its record-signing key. The addition is valid until the administrator removes the signing device, and after that removal it is void (G-14). The base holds at most 64 device entries (G-13). Before a removal, the app shows the additions of the device, so that the administrator can remove the added devices too. The rule that a base holds at most 64 devices is the only count limit here, and whether it is enough is open point 17.
-- **Item 7 (SEC-V19 and Q-32).** SEC-V19 keeps the recovery key on paper after the kit check. Q-32 allows the check to be postponed, with the secret wrapped under the master password, and allows a PDF copy. This specification follows Q-32 for the postponed check (G-07). The PDF copy conflicts with SEC-V19, and the owner must decide (open point 15).
-- **Item 8 (relay lost before approval).** KR-047 criterion 7 allows the same code to be used again until it expires, unless approval has been given. KR-085 requires a new code when the connection is lost while the numbers are compared. This specification keeps the code valid until `JOIN_OPEN` is sent, and ends the invitation after it (G-55). Approval comes after the opening, so this rule is stricter than KR-047 criterion 7 and agrees with KR-085 for a loss during the comparison. The owner must confirm (open point 16).
+- **Item 4 (recovery and vaults that the recovering device cannot open).** This specification does not create new vault keys for such vaults. The vault is marked `key pending` and keeps its key number (G-26). WALKTHROUGH section 9 and KR-121 state the same rule: the vault is shown as waiting, and the administrator makes a new key once it has access (G-23, G-26).
+- **Item 6 (further devices).** A stolen member device with its app open can add a further device only by an addition signed with its record-signing key. The addition is valid until the administrator removes the signing device, and after that removal it is void (G-14). The base holds at most 64 device entries (G-13). Before a removal, the app shows the additions of the device, so that the administrator can remove the added devices too. The rule that a base holds at most 64 devices is the only count limit here, and it stays (R-19).
+- **Item 7 (SEC-V19 and Q-32).** SEC-V19 keeps the recovery key on paper after the kit check. Q-32 allows the check to be postponed, with the secret wrapped under the master password, and allows a PDF copy. This specification follows Q-32 for the postponed check (G-07). The PDF copy that Q-32 allows stays (R-19).
+- **Item 8 (relay lost before approval).** KR-047 criterion 7 allows the same code to be used again until an opening was sent. KR-085 requires a new code when the connection is lost while the numbers are compared. This specification keeps the code valid until `JOIN_OPEN` is sent, and ends the invitation after it (G-55). The comparison comes after the openings, so a loss during the comparison ends the invitation, as KR-085 requires. The rule stays (R-19).
 
-## 20 Open points for KR-025
+## 20 Points resolved in the review (KR-025)
 
-1. **Replaced kit.** Whoever holds a replaced kit can start a competing chain from the point where that kit was valid (G-11).
-2. **Recovery session without group key proof.** The recovery listener accepts any ML-DSA-65 certificate and has no group key proof (G-45). The join listener accepts any certificate too (section 12).
-3. **A recovery that did not know of a removal.** After a removal, a recovery by a device that did not know of it can list the removed device again and lack its cut-offs (G-40).
-4. **Void additions unknown at a removal.** A genuine addition that the administrator did not know at the removal is void (G-14). The owner decides whether this is acceptable.
-5. **A `key pending` vault that cannot be written.** A vault marked `key pending` can be read but not written until the administrator has access (G-26). The owner decides whether a different rule applies. WALKTHROUGH section 9 and KR-121 conflict with it.
-6. **Vault key messages under a former administrator's link.** These messages stay valid under obligation 2 (G-29). The owner decides whether they must be re-wrapped at the handover.
-7. **An administering device restored from an old copy.** It could break G-05 and the handover limits.
-8. **Joins with [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md).** Five points are not yet settled. Neither this document nor `PEER_NETWORK_SPEC.md` defines the format of `contact bytes` in the device update. Its `REMOVAL` message holds only the signed removal (N-25), but a removed device also needs the newer links after a handover or recovery. Its signed device record (N-14, N-16) and the device update of this document both carry the network key. The address of the relay list is a signed setting of the group (N-29, Q-36), and the base has no field for it. It does not say how the two devices of a recovery session connect.
-9. **Q-41 and SEC-V17.** SEC-V17 names the administrator for the six-digit number of a further device. Q-41 names the member. This specification follows Q-41 as the assumption for further devices (G-56).
-10. **Names with no code in PEER_SPEC.** Except for the last three, the names of section 14 have no code in Table 10 of [PEER_SPEC.md](PEER_SPEC.md). A name with the effect `closes` is sent as code 7, `MALFORMED_MESSAGE`. `LIST_DIFFERS` closes the session with no `REFUSE` sent, because no message was malformed (G-49).
-11. **Older keys after a long absence.** KR-039 criterion 4 says that a device that was offline during two key changes receives only the list and its newest wrapped keys. KR-023 criterion 3 also names only the list and the new wrapped key. This specification sends the older group and vault keys as well, for reading only (G-30, G-35), because the device could otherwise not read entries written while it was offline. The owner decides whether the stories change.
-12. **Personal vault keys.** The key of a personal vault that only a removed or lost device held is lost for the others and shown as waiting (Q-40). After a removal, two devices of the same person can also each make a new key with the same number before they meet (G-17). G-33 orders the messages for one recipient, so two recipients can prefer different keys. The removed device knows neither key. KR-025 decides on a rule that gives one key for writing.
-13. **Passing on undelivered messages.** The undelivered key messages are kept by every holder (G-37).
-14. **Time limit for a device that never returns (bulletin item 1).** Old keys stay until the device is removed (G-25). The owner decides whether a time limit is needed.
-15. **SEC-V19 and the PDF copy (bulletin item 7).** SEC-V19 limits the recovery secret to paper after the check. Q-32 allows a PDF copy. The owner decides which text holds.
-16. **Relay lost before approval (bulletin item 8).** KR-047 criterion 7 and KR-085 give different rules for a lost connection. This specification sends the invitation to an end after `JOIN_OPEN` (G-55). The owner decides whether KR-047 must change.
-17. **Count limit of additions (bulletin item 6).** A stolen unlocked device can add devices until removal. The base holds at most 64 device entries. The owner decides whether a limit on additions per device is needed.
+The review of KR-025 gave an outcome for each point. The R-numbers name the review findings in [PEER_REVIEW.md](PEER_REVIEW.md).
+
+1. **Replaced kit.** Accepted. A holder of a replaced kit can still start a competing chain. The old kit is destroyed, and the app reports each competing recovery (G-11, R-03).
+2. **Recovery session without group key proof.** Accepted. Any certificate may connect in a recovery session, and every object in it is signed or sealed (R-16).
+3. **A recovery that did not know of a removal.** Accepted. G-40 reports it, and the app shows the administrator which removals to repeat (R-17).
+4. **Void additions unknown at a removal.** Accepted: that device joins again (R-18). Reason: the administrator cannot tell a void addition from a genuine one that it did not know, so no addition after a removal can be trusted (G-14).
+5. **A `key pending` vault that cannot be written.** The rule stays: a vault marked `key pending` can be read but not written until the administrator has access (G-26, R-19).
+6. **Vault key messages under a former administrator's link.** Accepted: such messages stay valid under obligation 2 (G-29, R-18).
+7. **An administering device restored from an old copy.** Accepted (R-18). Reason: a receiver cannot detect the old copy from its content, and the other devices keep the highest base version in force (G-12), so the damage is limited to the base that the restored device writes.
+8. **Joins with [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md).** Changed: R-06 (relay list address in the base), R-07, R-08 (contact bytes) and R-09 (removed device given to a node only in the exception of N-25).
+9. **Q-41 and SEC-V17.** The rule stays: Q-41 holds (R-19).
+10. **Names with no code in PEER_SPEC.** Accepted: these names have no code of their own (R-18).
+11. **Older keys after a long absence.** The rule stays: older keys are delivered for reading (R-19).
+12. **Personal vault keys.** Changed (R-05): of the keys with the highest number of one personal vault, the device writes with the key whose SHA-256 is lowest. The other keys stay for reading (G-17).
+13. **Passing on undelivered messages.** The rule stays (R-18). Reason: a holder passes on a message only under G-37, so that no message is lost while a remaining device still lacks it.
+14. **Time limit for a device that never returns.** Accepted: there is no time limit (R-18). Reason: a time limit would delete the keys of a device that is still listed, so the device could no longer read or write. Removing the device ends the wait (G-25).
+15. **SEC-V19 and the PDF copy.** The rule stays: Q-32 holds (R-19).
+16. **Relay lost before approval.** The rule stays: G-55 (R-19).
+17. **Count limit of additions.** The rule stays: 64 devices is the only limit (R-19).
 
 ## 21 Assumptions
 
@@ -692,11 +733,11 @@ The owner has not confirmed these. The sections name each one where it is used.
 - Q-27: records up to the last number named are accepted (G-17).
 - Q-40: a personal vault key is replaced by another device of the same person; if there is none, it is not replaced (G-17).
 - Q-41: a member confirms the number for a further device (G-56).
-- Numeric limits in this document are proposed. Among them: 64 devices, 64 people, 256 removed devices, 512 cut-offs, 100 bytes for a device name, 200 bytes for a group name, 1,024 bytes for contact, 10 minutes for an invitation, 60 s for silence and 10 s for a session to start.
+- Numeric limits in this document are proposed. Among them: 64 devices, 64 people, 64 links, 63 recoveries, 256 removed devices, 512 cut-offs, 192 and 448 kept entries after a recovery (G-47), the threshold of 32 links for the take-over rule (G-04), 100 bytes for a device name, 200 bytes for a group name, 200 bytes for a relay list address, 1,024 bytes for contact, 10 minutes for an invitation, 60 s for silence and 10 s for a session to start.
 
 ## 22 Trace of requirements, gaps and criteria
 
-**Requirements.** SEC-V06: G-51, G-53 and G-55. SEC-V07: G-17, G-22, G-26 and G-30. SEC-V16: G-03, G-12, G-17 and G-42. SEC-V17: G-53 and G-56 (open point 9). SEC-V19: G-07 (open point 15), G-10 and G-11. SYN-10: section 12, G-13 and G-49. SYN-11: G-13, G-37 and G-49. NET-10: section 12 and G-55.
+**Requirements.** SEC-V06: G-51, G-53 and G-55. SEC-V07: G-17, G-22, G-26 and G-30. SEC-V09: G-51 and G-53 (the code secret and the number never appear in logs). SEC-V16: G-03, G-12, G-17 and G-42. SEC-V17: G-53 and G-56 (R-19). SEC-V19: G-07 (R-04 and R-19), G-10 and G-11. SYN-10: section 12, G-13 and G-49. SYN-11: G-13, G-37 and G-49. NET-10: section 12 and G-55.
 
 **Gaps.** GAP-14: sections 3.1, 5 and 9. GAP-30: sections 5, 11 and 12. GAP-31: sections 6 and 11. GAP-35: section 12. GAP-41: sections 4, 5, 7 and 10. Section 18 states what remains of each.
 
@@ -715,17 +756,17 @@ The owner has not confirmed these. The sections name each one where it is used.
 Each line names what this specification gives to the story. Criteria that need only code or tests are not listed.
 
 - KR-029 (create a group): the create link and the first base, with the group signing key, the recovery public keys and the administering device, sections 3.1 and 3.3 and G-04 (criterion 1). The recovery secret and the check of the kit, G-06 and G-07 (criteria 4 and 5). Complete group or none, section 15 (criterion 6). The split of the group key is in section 4 of [PEER_SPEC.md](PEER_SPEC.md) (criterion 2). The text of the kit is not included.
-- KR-030 (group key proof): outside this document, in section 5 of [PEER_SPEC.md](PEER_SPEC.md). The recovery session has no group key proof (G-45, open point 2).
+- KR-030 (group key proof): outside this document, in section 5 of [PEER_SPEC.md](PEER_SPEC.md). The recovery session has no group key proof (G-45, R-16).
 - KR-031 (signed member list): formats, section 3 (criterion 1). The network key, relay region and contact address are in the device update. The address inside the network of the group belongs to KR-024. Signatures of people, removals and further devices, G-03, G-12 and G-13 (criterion 2). `OTHER_PERSON`, G-13 (criterion 3). One result for any order, G-09 and G-13 (criterion 4). `OLDER_VERSION`, G-12 (criterion 5). Limits checked before memory is reserved, G-48 and section 14 (criterion 6). `SAME_VERSION_LOST`, G-12 (criterion 7).
 - KR-032 (list exchange first): message order and one transaction, G-49 (criteria 1 and 6). Lists and additions passed on by any device, G-13 and G-49 (criteria 2 and 3). Refusal of an unknown device, P-16 and P-17 of [PEER_SPEC.md](PEER_SPEC.md) (criterion 4); the introduction itself is KR-144. Confirmations of each device, G-16 (criterion 5). Updates signed by the device itself, G-15 and section 3.5 (criterion 7).
 - KR-033 (clock comparison): outside this document, in section 6 of [PEER_SPEC.md](PEER_SPEC.md).
-- KR-034 (joining code): single use, 10 minutes, 5 failed proofs, cancel and the reasons, G-55 (criteria 3 to 7). A code is also used up when an opening was sent and the join did not succeed, which is stricter than criterion 3 (open point 16). The text of the code and its checksum are KR-024 (criteria 1 and 2).
+- KR-034 (joining code): single use, 10 minutes, 5 failed proofs, cancel and the reasons, G-55 (criteria 3 to 7). A code is also used up once an opening was sent (G-55, R-19). The text of the code and its checksum are KR-024 (criteria 1 and 2).
 - KR-035 (join after approval): proof, approval and package, G-51 to G-56 (criterion 1). Nothing of the group before approval, G-55 (criterion 2). Rejection or end of the invitation, `JOIN_DECISION` 3 and 4 in section 12 (criterion 3). `WRONG_CODE`, section 14 (criterion 4). Sealed keys, G-54 (criterion 5). Loss after approval, rows 0x24 to 0x26 of section 15 (criterion 6). `NOT_ADMIN`, G-56 (criterion 7). The encrypted exchange of device records before the connection is KR-024.
 - KR-036 (six-digit number): the number, G-53 (criteria 1, 3 and 6). Commitment and opening, G-52, and `COMMITMENT_MISMATCH`, section 14 (criterion 2). No approval without the confirmation that the numbers match, G-53 (criterion 4). `NUMBERS_DIFFER`, G-53 (criterion 5).
 - KR-037 (further device of the same person): the same join steps and an addition by the member, G-56 (criterion 1). Acceptance by a third device without the administrator, G-13 (criterion 2). Group key and only the vault keys of that person, G-31 and G-56 (criterion 3). `OTHER_PERSON`, G-13; roles are only in the base, so a member cannot change one (criterion 4). A member removed meanwhile, `ADDITION_BY_REMOVED_DEVICE`, G-13 and G-14 (criterion 5). The opening carries only public keys of the new device, G-52 (criterion 6).
 - KR-038 (removal): the removed entry and its last record number, G-17 (criterion 1). Late devices, and a removed device that holds the newer list, G-19 and G-49 (criteria 3 and 4). Who has not confirmed, G-16 and G-25 (criterion 5). `BAD_SIGNATURE`, G-03 and section 14 (criterion 6). The administrator cannot remove itself, G-17 (criterion 7). Criterion 2 (signed removal sent first) conflicts with P-27 and P-32 of [PEER_SPEC.md](PEER_SPEC.md). It is already item 14 of REMAINING_WORK_2026-12-29.md, and this specification does not change that.
-- KR-039 (new keys after a removal): new keys and loss of access to one vault, G-17; the new key of a personal vault from another device of the same person, G-17, delivered under G-31 (criterion 1). Wrapped keys and 29,200 bytes, G-22 (criterion 2). A removed device gets only its notice, G-22 (criterion 3). Criterion 4 differs from this specification: it says that a device that missed two key changes receives only the list and its newest wrapped keys, while G-35 also sends the older keys for reading (open point 11). The locked device of criterion 4 follows G-23. Older keys never serve for writing, G-30 (criterion 5). Format of the announced network key and erasure of the old one, G-15 and G-25 (criterion 6); the rule that each device makes a new network key at a key change is in KR-039 and is not stated here. One transaction, G-22 and section 15 (criterion 7).
+- KR-039 (new keys after a removal): new keys and loss of access to one vault, G-17; the new key of a personal vault from another device of the same person, G-17, delivered under G-31 (criterion 1). Wrapped keys and 29,200 bytes, G-22 (criterion 2). A removed device gets only its notice, G-22 (criterion 3). Criterion 4 differs from this specification: it says that a device that missed two key changes receives only the list and its newest wrapped keys, while G-35 also sends the older keys for reading (R-19). The locked device of criterion 4 follows G-23. Older keys never serve for writing, G-30 (criterion 5). Format of the announced network key and erasure of the old one, G-15 and G-25 (criterion 6); the rule that each device makes a new network key at a key change is in KR-039 and is not stated here. One transaction, G-22 and section 15 (criterion 7).
 - KR-040 (handover): the order and the erased signing key, G-42 (criteria 1 and 2). `STALE_LINK` for a base under the old key, G-12 and section 14 (criterion 3). A lost connection, G-43 and section 15 (criterion 4). Criterion 5 is met by a recovery link of the present administrator that may keep the group signing key (G-04, G-08); without it the old kit stays valid. A wrong kit gives `BAD_SIGNATURE`, G-11 (criterion 6). `NOT_ADMIN` and `UNKNOWN_SIGNER`, G-43 (criterion 7).
-- KR-041 (recovery overrules the lost device): the higher recovery number, G-10 (criterion 1). Changes by the replaced signing key, G-12 and G-14 (criterion 2). `BAD_SIGNATURE` for a recovery signed by the group signing key, G-11 (criterion 3). Two recoveries with the same number, G-10 (criterion 4). A replaced recovery key, G-11, in the sense defined there (criterion 5, open point 1). A device that has not received the recovery, G-49 (criterion 6).
+- KR-041 (recovery overrules the lost device): the higher recovery number, G-10 (criterion 1). Changes by the replaced signing key, G-12 and G-14 (criterion 2). `BAD_SIGNATURE` for a recovery signed by the group signing key, G-11 (criterion 3). Two recoveries with the same number, G-10 (criterion 4). A replaced recovery key, G-11, in the sense defined there (criterion 5, R-03). A device that has not received the recovery, G-49 (criterion 6).
 - KR-042 (take over with the kit): the newest list before a recovery writes, G-40 (criterion 1). New keys, recovery number and removed device, G-04, G-21, G-35 and G-47 (criterion 2). Later changes of the lost device, G-12 and G-14 (criterion 3). The old kit, G-11 (criterion 4). A wrong kit, `BAD_SIGNATURE`, G-11 (criterion 5). Recovery from a backup, G-45 (criterion 6); the backup file is not included. One transaction, section 15 (criterion 7). Vaults that the device cannot open, G-26.
 - KR-047 criterion 7: section 19, item 8.

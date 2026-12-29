@@ -23,7 +23,7 @@ import (
 
 const (
 	groupsSpecPath    = "doc/PEER_GROUPS_SPEC.md"
-	groupsSpecVersion = 1
+	groupsSpecVersion = 2
 	objectFormat      = 1
 
 	personLength         = 16
@@ -66,11 +66,13 @@ const (
 // Limits of the specification. All of them are proposed (section 21).
 const (
 	maxLinks          = 64
+	maxRecoveries     = 63
 	maxPeople         = 64
 	maxDevices        = 64
 	maxSharedVaults   = 64
 	maxAccess         = 64
 	maxRelayRegions   = 16
+	maxRelayListAddr  = 200
 	maxRemoved        = 256
 	maxCutoffs        = 512
 	maxRemovalLinks   = 7
@@ -521,11 +523,13 @@ type base struct {
 	KeyCheck     []byte
 	GroupName    string
 	RelayRegions []uint16
-	People       []person
-	Devices      []deviceEntry
-	Vaults       []sharedVault
-	Removed      []removedDevice
-	Cutoffs      []vaultCutoff
+	// RelayListAddress is empty for the default list of N-28, or an https address.
+	RelayListAddress string
+	People           []person
+	Devices          []deviceEntry
+	Vaults           []sharedVault
+	Removed          []removedDevice
+	Cutoffs          []vaultCutoff
 }
 
 // encode returns the body of the base.
@@ -542,6 +546,7 @@ func (b base) encode() ([]byte, error) {
 	for _, r := range b.RelayRegions {
 		e.u16(r)
 	}
+	e.text("relay list address", b.RelayListAddress, maxRelayListAddr)
 	e.count("people", len(b.People), maxPeople)
 	for _, p := range b.People {
 		p.write(&e)
@@ -1379,15 +1384,16 @@ func newScenario() (*scenario, error) {
 	}
 
 	s.baseVaultAccess = base{
-		Group:        s.createDigest,
-		LinkDigest:   s.createDigest,
-		Version:      2,
-		KeyNumber:    1,
-		KeyCheck:     s.keyCheck1,
-		GroupName:    "Family",
-		RelayRegions: []uint16{1},
-		People:       people,
-		Devices:      devicesABC,
+		Group:            s.createDigest,
+		LinkDigest:       s.createDigest,
+		Version:          2,
+		KeyNumber:        1,
+		KeyCheck:         s.keyCheck1,
+		GroupName:        "Family",
+		RelayRegions:     []uint16{1},
+		RelayListAddress: "https://relays.example.org/derpmap.json",
+		People:           people,
+		Devices:          devicesABC,
 		Vaults: []sharedVault{{
 			Vault:     s.sharedVault,
 			KeyNumber: 2,

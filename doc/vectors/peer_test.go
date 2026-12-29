@@ -78,6 +78,66 @@ func TestSpecNamesAppear(t *testing.T) {
 	}
 }
 
+// specHeaderRow returns the value of the row of a header table whose first
+// cell is key, and reports whether the row exists.
+func specHeaderRow(spec, key string) (string, bool) {
+	for _, line := range strings.Split(spec, "\n") {
+		cells := strings.Split(line, "|")
+		if len(cells) >= 3 && strings.TrimSpace(cells[1]) == key {
+			return strings.TrimSpace(cells[2]), true
+		}
+	}
+	return "", false
+}
+
+// TestOtherSecretsLockRule checks that P-44 covers the group signing private
+// key and the recovery secret: unavailable while locked and removed from memory
+// at lock.
+func TestOtherSecretsLockRule(t *testing.T) {
+	spec := specText(t)
+	_, rest, found := strings.Cut(spec, "**P-44**")
+	if !found {
+		t.Fatal("P-44 is missing from the specification")
+	}
+	body, _, _ := strings.Cut(rest, "\n\n")
+	for _, s := range []string{
+		"group signing private key and the recovery secret",
+		"unavailable while the group is locked",
+		"removed from memory at lock",
+	} {
+		if !strings.Contains(body, s) {
+			t.Errorf("P-44 does not contain %q", s)
+		}
+	}
+}
+
+// TestSpecHeader checks that PEER_SPEC.md states the version of the generator
+// and that it is reviewed, and that peer.json carries the same version.
+func TestSpecHeader(t *testing.T) {
+	spec := specText(t)
+	version, ok := specHeaderRow(spec, "Specification version")
+	if !ok || version != strconv.Itoa(specVersion) {
+		t.Errorf("PEER_SPEC.md says version %q, the generator says %d", version, specVersion)
+	}
+	status, ok := specHeaderRow(spec, "Status")
+	if !ok || !strings.Contains(status, "reviewed in KR-025") || strings.Contains(status, "draft") {
+		t.Errorf("PEER_SPEC.md status is %q, want it to say reviewed in KR-025", status)
+	}
+	raw, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", outputPath, err)
+	}
+	var f struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("parse %s: %v", outputPath, err)
+	}
+	if f.Version != specVersion {
+		t.Errorf("%s says version %d, the generator says %d", outputPath, f.Version, specVersion)
+	}
+}
+
 // vecNames lists the vector names as constants, in order.
 func vecNames() []string {
 	return []string{

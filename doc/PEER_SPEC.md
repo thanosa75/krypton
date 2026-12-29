@@ -2,20 +2,20 @@
 
 | | |
 |---|---|
-| Status | **draft** until the review of KR-025 ends |
-| Specification version | 1 |
+| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md) |
+| Specification version | 2 |
 | Date | 2026-12-29 |
 | Story | KR-022, reviewed under KR-025 |
 | Test vectors | `doc/vectors/peer.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file |
-| Not included | Joining, membership, removal and recovery: KR-023, in the draft `PEER_GROUPS_SPEC.md`. Relays and addresses: KR-024, in the draft `PEER_NETWORK_SPEC.md` |
+| Not included | Joining, membership, removal and recovery: KR-023, in `PEER_GROUPS_SPEC.md`. Relays and addresses: KR-024, in `PEER_NETWORK_SPEC.md` |
 
 ## 0. Scope, status and conventions
 
-This document gives the bytes, limits and rules of `peer` for device keys, sessions and derived keys. It describes planned behaviour. Nothing here is implemented.
+This document gives the bytes, limits and rules of `peer` for device keys, sessions and derived keys. It describes planned behaviour. Nothing here is implemented. The external security review (SEC-V13) follows in phase 5.
 
 - Every numeric limit is a proposed value.
-- Section 9 lists the choices that a trial could overturn. They are not verified, because the trials KR-002 and KR-007 are deferred (VD-44).
-- The owner assumptions Q-03, Q-05, Q-24 and Q-30 are not yet confirmed.
+- Section 9 lists the assumptions that a trial could overturn. Section 8.1 lists the choices. None is verified, because the trials KR-002 and KR-007 are deferred (VD-44).
+- The owner assumptions Q-03, Q-05, Q-24 and Q-30 stand as working assumptions. The review accepts them (R-20) until the owner confirms them (A-06).
 
 Conventions:
 
@@ -172,6 +172,8 @@ Table 2. Message types.
 5. The payload length is exactly the fixed length, or at least the minimum, else `MALFORMED_MESSAGE` (7).
 6. The content is valid: key number, echo, time and MAC. Else `MALFORMED_MESSAGE` (7) or `WRONG_GROUP_KEY` (4).
 
+The payload length in steps 3 and 5 is the value of the header. A frame whose bytes do not match that value is `MALFORMED_MESSAGE` (7), checked after step 5.
+
 For a type of fixed length, step 3 gives code 5 for a longer payload, and step 5 gives code 7 for a shorter one.
 
 ### 3.4 Session kinds
@@ -207,7 +209,7 @@ Table 4. Stages of a `normal` session.
 
 **P-29** In a `normal` session, a side sends `DATA` only after it has received its clock response and has answered the clock request of the other side.
 
-**P-30** If the other side sends nothing after stage 1 for 60 s, the session ends. The side sends `REFUSE` with `TIMED_OUT` (8) and closes (3.7).
+**P-30** In stages 2 and 3, if the other side sends nothing for 60 s, the session ends. The side sends `REFUSE` with `TIMED_OUT` (8) and closes (3.7). In stage 4 (data) silence is allowed. A lost path is handled by `PathLost` (N-44 and Table 13 of `PEER_NETWORK_SPEC.md`), not by this rule.
 
 **P-31** If stage 1 does not complete within 10 s after the handshake, the side sends `REFUSE` with `TIMED_OUT` (8) and closes (3.7).
 
@@ -223,13 +225,13 @@ Each rule below applies in both directions of dialling.
 
 **P-33** The informed device never sends to that device the member list, a key, a clock message, `DATA` or a second `PROOF`. It reads and discards what arrives from that device, and does not evaluate it.
 
-A device that holds a competing recovery uses the separate recovery session of `PEER_GROUPS_SPEC.md` (G-45). P-33 itself is unchanged.
+A device that holds a competing recovery uses the separate recovery session of `PEER_GROUPS_SPEC.md` (G-45), as N-25 of `PEER_NETWORK_SPEC.md` sets out. P-33 itself is unchanged.
 
 **P-34** The removed device sends its first `PROOF` under the newest key number it holds, as in any session. It cannot prove a newer number, because no new key is wrapped for it. The informed device ignores this proof (P-33).
 
 **P-35** The notice does not depend on the proof of the removed device. The informed device may already have erased the old session part (Q-24), and the notice must still arrive (KR-038); P-40 sets the limit that applies after the erasure. TLS keeps the order of messages in one direction, so the notice always arrives after the first `PROOF` of the informed device. The notice is safe to send for three reasons: it is signed by the group signing key, it goes only to the holder of the removed device's transport key, and it reveals only the removal.
 
-**P-36** Obligation for `PEER_GROUPS_SPEC.md` (G-19): the signed removal contains no key, no member list and no name. G-19 states how a removed device checks the signature after a handover that it has not seen.
+**P-36** Obligation for `PEER_GROUPS_SPEC.md` (G-19): the signed removal contains no secret key, no member list and no name. Its links hold public keys and identifiers only. G-19 states how a removed device checks the signature after a handover that it has not seen.
 
 **P-37** `REFUSE` with `DEVICE_REMOVED` without a valid signed removal has no effect except ending the session. In particular, nothing is deleted because of it.
 
@@ -237,7 +239,7 @@ A device that holds a competing recovery uses the separate recovery session of `
 
 **P-39** If neither device knows of the removal, the session is an ordinary one (GAP-31).
 
-**P-40** A removed device is never given to a `tsnet` node (KR-143 criterion 3). It gets the signed removal as the answer to an introduction at the contact address of the old key, as `PEER_NETWORK_SPEC.md` section 4 sets out. This works only while the informed device keeps the old session part (Q-24). Section 3.6 still applies to a session over another connection, or to one that is open when the removal arrives.
+**P-40** A removed device is not given to a `tsnet` node for the session service (KR-143 criterion 3). The one exception is the recovery session of N-25 in `PEER_NETWORK_SPEC.md`. Otherwise the removed device gets the signed removal as the answer to an introduction at the contact address of the old key, as N-25 of that document sets out. This works only while the informed device keeps the old session part (Q-24). Section 3.6 still applies to a session over another connection, or to one that is open when the removal arrives.
 
 ### 3.7 Closing
 
@@ -278,8 +280,10 @@ Table 6. Other secrets.
 | Vault key | 32 bytes, one per vault | random | members of the vault, wrapped | no |
 | Exporter value | 32 bytes, one session | TLS exporter (5.1) | in memory, for one session | yes |
 | TLS keys | set by TLS 1.3 | TLS stack | in memory, for one connection | yes |
+| Group signing private key | 32-byte seed | random | administering device, wrapped under the master password; in memory while open | no |
+| Recovery secret | see G-06 and G-07 of `PEER_GROUPS_SPEC.md` | random, printed in the recovery kit | wrapped under the master password until the kit check, then erased (G-07) | no |
 
-**P-44** While the group is locked, neither the group key nor the entry part may be readable. The entry part follows from the group key.
+**P-44** While the group is locked, neither the group key nor the entry part may be readable. The entry part follows from the group key. The group signing private key and the recovery secret follow the same rule. Each is wrapped under the master password, is unavailable while the group is locked, and is removed from memory at lock. The recovery secret is also erased after the kit check (G-07). Neither value is ever logged (SEC-V09).
 
 **P-45** The session part reveals neither the group key nor the entry part. HKDF is one-way, and the labels differ.
 
@@ -413,7 +417,7 @@ Table 8. Worked examples. A is the side with the newest key. B is the other side
 
 **Identifiers.** The exporter is derived from TLS 1.3 secrets whose transcript ends at the server `Finished` message (RFC 8446, section 7.5). It does not cover the client certificate. The MAC therefore includes both identifiers, which name the keys that took part.
 
-**Status.** This is a combination of standard parts, not a proven protocol. The reviewers of KR-025 and the external review must examine it (GAP-34). Sections 5.2 and 3.6 need the same examination.
+**Status.** This is a combination of standard parts, not a proven protocol. The review of KR-025 examined it (see `PEER_REVIEW.md`). The external review (SEC-V13) must examine it again (GAP-34). Sections 5.2 and 3.6 need the same examination.
 
 ## 6. Clock exchange (SYN-13)
 
@@ -480,7 +484,7 @@ Table 10. Error codes.
 ### 8.1 Choices
 
 - **VD-08. Session protocol.** Standard TLS 1.3 with pinned ML-DSA-65 certificates, over a TCP connection of `tsnet`. The same protocol runs on local, direct and relayed paths, with no custom handshake. The security of a session rests on the TLS stack.
-- **VD-09. Signatures.** ML-DSA-65 alone, with a version field. A flaw in ML-DSA-65 breaks device identity. The group key proof (section 5) still stops an outsider who lacks the session part. A reviewer may prefer hybrid signatures with Ed25519.
+- **VD-09. Signatures.** ML-DSA-65 alone, with a version field. A flaw in ML-DSA-65 breaks device identity. The group key proof (section 5) still stops an outsider who lacks the session part. The review (R-21) keeps ML-DSA-65 alone. A hybrid signature with Ed25519 would need a new specification version.
 - **GAP-16. Session cipher.** The session may use AES-128-GCM. Entries inside use AES-256-GCM. Member lists and record metadata have only the session cipher. A 256-bit session needs a separate record layer (Q-05).
 - **GAP-17. Memory.** Secrets are held in byte slices and overwritten where the package controls them. Copies made by Go, by TLS or by the garbage collector can remain. Complete wiping is not possible.
 
@@ -493,11 +497,11 @@ Table 10. Error codes.
 - Traffic volume and timing.
 - A peer that sends nothing, or claims a newer number, can hold a session for up to 10 s. This document sets no rate limit.
 
-### 8.3 Open points not decided here
+### 8.3 Open points and their outcomes
 
-- A device that never returns keeps its old session part until all remaining devices confirm (Q-24). `PEER_GROUPS_SPEC.md` (G-25) ends that wait only when the device is removed (section 9, item 1 of SECURITY-BULLETIN.md).
-- A removed device gets the notice only while the informed device keeps the old session part. After Q-24 erases it, the device gets no notice and is simply not reachable (P-40). KR-038 criterion 2 must state this limit.
-- When stage 2 ends: `PEER_GROUPS_SPEC.md`, G-49.
+- **Q-24, a device that never returns.** It keeps its old session part until all remaining devices confirm the new key. Outcome: this wait stays. It ends only when the device is removed (`PEER_GROUPS_SPEC.md`, G-25; SECURITY-BULLETIN.md, section 9, item 1).
+- **Q-24, a removed device.** After Q-24 erases the old session part, a removed device gets no notice and is not reachable (P-40). Outcome: this limit stands, and KR-038 criterion 2 must state it.
+- **Stage 2.** Outcome: stage 2 ends as `PEER_GROUPS_SPEC.md`, G-49 sets out.
 
 ## 9. Assumptions not verified
 
@@ -512,7 +516,7 @@ Table 11. Assumptions that have not been verified.
 | A-05 | The numeric limits of this document are right | None | A limit that proves too small raises the specification version |
 | A-06 | Owner assumptions Q-03, Q-05, Q-24 and Q-30 hold | None; owner decision | Sections 3.4, 4.2, 4.4 and 8 change |
 
-Both trials, KR-002 and KR-007, are deferred (VD-44). The earlier results in README section 5 come from one Linux amd64 computer only. No result in this document has been checked on a second machine.
+Both trials, KR-002 and KR-007, are deferred (VD-44). The earlier results in README section 5 come from one Linux amd64 computer only. No result in this document has been checked on a second machine. The review accepts A-01 to A-06 in R-20 until the trials and the owner decisions are done.
 
 ## 10. Test vectors
 
@@ -563,6 +567,7 @@ Table 13. Trace of the requirements and gaps to sections.
 | GAP-15 | 2; 3.1 |
 | GAP-34 | 4.1; 5; 5.3 |
 | Q-24 | 3.4 (P-25); 3.6; 4.3; 5.2 (Table 7) |
+| SEC-V09 | 7 (P-77) |
 
 Checks against related stories:
 

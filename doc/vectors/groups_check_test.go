@@ -8,11 +8,32 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"sync"
 	"testing"
 )
+
+// checkedUint32 returns v as uint32 and fails the test when v does not fit.
+func checkedUint32(t *testing.T, v uint64) uint32 {
+	t.Helper()
+	if v > math.MaxUint32 {
+		t.Fatalf("%d does not fit uint32", v)
+		return 0
+	}
+	return uint32(v)
+}
+
+// checkedUint16 returns v as uint16 and fails the test when v does not fit.
+func checkedUint16(t *testing.T, v int) uint16 {
+	t.Helper()
+	if v < 0 || v > math.MaxUint16 {
+		t.Fatalf("%d does not fit uint16", v)
+		return 0
+	}
+	return uint16(v)
+}
 
 // mustFrame builds a frame with peer.go and fails the test on error.
 func mustFrame(t *testing.T, ft frameType, payload []byte) []byte {
@@ -151,7 +172,9 @@ func TestFrameOrderFollowsP24(t *testing.T) {
 		{"type before length", []byte{protocolVersion, 0x7f, 0, 0, 0, 1, 0}, allowed, refusalMalformedMessage},
 		{"length before order", tooLong, none, refusalMessageTooLong},
 		{"order before exact length", []byte{protocolVersion, byte(frameJoinProof), 0, 0, 0, 0}, none, refusalMessageOutOfOrder},
-		{"header length mismatch", []byte{protocolVersion, byte(frameListDone), 0, 0, 0, 5}, allowed, refusalMalformedMessage},
+		{"header length over the limit", []byte{protocolVersion, byte(frameListDone), 0, 0, 0, 5}, allowed, refusalMessageTooLong},
+		{"header length mismatch", []byte{protocolVersion, byte(frameJoinDecision), 0, 0, 0, 1},
+			map[frameType]bool{frameJoinDecision: true}, refusalMalformedMessage},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,11 +257,13 @@ type testWorld struct {
 	base         base
 	groupSeed    []byte
 	recoverySeed []byte
-	groupKeys    map[uint32][]byte
-	vaultKeys    map[uint32][]byte
-	messages     [][]byte
-	secrets      byte
-	removals     int
+	// kits holds the signing seed of the recovery kit of each recovery link, by serial.
+	kits      map[uint32][]byte
+	groupKeys map[uint32][]byte
+	vaultKeys map[uint32][]byte
+	messages  [][]byte
+	secrets   byte
+	removals  int
 }
 
 func (w *testWorld) must(b []byte, err error) []byte {
@@ -333,7 +358,7 @@ func newTestWorld(t *testing.T) *testWorld {
 	s := mustScenario(t)
 	w := &testWorld{
 		t: t, s: s, devices: map[string]testDevice{"A": s.admin, "B": s.member, "C": s.further},
-		groupSeed: s.groupSeed0, recoverySeed: s.recoverySeed0,
+		groupSeed: s.groupSeed0, recoverySeed: s.recoverySeed0, kits: map[uint32][]byte{1: s.recoverySeed0},
 		groupKeys: map[uint32][]byte{1: s.groupKey1}, vaultKeys: map[uint32][]byte{1: s.vaultKey1},
 	}
 	extra, err := extraDevices()
@@ -474,8 +499,12 @@ func (w *testWorld) recoverBy(admin []byte) {
 	l.RecoverySigningPublic = w.signingPublic(signing)
 	l.RecoveryReceivingPublic = w.once(func() ([]byte, error) { return hpkePublicKey(receiving) }, []byte("receiving key"), receiving)
 	w.appendLink(w.recoverySeed, l)
+	w.kits[w.chain.last().Serial] = signing
 	w.recoverySeed = signing
 	w.base.LinkDigest = w.chain.last().digest
+	if w.base.Version == ^uint64(0) {
+		w.base.Version = 0
+	}
 	w.base.Version++
 	number, err := recoveryKeyNumber(w.base.KeyNumber, w.chain.last().digest)
 	if err != nil {
@@ -1030,8 +1059,6 @@ func inBand(low, high byte) func([]byte) bool {
 	return func(d []byte) bool { return d[0] >= low && d[0] <= high }
 }
 
-func sameChain(a, b chain) bool { return isPrefix(a, b) && isPrefix(b, a) }
-
 // TestChainChoice checks which chain wins under order rule 1, in both argument orders.
 func TestChainChoice(t *testing.T) {
 	h, r := (*testWorld).handover, (*testWorld).recover
@@ -1503,4 +1530,513 @@ func TestCheckerRefusesTruncatedBodies(t *testing.T) {
 	check(s.removal.encode, func(b []byte) error { _, err := decodeRemovalNotice(b); return err })
 	check(s.leave.encode, func(b []byte) error { _, err := decodeLeaveNotice(b); return err })
 	check(s.accept.encode, func(b []byte) error { _, err := decodeHandoverAccept(b); return err })
+}
+
+// takeOver writes a recovery by admin that names the link at position at of the
+// chain, as a take-over does (R-02(a)). The kit of that link signs it. The links after
+// it stay in the list of links, but are no longer in the chain.
+func (w *testWorld) takeOver(at int, admin []byte) {
+	w.t.Helper()
+	w.chain = slices.Clone(w.chain[:at+1])
+	w.recoverySeed = w.kits[w.chain.last().Serial]
+	w.recoverBy(admin)
+}
+
+// stateWith returns a state that holds the links of w and the given bases.
+func stateWith(w *testWorld, bases ...[]byte) *groupState {
+	state := newGroupState()
+	state.receiveChain(w.links...)
+	for _, b := range bases {
+		state.receiveBase(b)
+	}
+	return state
+}
+
+// TestTakeOver checks R-02(a) and R-02(c) on chains of 63 and 64 links. A recovery
+// that names the create link wins over the chain it skips, and later handovers and
+// take-overs follow. The first base under the new link has version 1, because the
+// replaced base had the highest version.
+func TestTakeOver(t *testing.T) {
+	for _, handovers := range []int{62, 63} {
+		t.Run(fmt.Sprintf("%d links", handovers+1), func(t *testing.T) {
+			w := newTestWorld(t)
+			for range handovers {
+				w.handover()
+			}
+			w.base.Version = ^uint64(0)
+			old := slices.Clone(w.chain)
+			oldBase := w.signedBase()
+			oldKeyMessage := func() []byte {
+				cur := w.chain
+				w.chain = old
+				defer func() { w.chain = cur }()
+				return w.message(keyKindGroupKey, w.base.KeyNumber, w.devices["C"])
+			}()
+
+			w.takeOver(0, w.devices["B"].id)
+			newBase := w.signedBase()
+			state := stateWith(w, oldBase, newBase)
+			c, b := state.inForce()
+			if len(c) != 2 || !bytes.Equal(c.last().digest, w.chain.last().digest) {
+				t.Fatalf("the take-over does not win: chain of %d links", len(c))
+			}
+			if b == nil || b.Version != 1 || !bytes.Equal(b.digest, w.checkedBase(newBase).digest) {
+				t.Fatal("the first base under the new link is not in force")
+			}
+
+			// The key message names a handover link that the take-over skipped.
+			_, _, err := checkKeyMessage(c, b, b.Devices, w.devices["C"].id, oldKeyMessage)
+			expectRefusal(t, err, refusalStaleLink)
+
+			// A handover, then a take-over that names the first recovery link.
+			w.handover()
+			w.takeOver(1, w.devices["C"].id)
+			state = stateWith(w, oldBase, newBase, w.signedBase())
+			if c, _ := state.inForce(); len(c) != 3 || !bytes.Equal(c.last().digest, w.chain.last().digest) {
+				t.Fatalf("a later take-over does not win: chain of %d links", len(c))
+			}
+		})
+	}
+}
+
+// TestTakeOverAfterRecovery checks a take-over that names a recovery link, with
+// handovers after it. The take-over wins over the chain with the handovers.
+func TestTakeOverAfterRecovery(t *testing.T) {
+	w := newTestWorld(t)
+	w.recover()
+	w.handover()
+	w.handover()
+	old := slices.Clone(w.chain)
+	oldBase := w.signedBase()
+	w.takeOver(1, w.devices["B"].id)
+	newBase := w.signedBase()
+	c, b := stateWith(w, oldBase, newBase).inForce()
+	if len(c) != 3 || !bytes.Equal(c.last().digest, w.chain.last().digest) || b == nil || !bytes.Equal(b.digest, w.checkedBase(newBase).digest) {
+		t.Fatalf("the take-over over the recovery does not win: chain of %d links", len(c))
+	}
+	if len(old) != 4 || !bytes.Equal(c[1].digest, old[1].digest) {
+		t.Fatal("the take-over does not name the recovery link")
+	}
+}
+
+// TestCreateLinkKeyNumberIsZero checks R-31: a create link with a last key number
+// above zero is malformed.
+func TestCreateLinkKeyNumberIsZero(t *testing.T) {
+	s := mustScenario(t)
+	l := s.create
+	l.LastKeyNumber = 1
+	raw, err := signLink(s.groupSeed0, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = checkLink(nil, raw)
+	expectRefusal(t, err, refusalMalformedObject)
+}
+
+// signLink encodes and signs a link under the group signing seed.
+func signLink(seed []byte, l link) ([]byte, error) {
+	body, err := l.encode()
+	if err != nil {
+		return nil, err
+	}
+	return signObject(seed, labelSignLink, body)
+}
+
+// TestRecoveryCountLimit checks G-04: a chain holds at most 63 recoveries. A real
+// chain cannot reach a 64th recovery within 64 links, so the test raises the
+// recovery number of a held link. The link limit then is not what refuses it.
+func TestRecoveryCountLimit(t *testing.T) {
+	w := newTestWorld(t)
+	w.recover()
+	w.chain = slices.Clone(w.chain)
+	w.chain[len(w.chain)-1].RecoveryNumber = maxRecoveries - 1
+	w.recover()
+	if got := w.chain.last().RecoveryNumber; got != maxRecoveries {
+		t.Fatalf("recovery number %d, want %d", got, maxRecoveries)
+	}
+	l := w.nextLink(linkKindRecovery, w.chain.last().AdminID)
+	l.RecoveryNumber++
+	secret := pattern(0x50+w.secrets, recoverySecretLength)
+	signing := w.must(recoverySigningSeed(secret))
+	receiving := w.must(recoveryReceivingSeed(secret))
+	l.RecoverySigningPublic = w.signingPublic(signing)
+	l.RecoveryReceivingPublic = w.must(hpkePublicKey(receiving))
+	raw := w.sign(w.recoverySeed, labelSignLink, l.encode)
+	if len(w.chain) >= maxLinks {
+		t.Fatalf("chain of %d links", len(w.chain))
+	}
+	_, err := checkLink(w.chain, raw)
+	expectRefusal(t, err, refusalLimitExceeded)
+}
+
+// TestRecoveryRemovedLimits checks the rules that shorten the removed devices of R-23.
+func TestRecoveryRemovedLimits(t *testing.T) {
+	device := func(i int, person byte) removedDevice {
+		return removedDevice{Device: pattern(byte(i&0xff), identifierLength), Person: pattern(person, personLength)}
+	}
+	ids := func(list []removedDevice) []byte {
+		var out []byte
+		for _, r := range list {
+			out = append(out, r.Device[0])
+		}
+		return out
+	}
+	none := func([]byte) bool { return false }
+
+	// 256 invented entries and one lost device: the lost device is kept.
+	lost := device(0xf0, 0x20)
+	var old []removedDevice
+	for i := range 255 {
+		old = append(old, device(i, 0x10))
+	}
+	old = append(old, lost)
+	knowsLost := func(id []byte) bool { return bytes.Equal(id, lost.Device) }
+	got := recoveryRemoved(old, nil, nil, knowsLost)
+	if len(got) != recoveryRemovedKept || !slices.ContainsFunc(got, func(r removedDevice) bool { return bytes.Equal(r.Device, lost.Device) }) {
+		t.Fatalf("%d entries kept, lost device kept: %v", len(got), len(got) == recoveryRemovedKept)
+	}
+	// The invented entries that go are the lowest identifiers.
+	if got[0].Device[0] != 64 {
+		t.Fatalf("the first kept invented entry is %d, want 64", got[0].Device[0])
+	}
+
+	// 256 known entries whose persons have no device: the lowest are dropped.
+	var known []removedDevice
+	for i := range 256 {
+		known = append(known, device(i, 0x10))
+	}
+	got = recoveryRemoved(known, nil, nil, func([]byte) bool { return true })
+	if len(got) != recoveryRemovedKept || got[0].Device[0] != 64 {
+		t.Fatalf("%d known entries kept, the first is %d", len(got), got[0].Device[0])
+	}
+
+	// A device that the new list holds is always dropped, and fresh entries stay.
+	fresh := []removedDevice{device(0xa0, 0x30)}
+	listed := []deviceEntry{{Device: pattern(0x05, identifierLength), Person: pattern(0x10, personLength)}}
+	withListed := append([]removedDevice{{Device: listed[0].Device, Person: listed[0].Person}}, device(0x06, 0x10))
+	got = recoveryRemoved(withListed, fresh, listed, none)
+	if !bytes.Equal(ids(got), []byte{0x06, 0xa0}) {
+		t.Fatalf("kept %x, want the device of the list dropped", ids(got))
+	}
+
+	// Below the limit the list is only merged and sorted.
+	got = recoveryRemoved([]removedDevice{device(0x09, 0x10), device(0x02, 0x10)}, []removedDevice{device(0x05, 0x30)}, nil, none)
+	if !bytes.Equal(ids(got), []byte{0x02, 0x05, 0x09}) {
+		t.Fatalf("kept %x below the limit", ids(got))
+	}
+}
+
+// numberedID returns a device identifier that holds i in its first two bytes, so that
+// more than 256 identifiers stay distinct.
+func numberedID(i int) []byte {
+	id := make([]byte, identifierLength)
+	binary.BigEndian.PutUint16(id, uint16(i&0xffff))
+	return id
+}
+
+// TestRecoveryCutoffsLimits checks the rules that shorten the cut-offs of R-23.
+func TestRecoveryCutoffsLimits(t *testing.T) {
+	vault := pattern(0x40, vaultLength)
+	cutoffs := make([]vaultCutoff, 0, 512)
+	for i := range 512 {
+		cutoffs = append(cutoffs, vaultCutoff{Vault: vault, Device: numberedID(i)})
+	}
+	// None of the devices is listed or removed, so all are group 1 and the lowest keys go.
+	got := recoveryCutoffs(cutoffs, nil, nil, []sharedVault{{Vault: vault}})
+	if len(got) != recoveryCutoffsKept || !bytes.Equal(got[0].Device, numberedID(64)) {
+		t.Fatalf("%d cut-offs kept", len(got))
+	}
+	short := cutoffs[:10]
+	if got := recoveryCutoffs(short, nil, nil, nil); len(got) != 10 {
+		t.Fatalf("%d cut-offs below the limit, want 10", len(got))
+	}
+}
+
+// TestRecoveryRemovedBaseChecks checks that a list cut by R-23 encodes and passes
+// the checks of a base.
+func TestRecoveryRemovedBaseChecks(t *testing.T) {
+	w := newTestWorld(t)
+	w.strike("B")
+	var old []removedDevice
+	for i := range 256 {
+		old = append(old, removedDevice{Device: pattern(byte(i), identifierLength), Person: w.devices["B"].person, RecordKey: w.devices["B"].record})
+	}
+	w.base.Removed = recoveryRemoved(old, nil, w.base.Devices, func([]byte) bool { return false })
+	cutoffs := make([]vaultCutoff, 0, 512)
+	for i := range 512 {
+		cutoffs = append(cutoffs, vaultCutoff{Vault: w.s.sharedVault, Device: numberedID(i)})
+	}
+	w.base.Cutoffs = recoveryCutoffs(cutoffs, w.base.Devices, w.base.Removed, w.base.Vaults)
+	raw := w.signedBase()
+	if _, err := checkBase(w.chain, raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRecoveryAttachment checks the lengths of the attachment (N-25) and the checks
+// of checkRecoveryAttachment.
+func TestRecoveryAttachment(t *testing.T) {
+	const transportLen = 1952
+	attachment := func(n int) []byte {
+		return append(append([]byte{byte(n & 0xff)}, zeros(n*linkSignedLength)...), zeros(transportLen)...)
+	}
+	for n, want := range map[int]int{1: 10_492, 7: 61_726} {
+		if got := len(attachment(n)); got != want {
+			t.Fatalf("%d links: length %d, want %d", n, got, want)
+		}
+		if _, err := decodeRecoveryAttachment(attachment(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range [][]byte{nil, attachment(0), attachment(8), append(attachment(1), 0), attachment(2)[:10_492]} {
+		_, err := decodeRecoveryAttachment(bad)
+		expectRefusal(t, err, refusalMalformedMessage)
+	}
+	// The lengths lie above every signed addition, so they tell the two apart.
+	for _, n := range []int{1, 7} {
+		if l := 1 + n*linkSignedLength + transportLen; l <= maxAdditionSigned {
+			t.Fatalf("attachment of %d links is as long as an addition", n)
+		}
+	}
+
+	w := newTestWorld(t)
+	w.strike("B")
+	held := slices.Clone(w.chain)
+	heldMembers := slices.Clone(w.base.Devices)
+	heldRemoved := slices.Clone(w.base.Removed)
+
+	// B wins with a recovery that names the create link.
+	bw := newTestWorld(t)
+	bw.strike("B")
+	bw.recoverBy(bw.devices["B"].id)
+	winning := bw.links[1:]
+	b := bw.devices["B"]
+	att := recoveryAttachment{links: winning, transport: b.transport}
+	verify := func([]byte) error { return nil }
+	if _, err := checkRecoveryAttachment(held, heldMembers, heldRemoved, att, b.id, verify); err != nil {
+		t.Fatalf("the winning chain of a removed device is refused: %v", err)
+	}
+
+	// The record signature does not fit.
+	badRecord := func([]byte) error { return refuse(refusalBadSignature, "record") }
+	_, err := checkRecoveryAttachment(held, heldMembers, heldRemoved, att, b.id, badRecord)
+	expectRefusal(t, err, refusalBadSignature)
+
+	// A wrong key: the identifier is not the hash of the transport key.
+	wrongKey := recoveryAttachment{links: winning, transport: w.devices["A"].transport}
+	_, err = checkRecoveryAttachment(held, heldMembers, heldRemoved, wrongKey, b.id, verify)
+	expectRefusal(t, err, refusalBadSignature)
+
+	// The held chain again, sent by B: it is the same chain, so it is not a win.
+	heldRecovery, err := checkChain(bw.links)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = checkRecoveryAttachment(heldRecovery, heldMembers, heldRemoved, att, b.id, verify)
+	expectRefusal(t, err, refusalBrokenChain)
+
+	// A losing chain: a handover from the create link, against the held recovery.
+	aw := newTestWorld(t)
+	aw.handover()
+	losing := recoveryAttachment{links: aw.links[1:], transport: w.devices["A"].transport}
+	_, err = checkRecoveryAttachment(heldRecovery, heldMembers, heldRemoved, losing, w.devices["A"].id, verify)
+	expectRefusal(t, err, refusalBrokenChain)
+
+	// A stranger: E sends a chain whose admin is B, and E is neither listed nor removed.
+	stranger := recoveryAttachment{links: winning, transport: w.devices["E"].transport}
+	var listed []deviceEntry
+	for _, d := range heldMembers {
+		if !bytes.Equal(d.Device, w.devices["E"].id) {
+			listed = append(listed, d)
+		}
+	}
+	_, err = checkRecoveryAttachment(held, listed, heldRemoved, stranger, w.devices["E"].id, verify)
+	expectRefusal(t, err, refusalUnknownSigner)
+}
+
+// signedBy encodes a body with encode and signs it with seed under label.
+func signedBy(t *testing.T, seed []byte, label string, encode func() ([]byte, error)) []byte {
+	t.Helper()
+	body, err := encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := signObject(seed, label, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestKeyNumberCeilingValues checks the ceiling 2^31 + r × 2^25 (G-04, R-24) at the
+// recovery numbers of the rule.
+func TestKeyNumberCeilingValues(t *testing.T) {
+	if got := keyNumberCeiling(0); got != 1<<31 {
+		t.Errorf("ceiling(0) is %d, want %d", got, uint64(1)<<31)
+	}
+	if got := keyNumberCeiling(63); got != 4261412864 {
+		t.Errorf("ceiling(63) is %d, want 4261412864", got)
+	}
+	if got := keyNumberCeiling(63); got >= 1<<32 || uint64(uint32(got)) != got {
+		t.Errorf("ceiling(63) is %d and does not fit uint32", got)
+	}
+	if keyNumberCeiling(62)+1<<24+1 > keyNumberCeiling(63) {
+		t.Error("ceiling(62) + 2^24 + 1 is above ceiling(63)")
+	}
+}
+
+// TestKeyNumberCeilingAtLimit checks that a key number at the ceiling is accepted, and
+// one above it is LIMIT_EXCEEDED, for the group key number and the vault key number of
+// a base, and for the create, handover and recovery links (G-04, R-24).
+func TestKeyNumberCeilingAtLimit(t *testing.T) {
+	s := mustScenario(t)
+	createRaw := signedBy(t, s.groupSeed0, labelSignLink, s.create.encode)
+	prev, err := checkChain([][]byte{createRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := checkedUint32(t, keyNumberCeiling(0))
+
+	withKey := func(l link, n uint32) link {
+		l.LastKeyNumber = n
+		return l
+	}
+	// A create link has no last key number: its field must be zero (section 3.1), so
+	// the ceiling cannot be reached through it and only handover and recovery links are
+	// tested here.
+	links := []struct {
+		name string
+		prev chain
+		raw  func(n uint32) []byte
+	}{
+		{"handover", prev, func(n uint32) []byte {
+			return signedBy(t, s.groupSeed0, labelSignLink, withKey(s.handover, n).encode)
+		}},
+		{"recovery", prev, func(n uint32) []byte {
+			return signedBy(t, s.recoverySeed0, labelSignLink, withKey(s.recovery, n).encode)
+		}},
+	}
+	for _, c := range links {
+		if _, err := checkLink(c.prev, c.raw(limit)); err != nil {
+			t.Errorf("%s link with key number at the ceiling: %v", c.name, err)
+		}
+		_, err := checkLink(c.prev, c.raw(limit+1))
+		expectRefusal(t, err, refusalLimitExceeded)
+	}
+
+	baseErr := func(c chain, seed []byte, b base) error {
+		_, err := checkBase(c, signedBy(t, seed, labelSignBase, b.encode))
+		return err
+	}
+	group := s.base
+	group.KeyNumber = limit
+	if err := baseErr(prev, s.groupSeed0, group); err != nil {
+		t.Errorf("base with group key number at the ceiling: %v", err)
+	}
+	group.KeyNumber = limit + 1
+	expectRefusal(t, baseErr(prev, s.groupSeed0, group), refusalLimitExceeded)
+
+	vault := s.base
+	vault.Vaults = slices.Clone(s.base.Vaults)
+	vault.Vaults[0].KeyNumber = limit
+	if err := baseErr(prev, s.groupSeed0, vault); err != nil {
+		t.Errorf("base with vault key number at the ceiling: %v", err)
+	}
+	vault.Vaults[0].KeyNumber = limit + 1
+	expectRefusal(t, baseErr(prev, s.groupSeed0, vault), refusalLimitExceeded)
+
+	// Under the recovery link with recovery number 1 the ceiling is 2^31 + 2^25.
+	afterRecovery, err := checkChain([][]byte{createRaw, signedBy(t, s.recoverySeed0, labelSignLink, s.recovery.encode)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	high := checkedUint32(t, keyNumberCeiling(1))
+	under := s.base
+	under.LinkDigest, under.Version, under.KeyNumber = s.recoveryDigest, 2, high
+	if err := baseErr(afterRecovery, s.groupSeed2, under); err != nil {
+		t.Errorf("base under a recovery with key number at its ceiling: %v", err)
+	}
+	under.KeyNumber = high + 1
+	expectRefusal(t, baseErr(afterRecovery, s.groupSeed2, under), refusalLimitExceeded)
+}
+
+// TestWritingPersonalKeyOrderFree checks that every order of the keys of one personal
+// vault gives the same key for writing, that it has the lowest SHA-256, and that an
+// empty list or a key of the wrong length is refused (R-05).
+func TestWritingPersonalKeyOrderFree(t *testing.T) {
+	keys := [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)}
+	want, err := writingPersonalKey(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range permutations(len(keys)) {
+		shuffled := make([][]byte, len(keys))
+		for i, j := range p {
+			shuffled[i] = keys[j]
+		}
+		got, err := writingPersonalKey(shuffled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("order %v gives a different key for writing", p)
+		}
+	}
+	chosen := sha256.Sum256(want)
+	for _, k := range keys {
+		if h := sha256.Sum256(k); bytes.Compare(h[:], chosen[:]) < 0 {
+			t.Error("the key for writing does not have the lowest SHA-256")
+		}
+	}
+	if _, err := writingPersonalKey(nil); err == nil {
+		t.Error("an empty list of keys was accepted")
+	}
+	if _, err := writingPersonalKey([][]byte{make([]byte, 31)}); err == nil {
+		t.Error("a key of 31 bytes was accepted")
+	}
+}
+
+// TestRelayListAddressRules checks the relay list address of a base (R-06): empty, an
+// https address, a wrong scheme, and a length of 200 and 201 bytes.
+func TestRelayListAddressRules(t *testing.T) {
+	s := mustScenario(t)
+	decode := func(addr string) error {
+		b := s.base
+		b.RelayListAddress = addr
+		body, err := b.encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = decodeBase(body)
+		return err
+	}
+	if err := decode(""); err != nil {
+		t.Errorf("empty address: %v", err)
+	}
+	if err := decode("https://relays.example.org/derpmap.json"); err != nil {
+		t.Errorf("https address: %v", err)
+	}
+	expectRefusal(t, decode("http://relays.example.org/derpmap.json"), refusalMalformedObject)
+	at := "https://" + string(bytes.Repeat([]byte{'r'}, maxRelayListAddr-len("https://")))
+	if len(at) != maxRelayListAddr {
+		t.Fatalf("test address has %d bytes, want %d", len(at), maxRelayListAddr)
+	}
+	if err := decode(at); err != nil {
+		t.Errorf("address of %d bytes: %v", maxRelayListAddr, err)
+	}
+
+	// The encoder refuses 201 bytes, so the body is spliced: the field is written by hand
+	// after the group name and the relay regions.
+	body, err := s.base.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := 1 + 3*identifierLength + 8 + 4 + 2 + len(s.base.GroupName) + 2 + 2*len(s.base.RelayRegions)
+	over := at + "r"
+	spliced := slices.Concat(body[:pos], binary.BigEndian.AppendUint16(nil, checkedUint16(t, len(over))), []byte(over), body[pos+2:])
+	if _, err := decodeBase(spliced); err == nil {
+		t.Fatal("an address of 201 bytes was accepted")
+	} else {
+		expectRefusal(t, err, refusalLimitExceeded)
+	}
 }

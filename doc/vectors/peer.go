@@ -23,7 +23,7 @@ import (
 
 const (
 	specPath    = "doc/PEER_SPEC.md"
-	specVersion = 1
+	specVersion = 2
 
 	protocolVersion = 1
 	headerLength    = 6

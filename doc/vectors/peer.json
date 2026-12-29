@@ -1,6 +1,6 @@
 {
   "spec": "doc/PEER_SPEC.md",
-  "version": 1,
+  "version": 2,
   "vectors": [
     {
       "name": "transport-public-key",

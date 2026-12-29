@@ -41,7 +41,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 **Accepted when**
 1. Given doc/PEER_GROUPS_SPEC.md, when it is read, then it gives formats and state diagrams for use of the code, proof of its secret, commitment and six-digit number, approval, key delivery, member list, further device, removal, key change, handover and recovery.
 2. Given the member list, when its rules are applied, then it is a base signed by the group signing key plus additions signed by a member's own device, one order rule gives one result for any order of arrival, and an addition that a device signed after its removal is void.
-3. Given a key change, when a remaining device still has the old group key, then it can connect only to receive the member list and its new wrapped key, and a removed device receives only the signed removal. Old session keys, network keys and contact addresses are erased when all remaining devices have confirmed (Q-24).
+3. Given a key change, when a remaining device still has the old group key, then it can connect only to receive the member list, its new wrapped key and the older keys for reading, and a removed device receives only the signed removal. Old session keys, network keys and contact addresses are erased when all remaining devices have confirmed (Q-24), and a device that still holds an old group key reads old entries with it (G-35).
 4. Given a recovery, when the rules are applied, then the higher recovery number always wins, the lower SHA-256 of the signed change decides between two recoveries with the same number (Q-26), and the list names both public keys (group signing and recovery).
 5. Given a removal or a role change, when it is written, then it names for each affected device the last record number that is accepted (Q-27).
 6. Given each message, when the connection ends before or after it, then the text states what happens, so that no step leaves half a member; it also states that one new key wrapped for 25 devices takes 29,200 bytes.
@@ -160,7 +160,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 **Accepted when**
 1. Given two nodes of one group, when the control server inside each app gives its node the other device, then they connect, and neither an account nor a control server outside the app is used.
 2. Given a device that belongs to two groups, when its nodes run, then they have separate keys, folders and addresses, and a device of one group cannot reach the node of the other.
-3. Given a device that is taken off the list, when the node learns of it, then open connections to it end within 10 seconds (proposed) and new ones are refused.
+3. Given a device that is taken off the list, when the node learns of it, then open connections to it end within 10 seconds (proposed) and new ones are refused, except one recovery session that N-25 allows for a competing recovery.
 4. Given a test that records every connection to the ordinary network, when nodes start, connect and stop, then only relays of the test list and addresses of group devices appear; a control or log server of Tailscale is refused with an error.
 5. Given a device that is not loaded yet, when it is dialled, then the call waits until it is loaded or the context ends, and the address is never tried on the ordinary network.
 6. Given a cancelled context, when the node stops, then its sockets and goroutines close within 5 seconds (proposed); its messages go only to the logger of the caller and contain no private key.
@@ -445,7 +445,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 1. Given the removal of a device or person, when it is applied, then a new group key and new keys for the shared vaults they could use are created; a personal vault gets its new key from another device of the same person (Q-40); removing a person from one vault only creates a new key for that vault and leaves the group key.
 2. Given remaining devices, when they receive keys wrapped (encrypted) with HPKE MLKEM768-X25519, 1,168 bytes for each key and device (29,200 bytes for one key and 25 devices), then each device can open only its own.
 3. Given the removed device, when the test uses all that it stored and received, then it holds no wrapped key for itself and cannot derive the new group key.
-4. Given a device that was offline during two key changes, when it connects with its old key, then it receives only the list and its newest wrapped keys and then opens a normal session; if its group is locked, it uses the new session part at once, and the new group key and vault keys stay wrapped until the group is opened.
+4. Given a device that was offline during two key changes, when it connects with its old key, then it receives only the list, its newest wrapped keys and the older keys for reading (G-30, G-35), and then opens a normal session; if its group is locked, it uses the new session part at once, and the new group key and vault keys stay wrapped until the group is opened. A device that still holds an old key reads old entries with it (G-35, G-38).
 5. Given a device that applied the change, when it writes, then it uses only the new keys and a call with the old key number is refused; older keys stay available to read old entries.
 6. Given the new group key, when it takes effect, then every device announces a new network key, signed with its device key, and its contact address changes. The former ones are given up when all remaining devices have confirmed.
 7. Given a crash while the change is stored, when the app starts again, then it holds the old or the new state, and repeating the change has no effect.
@@ -637,7 +637,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 4. Given that the region in the code cannot be reached by the new device, when it tries to join, then it gets an error that names this cause, and a new code with another region works. With lists that differ in other regions the join succeeds.
 5. Given use, expiry after 10 minutes (proposed), rejection or cancelling, when the invitation ends, then the inviting device leaves the temporary address within 5 seconds, and packets sent there later get no answer.
 6. Given a stranger who knows the temporary address but not the secret, when it connects, then it is refused and learns no group data.
-7. Given a relay lost during the join, when the new device is told, then the same code can be used again until it expires, unless approval had already been given.
+7. Given a relay lost during the join, when the new device is told, then the same code can be used again until it expires, unless approval had already been given or an opening was sent (G-55).
 
 **Checked by:** Automated tests with two local relay servers.
 
@@ -682,7 +682,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 2. Given the same devices on one local network without a relay, when C has found the address of B, then the introduction works in the same way.
 3. Given a message that is damaged, too long, sealed with another group key or not signed as the member list requires, when it arrives, then it is discarded without reply and the member list is unchanged.
 4. Given a stranger who knows the contact address but not the group key, when it sends 1,000 messages, then none is accepted, and an open session of B continues.
-5. Given a removed device, when it introduces itself to a device that knows the removal, then it receives only the signed removal.
+5. Given a removed device, when it introduces itself to a device that knows the removal, then it receives only the signed removal, with at most 7 links of the chain (G-19). The one exception is a recovery session for a competing recovery (N-25).
 6. Given a device that changed its network key or relay region, when it uses the contact address of a device that has the old values, then these are replaced only if the device itself signed the change.
 7. Given a new group key, when it takes effect, then the contact address matches the test vectors for that key, and the former address stays in use until all remaining devices have confirmed.
 
@@ -702,7 +702,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 - Assumes: Q-20
 
 **Accepted when**
-1. Given a device to dial, when a connection is opened, then `tsnet` gets its discovered, last known and manually entered addresses and its relay region, and a direct path is used if one answers within the time given in the specification.
+1. Given a device to dial, when a connection is opened, then `tsnet` gets its discovered, last known and manually entered addresses and its relay region, and `tsnet` chooses the direct path if one answers (N-40); the connection is ready within the times that N-44 gives.
 2. Given a session on a direct path, when that path is cut, then data flows through the relay within 60 seconds, in the same session or in a new one that the caller is told of.
 3. Given a relayed session and a possible direct path, when the relay is cut, then the session moves to the direct path in the same way.
 4. Given a relayed session, when a direct path becomes possible, then data uses it without a new session, and the caller can ask which kind of path is in use.

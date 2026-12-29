@@ -77,7 +77,7 @@ These apply to the packages `peer` and `replica` and to the app. Missing numbers
 | NET-12 | Relays MUST by default be chosen from Tailscale's public list, <https://controlplane.tailscale.com/derpmap/default>. The app MUST contain a copy, refresh it at most once a day, and keep the last valid copy when a refresh fails. | S |
 | NET-13 | All devices of a group MUST find each other when a relay region is unreachable or leaves the list. | D |
 | NET-14 | The app MUST limit its own relay traffic, and wait longer after each refusal. Automated load tests MUST NOT use the public relays. It SHOULD identify itself to the relay by its app name once `tsnet` offers a setting for it (GAP-36). | D |
-| NET-15 | The app MUST work without a Tailscale account. It MUST NOT register with a control server outside the app or upload logs. Apart from refreshing the relay list, it MUST refuse network connections to addresses that belong neither to the group nor to its relay list. | S |
+| NET-15 | The app MUST work without a Tailscale account. It MUST NOT register with a control server outside the app or upload logs. Apart from refreshing the relay list, it MUST refuse network connections to addresses that belong neither to the group nor to its relay list. Two kinds of destination are allowed in addition: multicast for local discovery, and the local router for port mapping (N-42 and Table 12 of `PEER_NETWORK_SPEC.md`). | S |
 | NET-16 | A device that joined through one member device MUST be able to introduce itself to a device that has not yet learned of it. The receiving device MUST check the signed addition to the member list before it accepts a connection. | D |
 
 ## 4. Security
@@ -100,9 +100,9 @@ These apply to the packages `peer` and `replica` and to the app. Missing numbers
 | SEC-V14 | Each device MUST hold its own key pairs and the shared 256-bit group key. Sessions and entry decryption MUST require both. | S |
 | SEC-V15 | The group key MUST NOT appear in a code or on screen. The part used for sessions and the part used for entries MUST be derived separately, and the second MUST be unavailable while the group is locked. | D |
 | SEC-V16 | Adding a person, removing a person or device, and handing over administration MUST be signed with the group signing key. Its private part MUST exist only on the administering device. | S |
-| SEC-V17 | When a device joins through the relay, both devices MUST show a matching number derived from both device keys, and the administrator MUST confirm it before approval. | D |
+| SEC-V17 | When a device joins through the relay, both devices MUST show a matching number derived from both device keys, and, for a new person, the administrator MUST confirm it before approval. For a further device of a member, the member confirms the number on the device that shows the code (Q-41, G-56 of `PEER_GROUPS_SPEC.md`). | D |
 | SEC-V18 | Groups MUST NOT share device key pairs, group keys, group signing keys, vault keys or recovery kits. A session MUST carry records of one group only. | D |
-| SEC-V19 | The recovery key MUST exist only in the printed recovery kit once the kit has been checked. A change signed with it MUST prevail over every change signed with a group signing key that it replaces. | D |
+| SEC-V19 | The recovery key MUST exist only in the printed recovery kit, or in its PDF copy, once the kit has been checked. Until the check, the recovery secret may stay wrapped under the master password, and the kit may be saved as a PDF copy, as Q-32 allows (G-07 of `PEER_GROUPS_SPEC.md`). A change signed with it MUST prevail over every change signed with a group signing key that it replaces. | D |
 
 **Open points.** The stories found three places where a rule is unclear or cannot be met as written. The owner has not decided them ([DECISIONS.md](DECISIONS.md), section 6):
 
