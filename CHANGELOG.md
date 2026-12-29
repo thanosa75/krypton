@@ -17,3 +17,4 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The second program reports no difference for the three vector files.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code and not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.
+- `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.

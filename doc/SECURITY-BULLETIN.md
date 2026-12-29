@@ -144,7 +144,7 @@ Every record and session carries an algorithm version, and an unknown version is
 
 ![Keys of a device and of the group](diagrams/vault-keys.png)
 
-Figure 2. Keys on a device. The figure shows one receiving key pair; assumption Q-30 requires two.
+Figure 2. Keys on a device. The figure shows both receiving key pairs (Q-30) and the two parts of the group key.
 
 Table 6. Keys, holders and lifetime. All keys are separate for each group (SEC-V18).
 
@@ -452,7 +452,7 @@ Table 14. Points that the documents leave open or answer differently, in order o
 | 6 | Silent | No limit is given for the further devices that a stolen, unlocked member device can add. The key that signs such an addition is not named | VD-07, KR-037 |
 | 7 | Contradiction | SEC-V19 limits the recovery key to paper after the kit check, and VD-41 says that no device keeps it. Q-32 allows an indefinite delay of the check, with the key on the administering device, and a PDF copy | SEC-V19, VD-41, Q-32, KR-113 |
 | 8 | Contradiction | If the relay is lost before approval, KR-047 lets the same code be used again until it expires. If the connection is lost while the numbers are compared, KR-085 requires a new code | KR-047, KR-085 |
-| 9 | Contradiction | KR-027 keeps the network key and one receiving pair usable while locked. KR-071 to KR-073 name only the transport key and the session part, and the key diagram shows one receiving pair | KR-027, KR-071, KR-072, KR-073, Q-30 |
+| 9 | Contradiction | KR-027 keeps the network key and one receiving pair usable while locked. KR-071 to KR-073 name only the transport key and the session part. VD-49 settles the rule; the texts of KR-071 to KR-073 are still to be changed | KR-027, KR-071, KR-072, KR-073, Q-30 |
 | 10 | Silent | KR-071 does not name the group signing key among the keys wrapped under the master password. KR-072 and KR-073 only forbid storing it unprotected | KR-071, KR-072, KR-073 |
 | 11 | Silent | The documents do not say which part of the group key seals messages at the contact address. This decides whether a locked device can process them | NET-16, KR-144 |
 | 12 | Silent | SEC-V07 does not say who replaces the key of a personal vault. The assumption Q-40 leaves that key unchanged if the person has no other device | SEC-V07, Q-40 |

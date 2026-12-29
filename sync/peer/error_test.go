@@ -43,3 +43,29 @@ func TestErrorWrappedByCallers(t *testing.T) {
 		t.Errorf("errors.Is did not find the cause in %v", wrapped)
 	}
 }
+
+func TestCodeText(t *testing.T) {
+	tests := []struct {
+		code peer.Code
+		want string
+	}{
+		{code: peer.CodeLocked, want: "LOCKED"},
+		{code: peer.CodeKeyMissing, want: "KEY_MISSING"},
+		{code: peer.CodeKeyExists, want: "KEY_EXISTS"},
+		{code: peer.CodeStoreFailed, want: "STORE_FAILED"},
+		{code: peer.CodeKeyMismatch, want: "KEY_MISMATCH"},
+		{code: peer.CodeInvalidArgument, want: "INVALID_ARGUMENT"},
+		{code: peer.CodeKeyGeneration, want: "KEY_GENERATION_FAILED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			if got := string(tt.code); got != tt.want {
+				t.Errorf("code = %q, want %q", got, tt.want)
+			}
+			err := &peer.Error{Code: tt.code}
+			if got, want := err.Error(), "peer: "+tt.want; got != want {
+				t.Errorf("Error() = %q, want %q", got, want)
+			}
+		})
+	}
+}
