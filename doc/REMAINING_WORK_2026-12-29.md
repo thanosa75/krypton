@@ -30,6 +30,7 @@ The push gate and CI are in place. The first module, `sync/`, holds `peer`, with
 | 29 | Check port mapping (UPnP, NAT-PMP, PCP) and proxy environment variables for `tsnet`. No setting turns port mapping off in `peer` | none |
 | 30 | Check name lookups of `tsnet` for the other addresses. The control address is a literal IP, so the control connection makes no name lookup | none |
 | 31 | Pass the relay list and the member list to the network node, or merge the types. The node takes `[]NetRelayRegion` and `[]NetDevice`, while the relay list gives `RelayList.Regions` (`[]RelayRegion`) and the member list gives `[]Device`. No code converts one into the other. `NetRelay` has no field for `STUNOnly`. `Device` has no discovery key and no access, and can name several relay regions where `NetDevice` takes one | none |
+| 32 | Closing a `*Conn` of a device with `AccessRecovery` removes the device from the node at once, so bytes written just before `Close` may be lost. The side that answers a recovery session must wait for the peer to close first, or the node needs a grace period. This is not decided (`sync/peer/node.go`, comment on `Close`) | KR-028 |
 
 ## Dark factory
 
@@ -42,6 +43,6 @@ The push gate and CI are in place. The first module, `sync/`, holds `peer`, with
 
 - The nightly job has not run yet.
 - The web step has not run, because no npm project exists.
-- The integration tests of `sync/peer` ran on Linux (amd64) only, on the author's machine. The job `integration` and the job `desktop` have not run in CI yet.
+- The integration tests of `sync/peer` ran on Linux (amd64) only, on the author's machine. The job `integration` has run on GitHub and failed once. No passing run of it in CI, and no run of the job `desktop`, is recorded.
 - The hooks were tested on Linux only.
 - The dark factory has not sent a nudge through a real tmux, has not yet merged on GitHub, and has run on Linux only.
