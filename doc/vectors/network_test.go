@@ -524,8 +524,8 @@ func TestAddressesDiffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Equal(cA[:tunnelAddressLength], tA) || bytes.Equal(cB[:tunnelAddressLength], tB) {
-		t.Error("a contact address starts with the tunnel address")
+	if bytes.Equal(tA, tB) {
+		t.Error("two devices have the same tunnel address")
 	}
 
 	cOther, err := contactAddress(otherGroup, idA)
