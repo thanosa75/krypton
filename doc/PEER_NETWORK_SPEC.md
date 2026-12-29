@@ -11,7 +11,7 @@
 
 ## 0. Scope, status and conventions
 
-This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. It describes planned behaviour. Nothing here is implemented. The external security review (SEC-V13) follows in phase 5.
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The rest is planned behaviour. The external security review (SEC-V13) follows in phase 5.
 
 - Every number is a proposed value.
 - The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. None is verified.
