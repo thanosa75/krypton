@@ -62,7 +62,9 @@ type RelayListsConfig struct {
 
 // RelayLists is the relay list of one group. It is safe for concurrent use.
 type RelayLists struct {
-	opMu    sync.Mutex // serialises Refresh and SetAddress for their whole duration
+	// op holds one token while Refresh or SetAddress runs. It serialises them for their whole duration, and a
+	// caller that waits for it can give up when its context is done.
+	op      chan struct{}
 	stateMu sync.Mutex // guards state and current, only for short reads and writes
 
 	store   RelayStore
@@ -106,6 +108,7 @@ func OpenRelayLists(c RelayListsConfig) (*RelayLists, error) {
 		refresh: c.Settings.ListRefresh,
 		now:     now,
 		client:  newRelayListClient(dial, c.RootCAs),
+		op:      make(chan struct{}, 1),
 		state:   state,
 	}
 	regions, err := parseRelayList(state.List)
@@ -142,8 +145,11 @@ func (r *RelayLists) Address() string {
 // clock. It reports true when a new list was stored. A failed attempt counts towards the interval, and then the list
 // in use stays.
 func (r *RelayLists) Refresh(ctx context.Context) (bool, error) {
-	r.opMu.Lock()
-	defer r.opMu.Unlock()
+	done, err := r.begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer done()
 
 	now := r.now()
 	r.stateMu.Lock()
@@ -188,8 +194,11 @@ func (r *RelayLists) SetAddress(ctx context.Context, address string) error {
 		return err
 	}
 
-	r.opMu.Lock()
-	defer r.opMu.Unlock()
+	done, err := r.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	r.stateMu.Lock()
 	sameAddress := effectiveRelayListAddress(r.state.Address) == effectiveRelayListAddress(address)
@@ -213,6 +222,20 @@ func (r *RelayLists) SetAddress(ctx context.Context, address string) error {
 	r.current = RelayList{Regions: regions, Date: now}
 	r.stateMu.Unlock()
 	return nil
+}
+
+// begin waits until no other Refresh or SetAddress runs, and returns the function that lets the next one run. When
+// ctx is done first, it returns an *Error that wraps the context error, and nothing has been changed.
+func (r *RelayLists) begin(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, &Error{Code: CodeRelayListDownload, Err: err}
+	}
+	select {
+	case r.op <- struct{}{}:
+		return func() { <-r.op }, nil
+	case <-ctx.Done():
+		return nil, &Error{Code: CodeRelayListDownload, Err: ctx.Err()}
+	}
 }
 
 // fetch downloads the list at address and checks it. It returns the raw bytes and the regions. Every failure is an

@@ -55,7 +55,7 @@ The directory `sync/` holds the Go module `github.com/thanosa75/krypton/sync`. O
 
 | Package | Purpose | State |
 |---|---|---|
-| `peer` | Device identity, joining and encrypted sessions between devices | Only the error type `Error`, with a code |
+| `peer` | Device identity, joining and encrypted sessions between devices | The error type `Error`, the settings and the relay list (built-in copy, refresh, another address for each group). No identity, joining or session code yet |
 | `replica` | Sync of signed records among enrolled devices | Only the package description |
 
 Import a package by its path, for example `github.com/thanosa75/krypton/sync/peer`. No version is published yet (KR-064).

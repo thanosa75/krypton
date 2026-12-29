@@ -6,9 +6,12 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -424,10 +427,93 @@ func TestFailedAttemptCountsTowardsDay(t *testing.T) {
 	wantRequests(t, h, 2)
 }
 
+// gateStore is a memStore whose first save waits until release is closed. Every later save is reported on later.
+type gateStore struct {
+	memStore
+	gmu     sync.Mutex
+	saves   int
+	entered chan struct{} // closed when the first save starts waiting
+	release chan struct{}
+	later   chan struct{} // receives a value for each save after the first
+}
+
+func (g *gateStore) Save(state RelayState) error {
+	g.gmu.Lock()
+	g.saves++
+	first := g.saves == 1
+	g.gmu.Unlock()
+	if first {
+		close(g.entered)
+		<-g.release
+	} else {
+		select {
+		case g.later <- struct{}{}:
+		default:
+		}
+	}
+	return g.memStore.Save(state)
+}
+
 func TestConcurrentRefreshDownloadsOnce(t *testing.T) {
+	h := newHarness(t)
+	store := &gateStore{
+		memStore: memStore{state: RelayState{Address: exampleAddress}},
+		entered:  make(chan struct{}),
+		release:  make(chan struct{}),
+		later:    make(chan struct{}, 8),
+	}
+	r := h.open(t, store)
+	releaseOnce := sync.OnceFunc(func() { close(store.release) })
+	t.Cleanup(releaseOnce)
+
+	type result struct {
+		ok  bool
+		err error
+	}
+	const callers = 5
+	results := make(chan result, callers)
+	refresh := func() {
+		ok, err := r.Refresh(t.Context())
+		results <- result{ok, err}
+	}
+
+	// The first call stops inside its first save, so its attempt is not yet in memory. Any other call that gets
+	// past the lock would then save an attempt of its own.
+	go refresh()
+	<-store.entered
+	for range callers - 1 {
+		go refresh()
+	}
+	select {
+	case <-store.later:
+		t.Fatal("a second Refresh saved an attempt while the first was in progress")
+	case <-time.After(200 * time.Millisecond):
+		// A bounded wait for an event that must not happen. The correct code never reports one.
+	}
+	releaseOnce()
+
+	trues := 0
+	for range callers {
+		res := <-results
+		if res.err != nil {
+			t.Fatalf("Refresh: %v", res.err)
+		}
+		if res.ok {
+			trues++
+		}
+	}
+	if trues != 1 {
+		t.Fatalf("Refresh returned true %d times, want exactly once", trues)
+	}
+	wantRequests(t, h, 1)
+}
+
+func TestCancelledCallDoesNotWaitForDownload(t *testing.T) {
 	h := newHarness(t)
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce) // ends the blocked handler even when the test fails
 	h.setHandler(func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case entered <- struct{}{}:
@@ -438,31 +524,72 @@ func TestConcurrentRefreshDownloadsOnce(t *testing.T) {
 	})
 	r := h.open(t, &memStore{state: RelayState{Address: exampleAddress}})
 
-	type result struct {
-		ok  bool
-		err error
-	}
-	first := make(chan result, 1)
+	first := make(chan error, 1)
 	go func() {
-		ok, err := r.Refresh(t.Context())
-		first <- result{ok, err}
+		_, err := r.Refresh(t.Context())
+		first <- err
 	}()
 	<-entered
-	second := make(chan result, 1)
-	go func() {
-		ok, err := r.Refresh(t.Context())
-		second <- result{ok, err}
-	}()
-	close(release)
 
-	a, b := <-first, <-second
-	if a.err != nil || b.err != nil {
-		t.Fatalf("Refresh errors: %v, %v", a.err, b.err)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	refreshed := make(chan error, 1)
+	go func() {
+		_, err := r.Refresh(cancelled)
+		refreshed <- err
+	}()
+	setAddressed := make(chan error, 1)
+	go func() {
+		setAddressed <- r.SetAddress(cancelled, "https://example.com/new.json")
+	}()
+
+	// Both calls must return while the download is still blocked.
+	for name, ch := range map[string]chan error{"Refresh": refreshed, "SetAddress": setAddressed} {
+		select {
+		case err := <-ch:
+			wantRelayErr(t, err, CodeRelayListDownload)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s: error %v does not wrap context.Canceled", name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s with a cancelled context still waits for the running download", name)
+		}
 	}
-	if a.ok == b.ok {
-		t.Fatalf("Refresh results = %v and %v; want exactly one true", a.ok, b.ok)
+
+	releaseOnce()
+	if err := <-first; err != nil {
+		t.Fatalf("the running Refresh: %v", err)
 	}
 	wantRequests(t, h, 1)
+	wantDownloaded(t, r.Current(), testStart, 1)
+}
+
+// TestDocumentsNameTheLimits checks that the specification and the decisions state the limits that the code uses.
+func TestDocumentsNameTheLimits(t *testing.T) {
+	n29 := docLine(t, "PEER_NETWORK_SPEC.md", "**N-29** ")
+	if want := fmt.Sprintf("0 to %d bytes", maxRelayListAddressBytes); !strings.Contains(n29, want) {
+		t.Fatalf("N-29 does not contain %q", want)
+	}
+	vd49 := docLine(t, "DECISIONS.md", "| VD-49 |")
+	if want := fmt.Sprintf("%d s", int(relayListTimeout/time.Second)); !strings.Contains(vd49, want) {
+		t.Fatalf("VD-49 does not contain %q", want)
+	}
+}
+
+// docLine returns the first line of a file in ../../doc that starts with prefix.
+func docLine(t *testing.T, name, prefix string) string {
+	t.Helper()
+	data, err := fs.ReadFile(os.DirFS(filepath.Join("..", "..", "doc")), name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	t.Fatalf("%s has no line that starts with %q", name, prefix)
+	return ""
 }
 
 func TestFailedRefreshKeepsEarlierList(t *testing.T) {
@@ -556,7 +683,8 @@ func TestRefusedAddressesCauseNoConnection(t *testing.T) {
 		{"no host", "https:///list.json"},
 		{"user information", "https://user:secret@example.com/list.json"},
 		{"fragment", "https://example.com/list.json#part"},
-		{"201 bytes", "https://example.com/" + strings.Repeat("a", 201-len("https://example.com/"))},
+		{"one byte over the limit", "https://example.com/" +
+			strings.Repeat("a", maxRelayListAddressBytes+1-len("https://example.com/"))},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -582,7 +710,10 @@ func TestRefusedAddressesCauseNoConnection(t *testing.T) {
 
 func TestAddressOf200BytesIsAccepted(t *testing.T) {
 	h := newHarness(t)
-	address := "https://example.com/" + strings.Repeat("a", 200-len("https://example.com/"))
+	address := "https://example.com/" + strings.Repeat("a", maxRelayListAddressBytes-len("https://example.com/"))
+	if len(address) != maxRelayListAddressBytes {
+		t.Fatalf("address has %d bytes, want %d", len(address), maxRelayListAddressBytes)
+	}
 	r := h.open(t, &memStore{})
 	if err := r.SetAddress(t.Context(), address); err != nil {
 		t.Fatalf("SetAddress with 200 bytes: %v", err)
