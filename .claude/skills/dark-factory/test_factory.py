@@ -4,7 +4,7 @@
 # dependencies = []
 # ///
 """Tests of the factory. The end-to-end tests run the real engine, git and hooks against a local
-repository; claude, gh and herdr are stand-ins, so nothing leaves the computer and nothing is paid.
+repository; claude, rtk, gh and herdr are stand-ins, so nothing leaves the computer and nothing is paid.
 
 Run: uv run .claude/skills/dark-factory/test_factory.py
 """
@@ -37,7 +37,10 @@ def note(line):
     with open(W / "calls.log", "a") as l: l.write(line + "\n")
 if me == "herdr":
     with open(W / "nudges.log", "a") as l: l.write(json.dumps(a) + "\n")
+elif me == "rtk":
+    os.environ["VIA_RTK"] = "1"; os.execvp(a[0], a)
 elif me == "claude":
+    assert "VIA_RTK" in os.environ, "started without rtk"
     text = sys.stdin.read()
     role = re.search(r"## Your role: (?:plan )?(\w+)", text)[1]; ticket = re.search(r"takes ticket (KR-\d+)", text)[1]
     model = a[a.index("--model") + 1]; n = bump(f"{ticket}-{role}")
@@ -356,6 +359,16 @@ class Rules(unittest.TestCase):
             self.assertIn(f"Bash({command} *)", f.WRITE_TOOLS[no:])
         self.assertNotIn("Bash", f.READ_TOOLS[f.READ_TOOLS.index("--tools") + 1].split(","))
 
+    def test_agents_start_through_rtk_where_it_is_installed(self):
+        old = f.shutil.which
+        try:
+            f.shutil.which = lambda name: f"/bin/{name}"
+            self.assertEqual(f.claude(), ["rtk", "claude"])
+            f.shutil.which = lambda name: None if name == "rtk" else f"/bin/{name}"
+            self.assertEqual(f.claude(), ["claude"])
+        finally:
+            f.shutil.which = old
+
     def test_herdr_comes_before_tmux(self):
         tmux = {"TMUX": "/tmp/t,1,0", "TMUX_PANE": "%3"}
         self.assertEqual(f.find_channel({**tmux, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1"})["via"], "herdr")
@@ -405,7 +418,7 @@ class EndToEnd(unittest.TestCase):
         self.w = Path(tempfile.mkdtemp(prefix="factory-test-"))
         repo, bin = self.w / "repo", self.w / "bin"
         bin.mkdir()
-        for name in ("claude", "gh", "herdr"):
+        for name in ("claude", "gh", "herdr", "rtk"):
             (bin / name).write_text(FAKE % {"python": sys.executable})
             (bin / name).chmod(0o755)
         for path, text in {"AGENTS.md": "rules\n", "CLAUDE.md": "@AGENTS.md\n", "CHANGELOG.md": "# Changelog\n\n", "doc/stories/phase-0.md": STORIES, "doc/stories/phase-3.md": TRIALS,

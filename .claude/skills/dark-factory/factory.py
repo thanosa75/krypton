@@ -769,7 +769,7 @@ class Runner(Journal):
     def agent(self, role, lane, label, prompt, task=None):
         """Runs one headless claude process and returns its structured result."""
         model = rung(self.state, lane if role != "implementer" else f"implementer-{task}")["model"]
-        cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+        cmd = [*claude(), "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
                "--strict-mcp-config", "--permission-prompts", "none", "--add-dir", str(self.dir),
                "--json-schema", json.dumps(SCHEMAS[role]), *(WRITE_TOOLS if role == "implementer" else READ_TOOLS)]
         # The pane and session variables would make the child report its state as the orchestrator's.
@@ -1272,6 +1272,11 @@ class Runner(Journal):
                 kill_group(p.pid)
             self.emit("stopped")
         os._exit(0)
+
+
+def claude():
+    """Every agent is started through rtk where it is installed, as the owner requires. rtk replaces itself with claude, under the same process id."""
+    return ["rtk", "claude"] if shutil.which("rtk") else ["claude"]
 
 
 def kill_group(pid):
