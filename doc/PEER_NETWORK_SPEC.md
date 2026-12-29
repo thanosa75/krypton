@@ -467,6 +467,7 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 | NET-03 | N-16 and N-19 (sealed messages, signed records); section 9 |
 | NET-05 | Section 7 (`PathLost`, Table 10); N-44 |
 | NET-06 | N-21 and N-42 (refused messages and destinations) |
+| NET-07 | N-29 (the address of the list is a setting of the group); N-31 (local sessions continue without a relay); section 6 (local discovery); N-50 |
 | NET-08 | Section 1 (Table 2); N-02 |
 | NET-10 | N-23 (temporary address left within 5 s) |
 | NET-11 | N-01 and N-02 (own key and addresses for each group) |
