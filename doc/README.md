@@ -6,7 +6,7 @@
 | Version | 0.16, 2026-12-29. 0.2: multi-way sync across 6 to 20 devices. 0.3: shared group key, existing pairing code for joining, timestamps. 0.4: connections between different networks. 0.5: group setup and group signing key. 0.6: joining from any network. 0.7: walkthrough and rendered diagrams. 0.8: Wails v3.2.0. 0.9: one-time codes, chosen design and screen checklist. 0.10: several separate groups, such as Home and Office; "family" becomes "group". 0.11: app name Krypton, one master password for each group. 0.12: Mac and Windows first, iPhone and iPad later; a rule for every gap. 0.13: relays from Tailscale's public list, BSD-3-Clause licence. 0.14: user stories, approved screen design, open assumptions. 0.15: own repository, network connections through `tsnet` without a Tailscale account, shorter joining code. 0.16: Go 1.27.5, because 1.27.4 has known vulnerabilities. |
 | Audience | Project owner |
 | Base | Go 1.27.5 (the trials ran on earlier versions, named with each result); `tailscale.com` v1.106.8 (package `tsnet`); Wails v3.2.0 |
-| Companions | [WALKTHROUGH.md](WALKTHROUGH.md) · [SCREENS.md](SCREENS.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md) · [USER-STORIES-PROMPT.md](USER-STORIES-PROMPT.md) · [stories](stories/README.md) · [PEER_SPEC.md](PEER_SPEC.md) |
+| Companions | [WALKTHROUGH.md](WALKTHROUGH.md) · [SCREENS.md](SCREENS.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md) · [USER-STORIES-PROMPT.md](USER-STORIES-PROMPT.md) · [stories](stories/README.md) · [PEER_SPEC.md](PEER_SPEC.md) · [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) |
 | Screen design | [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea), approved by the owner (VD-42). The canvas is private to its owner |
 
 ## 1. Summary
@@ -110,7 +110,7 @@ overwrites one of two concurrent edits.
   6-digit code, and everyone with access to the entry sees the same one. After the password is copied, the app offers the code as the next copy.
 - **Layout.** The app draws its own sidebar, toolbar and cards, so the Mac layout is the same from macOS 13 to 26.
   The approved design is the canvas [Krypton app designs](https://claude.ai/artifact/P2TSqFk4GARYvpNumXEBKh#page-decea906bdea) (VD-42). [SCREENS.md](SCREENS.md) lists its 54 screens for iPhone, iPad, Mac and Windows.
-- **Joining.** An existing device shows a QR code, with the same code as text for a PC without a camera. The code has about
+- **Joining.** An existing device shows a QR code, with the same code as text for a PC without a camera. The code has
   28 characters and holds no address (see [The joining code](#the-joining-code)). The user then approves the new device on the existing one, which sends it the group key.
 - **Joining once.** A new device pairs by code with one device. The signed member list then spreads like any other
   record, so the other devices accept it without further codes. Twenty devices need 19 pairings instead of 190.
@@ -159,7 +159,7 @@ These steps apply to each group. [WALKTHROUGH.md](WALKTHROUGH.md) shows this and
 
 **The code is all that the new device needs.** It can be scanned, read out or sent as text, and it works on any network.
 
-Table 3. The code has 21 bytes, which are about 28 characters in base58 (proposed).
+Table 3. The code has 21 bytes, which are 28 characters in base58 (proposed).
 
 | Content | Bytes | Purpose |
 |---|---|---|
@@ -168,9 +168,9 @@ Table 3. The code has 21 bytes, which are about 28 characters in base58 (propose
 | Single-use secret | 16 | 128 random bits, valid for one join and a limited time |
 | Checksum | 2 | Detects typing errors before any connection |
 
-1. The inviting device derives a temporary relay address from the secret and waits there. On the local network it also announces a tag derived from the secret.
+1. The inviting device derives a temporary relay address from the secret and waits there. On the local network it also announces a tag derived from the secret and a random value.
 2. The new device derives the same address and tag, and tries both ways at the same time.
-3. The two devices exchange their *device records*: network key, address inside the group's network, relay region and current internet addresses. The records are
+3. The two devices exchange their *device records*: network key, discovery key (which `tsnet` makes at each start), address inside the group's network, relay regions and current internet addresses. The records are
    encrypted and authenticated with keys derived from the secret, so the relay cannot read or replace them.
 4. Each device gives the record of the other to its own `tsnet` node, which then opens the connection. Until approval, the new device reaches only the joining service of the inviting one.
 5. The joining steps run over that connection: proof of the secret, six-digit number, approval, and only then the group key and the member list.
@@ -203,8 +203,8 @@ exchange before hole punching.
 
 **A device that the other side has not learned of yet.** `tsnet` ignores connections from unknown network keys. A device that joined through A may meet B before B has
 heard of it. Each device therefore also listens at a *contact address*, a relay address derived from the session part of the group key and its device identifier.
-The unknown device leaves the signed addition to the member list and its device record there, encrypted with a key derived from the group key. B checks the
-signature, adds the device, and the connection can open. A changed network key is announced in the same way.
+The unknown device leaves the signed addition to the member list and its device record there, sealed with a key derived from the session part of the group key. B checks the
+signature, adds the device, and the connection can open. A changed network key is announced in the same way. The exact rules are in [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md).
 
 **The relays come from Tailscale's public list** (VD-25), <https://controlplane.tailscale.com/derpmap/default> [T2]. On 2026-12-28 it named 27 regions with
 93 relays. The project runs no server of its own.
@@ -213,7 +213,7 @@ signature, adds the device, and the connection can open. A changed network key i
 - *Region of a group.* The first device measures the response times and chooses the three nearest regions. The signed member list holds them in order, so
   that all devices of the group meet in the same place. The administering device can change them.
 - *Failure.* A device uses the first region that it can reach, and tries the earlier ones again at intervals. If a region leaves the list,
-  the next one is used. If all three are gone, the devices compute the same replacement from the group key.
+  its place is filled in an order that all devices compute from the session part of the group key, also when all three are gone. Each device keeps its contact address connected in each of its three regions that it can reach.
 - *Joining.* The code names the region, so both devices use the same one even if their copies of the list differ in others.
 - *Limits.* The relays accept or refuse clients by Tailscale's rules, may limit the rate, and give this project no guarantee.
   Permission for other apps is not documented (GAP-36). The address of the list can be changed for each group, so a move to

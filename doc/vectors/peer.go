@@ -198,7 +198,13 @@ func generate() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	doc := document{Spec: specPath, Version: specVersion, Vectors: make([]vector, 0, len(vs))}
+	return encode(specPath, specVersion, vs)
+}
+
+// encode returns the JSON document of computed vectors, indented by two spaces,
+// with a final newline.
+func encode(spec string, version int, vs []computed) ([]byte, error) {
+	doc := document{Spec: spec, Version: version, Vectors: make([]vector, 0, len(vs))}
 	for _, c := range vs {
 		v := vector{Name: c.def.name, Output: hex.EncodeToString(c.output)}
 		for i, in := range c.inputs {
@@ -215,8 +221,12 @@ func generate() ([]byte, error) {
 
 // build resolves the inputs of every definition, in order, and computes it.
 func build() ([]computed, error) {
+	return buildFrom(definitions())
+}
+
+// buildFrom resolves the inputs of the definitions, in order, and computes each.
+func buildFrom(defs []definition) ([]computed, error) {
 	outputs := make(map[string][]byte)
-	defs := definitions()
 	out := make([]computed, 0, len(defs))
 	for _, d := range defs {
 		in := make([][]byte, len(d.sources))
@@ -428,7 +438,13 @@ func info(label string, context []byte) []byte {
 
 // derive is the key derivation of PEER_SPEC.md, section 4.1.
 func derive(secret []byte, label string) ([]byte, error) {
-	out, err := hkdf.Key(sha256.New, secret, nil, string(info(label, nil)), symmetricKeyLen)
+	return deriveWith(secret, label, nil)
+}
+
+// deriveWith is derive with a context: the key is 32 bytes long and the info is
+// info(label, context).
+func deriveWith(secret []byte, label string, context []byte) ([]byte, error) {
+	out, err := hkdf.Key(sha256.New, secret, nil, string(info(label, context)), symmetricKeyLen)
 	if err != nil {
 		return nil, fmt.Errorf("derive %s: %w", label, err)
 	}

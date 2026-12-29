@@ -7,7 +7,7 @@
 | Date | 2026-12-29 |
 | Story | KR-022, reviewed under KR-025 |
 | Test vectors | `doc/vectors/peer.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file |
-| Not included | Joining, membership, removal and recovery: KR-023, in `PEER_GROUPS_SPEC.md`. Relays and addresses: KR-024, in `PEER_NETWORK_SPEC.md`. Neither file exists yet |
+| Not included | Joining, membership, removal and recovery: KR-023, in `PEER_GROUPS_SPEC.md`, which does not exist yet. Relays and addresses: in the draft `PEER_NETWORK_SPEC.md` |
 
 ## 0. Scope, status and conventions
 
@@ -225,7 +225,7 @@ Each rule below applies in both directions of dialling.
 
 **P-34** The removed device sends its first `PROOF` under the newest key number it holds, as in any session. It cannot prove a newer number, because no new key is wrapped for it. The informed device ignores this proof (P-33).
 
-**P-35** The notice does not depend on the proof of the removed device. The informed device may already have erased the old session part (Q-24), and the notice must still arrive (KR-038). TLS keeps the order of messages in one direction, so the notice always arrives after the first `PROOF` of the informed device. The notice is safe to send for three reasons: it is signed by the group signing key, it goes only to the holder of the removed device's transport key, and it reveals only the removal.
+**P-35** The notice does not depend on the proof of the removed device. The informed device may already have erased the old session part (Q-24), and the notice must still arrive (KR-038); P-40 sets the limit that applies after the erasure. TLS keeps the order of messages in one direction, so the notice always arrives after the first `PROOF` of the informed device. The notice is safe to send for three reasons: it is signed by the group signing key, it goes only to the holder of the removed device's transport key, and it reveals only the removal.
 
 **P-36** Obligation for KR-023: the signed removal contains no key, no member list and no name. The text of KR-023 states how a removed device checks the signature after a handover that it has not seen.
 
@@ -235,7 +235,7 @@ Each rule below applies in both directions of dialling.
 
 **P-39** If neither device knows of the removal, the session is an ordinary one (GAP-31).
 
-**P-40** Open point for KR-024 and KR-143. The network layer must let a removed device reach this notice, either directly or through the introduction of KR-144. KR-143 criterion 3 refuses connections from devices taken off the list, so the two stories conflict on this point. This document does not decide it.
+**P-40** A removed device is never given to a `tsnet` node (KR-143 criterion 3). It gets the signed removal as the answer to an introduction at the contact address of the old key, as `PEER_NETWORK_SPEC.md` section 4 sets out. This works only while the informed device keeps the old session part (Q-24). Section 3.6 still applies to a session over another connection, or to one that is open when the removal arrives.
 
 ### 3.7 Closing
 
@@ -494,7 +494,7 @@ Table 10. Error codes.
 ### 8.3 Open points not decided here
 
 - A device that never returns keeps its old session part until all remaining devices confirm (Q-24). No rule here ends that wait (section 9, item 1 of SECURITY-BULLETIN.md).
-- Whether a removed device can reach the notice, which is P-40.
+- A removed device gets the notice only while the informed device keeps the old session part. After Q-24 erases it, the device gets no notice and is simply not reachable (P-40). KR-038 criterion 2 must state this limit.
 - When stage 2 ends. KR-023 decides this.
 
 ## 9. Assumptions not verified
@@ -566,6 +566,6 @@ Checks against related stories:
 
 - **KR-023 criterion 3.** A remaining device with an older kept key gets an `old-key` session. It receives only the member list and the wrapped keys (P-25, Table 3, Table 7).
 - **KR-030 criteria 2 to 4.** Different group keys give `WRONG_GROUP_KEY` (4), which differs from `WRONG_DEVICE_KEY` (3). Replayed proofs fail (5.3). A peer whose first message is not `PROOF` gets `MESSAGE_OUT_OF_ORDER` (6) (P-27). A peer that sends nothing gets `TIMED_OUT` after 10 s (P-31).
-- **KR-038 criteria 2 to 4.** A removed device gets the notice even when its old key has been erased elsewhere (P-32, P-34, P-35). A device that has not learned of the removal accepts it (P-39). After it has met an informed device, it refuses the removed device (`removal-notice`, P-25).
+- **KR-038 criteria 2 to 4.** A removed device gets the notice even when its old key has been erased elsewhere (P-32, P-34, P-35), as long as the informed device keeps the old session part (P-40). A device that has not learned of the removal accepts it (P-39). After it has met an informed device, it refuses the removed device (`removal-notice`, P-25).
 - **KR-039 criterion 4.** A device that was offline during two changes gets an `old-key` session under the number it kept, and receives its new keys (Table 8, case 3). A locked device uses the new session part at once (P-26, P-55).
 - **KR-038 criterion 2, order.** The story asks that the signed removal be sent first. P-27 requires that the first message of each side be `PROOF`, so the notice follows the first `PROOF` immediately (P-32). This is a conflict in the stories, recorded here.

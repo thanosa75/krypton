@@ -1,7 +1,7 @@
 # Decisions
 
 Status: **no question blocks the start of work**, 2026-12-28. The user stories rest on assumptions that the owner has not confirmed (section 6). Section 0 holds the owner's decisions. Sections 1 and 3 hold working
-defaults, adopted on 2026-12-28 (VD-45 on 2026-12-29) because the owner asked for the gaps to be closed. The owner has not confirmed each one and can change any of them by number.
+defaults, adopted on 2026-12-28 (VD-45 and VD-46 on 2026-12-29) because the owner asked for the gaps to be closed. The owner has not confirmed each one and can change any of them by number.
 Section 2 lists what only the owner can do.
 In all documents, "v1" means the first release (Mac and Windows) and the second release (iPhone and iPad) together.
 
@@ -69,7 +69,7 @@ These do not prevent user stories from being written. Each is needed before the 
 | VD-17 | May a device carry vaults its owner cannot open? | Not in v1; only devices of a vault's members carry it | Simpler, and hides activity in personal vaults. Consequence: a person with only a phone and tablet must open both to sync a personal vault. |
 | VD-18 | When is old history deleted? | Not in the first release. If phase 6 needs it on iPhone, an absent device stops holding back the cleanup after 90 days. On return it receives a fresh copy, and its unsent edits are merged | At the capacity target, signatures need about 165 MB, which a Mac or PC can store. Deletion rules add risk to the sync code. |
 | VD-19 | How do devices get a new group key after a removal? | Automatically, with an optional new scan | Scanning up to 20 devices after each removal is laborious. A scan adds protection that does not depend on public-key algorithms. |
-| VD-23 | What does the joining code contain? | Version, relay region, 128-bit single-use secret and checksum: 21 bytes, about 28 characters in base58, as QR and text | The secret is sufficient for a single-use code. Addresses and network keys are exchanged afterwards, protected by keys derived from it, so the code stays short and holds no private key. A longer word-based code would be easier to read aloud but adds a word list and no needed strength. |
+| VD-23 | What does the joining code contain? | Version, relay region, 128-bit single-use secret and checksum: 21 bytes, 28 characters in base58, as QR and text | The secret is sufficient for a single-use code. Addresses and network keys are exchanged afterwards, protected by keys derived from it, so the code stays short and holds no private key. A longer word-based code would be easier to read aloud but adds a word list and no needed strength. |
 | VD-24 | Which value is current after independent edits to one field? | The latest timestamp; the others are kept and flagged | Discarding older values is simpler, but a wrong clock could then lose a valid password. |
 | VD-26 | When are direct connections built? | They come with `tsnet` in phase 2. No release depends on a direct path opening | The relay is needed in every case, because hole punching does not always succeed. Records are small. |
 | VD-27 | Should the relay store records for offline devices? | Not in v1 | One Mac or PC left on gives the same result. Storage adds quotas, deletion rules and more metadata on the server. |
@@ -77,6 +77,7 @@ These do not prevent user stories from being written. Each is needed before the 
 | VD-30 | Is there a group key pair as well as the shared group key? | Yes, for administration only, held by the administering device | It proves who may change the group. The recovery kit has its own key (VD-41). |
 | VD-38 | What is a set of people called? | "Group", with a name chosen by the user | "Family" does not fit an office. "Vault" is already the name of a container inside it. |
 | VD-45 | Formats, limits and key labels of `peer` | Those of [PEER_SPEC.md](PEER_SPEC.md), version 1, a draft until KR-025. Among them: messages of at most 65,536 bytes; certificates of at most 8,192 bytes; 10 s for the handshake and 10 s for the proofs; the session part of the group key as input for everything that a locked device must derive; a second proof under the older key number when one device missed a key change (Q-24); and a signed removal that is sent to a removed device without evaluating its group key proof, because the old key may already be erased. | No document gave these values and rules; they are proposed. Not verified, because the trials are deferred (VD-44): that the system key stores return 32-byte secrets while a group is locked (KR-002), and that the session works between a Mac and a PC over `tsnet` (KR-007). Storage and connection are behind interfaces of the caller, so either can change. |
+| VD-46 | How do devices find and reach each other? | The formats and values of [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md), version 1, a draft until KR-025. Among them: a random network key for each group and key number, with a second node during a key change; one sealed message format for device records through the relay and on the local network; service type `_krypton-peer._tcp` with a random host name; three regions for each device, filled up in an order derived from the session part; a wait after a refusal of 1 s doubled to 5 min, plus 0% to 20%; 256 KiB/s in any 10 s; no app name; the list <https://tailcat.dev/derpmap.json> as the named alternative if the relays refuse the app, never switched to automatically; a removed device gets its notice only through the contact address of the old key. | No document gave these; they are proposed. Not verified, because the trials are deferred (VD-44): local discovery (KR-006), the requests of `tsnet` to its control server (KR-007), the behaviour of the public relays (KR-008). The choices are behind settings or the interface around `tsnet`. |
 
 ## 4. What stays in esync
 
@@ -91,7 +92,7 @@ The file-transfer library was goal 1 of the plan up to version 0.14 and phase 1 
 
 1. Confirm or change the assumptions in section 6. The user stories are written ([stories/README.md](stories/README.md)).
 2. Run phase 0 and add its results here.
-3. Write the detailed `peer` and `replica` specifications (message formats, key schedule, test vectors) for review before coding them. The draft for `peer` is [PEER_SPEC.md](PEER_SPEC.md).
+3. Write the detailed `peer` and `replica` specifications (message formats, key schedule, test vectors) for review before coding them. The draft for `peer` is [PEER_SPEC.md](PEER_SPEC.md), and its network part (addresses, relay regions, paths and relays) is [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md).
 
 ## 6. Assumptions that wait for the owner
 

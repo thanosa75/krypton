@@ -18,7 +18,10 @@ The push gate and CI are in place. The first module, `sync/`, and the vector gen
 | 9 | Fill `INTEGRATION_RE` with the first integration test | First such test |
 | 12 | Draw both receiving key pairs (Q-30) and the two parts of the group key in `doc/diagrams/vault-keys.mmd`, and render the PNG again. [PEER_SPEC.md](PEER_SPEC.md) already has two pairs | KR-027 |
 | 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
-| 15 | Decide how a removed device still reaches the notice of its removal. KR-038 requires the notice, but KR-143 criterion 3 refuses connections of devices taken off the list. [PEER_SPEC.md](PEER_SPEC.md) section 3.6 names the open point | KR-024, KR-143 |
+| 16 | After all remaining devices have confirmed a new key, a removed device can no longer get the notice, so its app does not learn that it should delete its data. KR-038 criterion 2 needs this limit in its text, or the group must keep a notice address longer than Q-24 allows. [PEER_SPEC.md](PEER_SPEC.md) P-40 names the limit | KR-038 |
+| 17 | Check the list of requests to the control server, the discovery key and the use of several regions against the pinned `tsnet` version. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) was written without reading that source | KR-143 |
+| 18 | Decide whether NET-15 names the local router (port mapping) and multicast (local discovery) as allowed destinations. Its text allows only the group and the relay list | KR-025 |
+| 19 | KR-049 criterion 1 expects a time in the specification within which a direct path must answer. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) gives none, because `tsnet` chooses the path (N-40). Decide at the review of KR-025 whether to add a value or reword the criterion | KR-049 |
 
 ## Dark factory
 
