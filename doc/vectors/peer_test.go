@@ -229,6 +229,13 @@ func TestFlippedByteChangesOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkFlippedBytes(t, vs)
+}
+
+// checkFlippedBytes changes one byte of every input of the vectors and checks
+// that each output changes or that its computation fails.
+func checkFlippedBytes(t *testing.T, vs []computed) {
+	t.Helper()
 	for _, c := range vs {
 		for i := range c.inputs {
 			for _, pos := range flipPositions(len(c.inputs[i])) {
