@@ -127,7 +127,9 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 - **Later verifications.** After the first verification the verifiers get the open findings and the difference since the commit they last read, also after a
   conflict or a failed check on GitHub. A fault outside the corrections that the first verification missed is therefore not searched for again. A new
   plan is verified in full.
-- **Merges.** One ticket at a time is in publish and checks, so each is tested on top of the one merged before it. The repository does not allow GitHub's
+- **Merges.** Tickets work in parallel, but only one at a time has the turn to merge, a lock in the state folder. With its turn, a ticket takes in `develop`,
+  corrects conflicts in shared files such as CHANGELOG.md, runs the checks and merges. It keeps the turn when it goes back to implement for this, so the
+  factory merges nothing in between. The turn ends with the merge, when the ticket needs a decision, or when its process ends. The repository does not allow GitHub's
   auto-merge, so the runner merges when the checks pass, and only the commit that was checked.
 - **After the merge.** The runner closes the issue of the ticket, unless a manual check is left, and deletes the branch `factory/KR-nnn` on GitHub and here. A branch with
   commits that were not merged is kept, and the `MERGED` nudge names whatever could not be tidied. An aborted run keeps its branch and its open issue.

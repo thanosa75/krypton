@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -374,6 +375,32 @@ class Rules(unittest.TestCase):
         finally:
             f.online = old
 
+    def test_a_ticket_keeps_its_turn_until_it_is_merged_or_needs_a_decision(self):
+        class Fake(f.Runner):
+            def __init__(self):
+                self.state, self.merge_turn, self.tree, self.said, self.behind_base = {"ticket": "KR-001", "branch": "b", "pr": {"number": 1}}, None, home, [], 1
+
+            def emit(self, kind, **e):
+                self.said.append(e.get("text", kind))
+
+            def git(self, *a, **kw):
+                return subprocess.CompletedProcess(a, self.behind_base if a[0] == "merge-base" else 1 if a[0] == "push" else 0,
+                                                   "AGENTS.md\n" if "--diff-filter=U" in a else "", "pre-push: gate failed")
+
+            def judge(self, *a):
+                pass
+
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(f, "HOME", Path(d)), unittest.mock.patch.object(f, "fetch"):
+            home = Path(d)
+            t, free = Fake(), lambda: bool((lock := f.try_lock(home / "merge.lock")) and (lock.close() or True))
+            self.assertEqual((t.do_publish(), free()), ("implement", False), "a conflict")
+            self.assertEqual((home / "merge.lock").read_text(), "KR-001")
+            t.behind_base = 0
+            self.assertEqual((t.do_publish(), free()), ("implement", False), "a failed gate")
+            self.assertEqual(sum("turn to merge" in x for x in t.said), 1)
+            t.end_turn()
+            self.assertTrue(free())
+
     def test_agents_start_through_rtk_where_it_is_installed(self):
         old = f.shutil.which
         try:
@@ -501,6 +528,14 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(one["ladder"]["implementer-one"]["model"], "sonnet")  # its verifiers rejected twice
         self.assertNotIn("implementer-two", {k for k, r in one["ladder"].items() if r["model"] != "haiku"})  # nobody rejected its work
         self.assertIn(("CI", False), [(v["judge"], v["approved"]) for v in two["verdicts"]])
+
+        turns = []  # nobody else gets the turn between a ticket's first turn and its merge, although a check of KR-002 failed on GitHub
+        for run in ("KR-001", "KR-002"):
+            log = f.read_events(self.w / "home/runs" / run / "events.jsonl")[0]
+            starts = [e["t"] for e in log if "turn to merge" in e.get("text", "")]
+            self.assertEqual(len(starts), 1)
+            turns.append((starts[0], next(e["t"] for e in log if e.get("text") == "All checks passed; merging")))
+        self.assertLess(min(turns)[1], max(turns)[0])
 
         show = lambda path: subprocess.run(["git", "show", f"develop:{path}"], cwd=self.w / "origin.git", text=True, capture_output=True).stdout
         self.assertIn("KR-001 by sonnet", show("doc/kr-001.md"))
