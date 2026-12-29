@@ -183,7 +183,7 @@ Table 3. Session kinds.
 | Kind | Condition | May carry |
 |---|---|---|
 | `normal` | Both sides have the same newest key number, and both proofs are valid | Stages 1 to 4 (3.5) |
-| `old-key` | One side has a newer key number, and both sides have proved the older number (5.2) | Stage 1, then `REMOVAL_NOTICE` and types 0x11 to 0x1f only. `CLOCK_REQUEST`, `CLOCK_RESPONSE` and `DATA` are `MESSAGE_OUT_OF_ORDER`. Types 0x11 to 0x1f are defined in `PEER_GROUPS_SPEC.md`, which allows only 0x11 to 0x14 here (G-24, G-48) |
+| `old-key` | One side has a newer key number, and both sides have proved the older number (5.2) | Stage 1, then `REMOVAL_NOTICE` and types 0x11 to 0x14 only. `CLOCK_REQUEST`, `CLOCK_RESPONSE` and `DATA` are `MESSAGE_OUT_OF_ORDER`. `PEER_GROUPS_SPEC.md` defines the types 0x11 to 0x14 (G-24, G-48) |
 | `removal-notice` | The identifier of the other side is in `removed` | Only what section 3.6 says |
 
 **P-26** When an `old-key` exchange ends, both sides close. The device that was behind stores its new keys and opens a new session, which is `normal`. A locked device can do so at once with the new session part (section 4.4).

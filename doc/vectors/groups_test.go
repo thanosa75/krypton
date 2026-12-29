@@ -19,6 +19,7 @@ import (
 var (
 	groupsOnce   = sync.OnceValues(buildGroups)
 	scenarioOnce = sync.OnceValues(newScenario)
+	vectorsOnce  = sync.OnceValues(groupVectors)
 )
 
 // mustGroups returns the valid vectors or stops the test.
@@ -398,38 +399,41 @@ func flipChanges(c computed, i, pos int) bool {
 // the first three bytes of the link digest only.
 func TestGroupFlippedByteChangesOutput(t *testing.T) {
 	for _, c := range mustGroups(t) {
-		for i := range c.inputs {
-			name := c.def.sources[i].name
-			switch {
-			case c.def.name == gvecGroupIdentifier && i == 0:
-				for _, pos := range flipPositions(linkBodyLength) {
-					if !flipChanges(c, i, pos) {
-						t.Errorf("%s: changing body byte %d of the link does not change the output", c.def.name, pos)
+		t.Run(c.def.name, func(t *testing.T) {
+			t.Parallel()
+			for i := range c.inputs {
+				name := c.def.sources[i].name
+				switch {
+				case c.def.name == gvecGroupIdentifier && i == 0:
+					for _, pos := range flipPositions(linkBodyLength) {
+						if !flipChanges(c, i, pos) {
+							t.Errorf("changing body byte %d of the link does not change the output", pos)
+						}
 					}
-				}
-				for _, k := range flipPositions(signatureLength) {
-					if flipChanges(c, i, linkBodyLength+k) {
-						t.Errorf("%s: changing signature byte %d of the link changes the output", c.def.name, linkBodyLength+k)
+					for _, k := range flipPositions(signatureLength) {
+						if flipChanges(c, i, linkBodyLength+k) {
+							t.Errorf("changing signature byte %d of the link changes the output", linkBodyLength+k)
+						}
 					}
-				}
-			case c.def.name == gvecRecoveryKeyNumber && i == 1:
-				for pos := range len(c.inputs[i]) {
-					changes := flipChanges(c, i, pos)
-					if pos < 3 && !changes {
-						t.Errorf("%s: changing byte %d of the link digest does not change the output", c.def.name, pos)
+				case c.def.name == gvecRecoveryKeyNumber && i == 1:
+					for pos := range len(c.inputs[i]) {
+						changes := flipChanges(c, i, pos)
+						if pos < 3 && !changes {
+							t.Errorf("changing byte %d of the link digest does not change the output", pos)
+						}
+						if pos >= 3 && changes {
+							t.Errorf("changing byte %d of the link digest changes the output", pos)
+						}
 					}
-					if pos >= 3 && changes {
-						t.Errorf("%s: changing byte %d of the link digest changes the output", c.def.name, pos)
-					}
-				}
-			default:
-				for _, pos := range flipPositions(len(c.inputs[i])) {
-					if !flipChanges(c, i, pos) {
-						t.Errorf("%s: changing byte %d of input %s does not change the output", c.def.name, pos, name)
+				default:
+					for _, pos := range flipPositions(len(c.inputs[i])) {
+						if !flipChanges(c, i, pos) {
+							t.Errorf("changing byte %d of input %s does not change the output", pos, name)
+						}
 					}
 				}
 			}
-		}
+		})
 	}
 }
 
@@ -883,10 +887,8 @@ func TestGroupFrameHeaders(t *testing.T) {
 
 // TestGroupGenerateIsDeterministic checks that two runs give the same bytes and the same JSON.
 func TestGroupGenerateIsDeterministic(t *testing.T) {
-	a, err := buildGroups()
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	a := mustGroups(t)
 	b, err := buildGroups()
 	if err != nil {
 		t.Fatal(err)
@@ -900,7 +902,7 @@ func TestGroupGenerateIsDeterministic(t *testing.T) {
 		}
 	}
 
-	va, err := groupVectors()
+	va, err := vectorsOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,7 +929,7 @@ func TestGroupGenerateIsDeterministic(t *testing.T) {
 // TestGroupInputsReferToEarlierVectors checks that each input is either hex or a reference to an
 // earlier vector, never both, and that every vector has the name of section 17 in the order given.
 func TestGroupInputsReferToEarlierVectors(t *testing.T) {
-	vs, err := groupVectors()
+	vs, err := vectorsOnce()
 	if err != nil {
 		t.Fatal(err)
 	}

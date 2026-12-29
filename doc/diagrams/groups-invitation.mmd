@@ -33,8 +33,9 @@ stateDiagram-v2
   Approved --> Ready : JOIN_READY
   Ready --> NotCompleted : lost before JOIN_PACKAGE
   Ready --> PackageSent : JOIN_PACKAGE
-  PackageSent --> NotCompleted : lost before JOIN_DONE
-  PackageSent --> Member : JOIN_DONE, all stored
+  PackageSent --> NotCompleted : lost before the package is stored
+  PackageSent --> Member : package stored, JOIN_DONE received
+  PackageSent --> Member : package stored, JOIN_DONE lost, confirmed in the first normal session
   NotCompleted --> Removed : administrator removes entry
   Member --> [*]
   Removed --> [*]

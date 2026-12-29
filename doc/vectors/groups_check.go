@@ -1489,7 +1489,7 @@ type frameRule struct {
 	min, max int
 }
 
-// frameRules gives the payload rule of each frame type of section 13 and PEER_SPEC.
+// frameRules gives the payload rule of each frame type of sections 11 and 12.
 var frameRules = map[frameType]frameRule{
 	frameRemovalNotice:  {exact: -1, min: removalNoticeSignedLength + 1, max: maxRemovalPayload},
 	frameListState:      {exact: listStateLength},

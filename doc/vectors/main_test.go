@@ -30,18 +30,20 @@ func TestCommittedFilesMatchGenerator(t *testing.T) {
 func TestRunWritesFile(t *testing.T) {
 	for _, o := range outputs() {
 		path := filepath.Join(t.TempDir(), o.path)
-		if err := run(output{path: path, generate: o.generate}); err != nil {
+		var want []byte
+		generate := func() ([]byte, error) {
+			data, err := o.generate()
+			want = bytes.Clone(data)
+			return data, err
+		}
+		if err := run(output{path: path, generate: generate}); err != nil {
 			t.Fatal(err)
 		}
 		got, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := o.generate()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
+		if len(want) == 0 || !bytes.Equal(got, want) {
 			t.Errorf("the file %s written by run differs from generate", o.path)
 		}
 	}

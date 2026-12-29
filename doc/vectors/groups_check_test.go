@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -246,10 +248,59 @@ func (w *testWorld) must(b []byte, err error) []byte {
 	return b
 }
 
+// made remembers signatures, sealed keys and public keys that a testWorld made.
+// All of them depend on their inputs alone, so the memo changes no result. It
+// keeps repeated runs under the race detector short.
+var made sync.Map
+
+// once returns a copy of the bytes that build returned for the same inputs.
+func (w *testWorld) once(build func() ([]byte, error), inputs ...[]byte) []byte {
+	w.t.Helper()
+	h := sha256.New()
+	for _, in := range inputs {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(in))))
+		h.Write(in)
+	}
+	key := string(h.Sum(nil))
+	if out, ok := made.Load(key); ok {
+		if b, ok := out.([]byte); ok {
+			return bytes.Clone(b)
+		}
+	}
+	out := w.must(build())
+	made.Store(key, bytes.Clone(out))
+	return out
+}
+
 func (w *testWorld) sign(seed []byte, label string, encode func() ([]byte, error)) []byte {
 	w.t.Helper()
-	return w.must(signObject(seed, label, w.must(encode())))
+	body := w.must(encode())
+	return w.once(func() ([]byte, error) { return signObject(seed, label, body) }, []byte("sign"), seed, []byte(label), body)
 }
+
+func (w *testWorld) signingPublic(seed []byte) []byte {
+	w.t.Helper()
+	return w.once(func() ([]byte, error) { return transportPublicKey(seed) }, []byte("signing key"), seed)
+}
+
+// extraDevices returns the devices D and E, which the scenario does not have.
+var extraDevices = sync.OnceValues(func() (map[string]testDevice, error) {
+	s, err := scenarioOnce()
+	if err != nil {
+		return nil, err
+	}
+	devices := map[string]testDevice{}
+	for name, person := range map[string][]byte{"D": s.person2, "E": s.person1} {
+		b := name[0]
+		d, err := newTestDevice("Device "+name, person, pattern(b, seedLength), pattern(b+8, seedLength),
+			pattern(b+16, seedLength), pattern(b+24, seedLength))
+		if err != nil {
+			return nil, err
+		}
+		devices[name] = d
+	}
+	return devices, nil
+})
 
 func (w *testWorld) appendLink(seed []byte, l link) {
 	w.t.Helper()
@@ -284,15 +335,11 @@ func newTestWorld(t *testing.T) *testWorld {
 		groupSeed: s.groupSeed0, recoverySeed: s.recoverySeed0,
 		groupKeys: map[uint32][]byte{1: s.groupKey1}, vaultKeys: map[uint32][]byte{1: s.vaultKey1},
 	}
-	for name, person := range map[string][]byte{"D": s.person2, "E": s.person1} {
-		b := name[0]
-		d, err := newTestDevice("Device "+name, person, pattern(b, seedLength), pattern(b+8, seedLength),
-			pattern(b+16, seedLength), pattern(b+24, seedLength))
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.devices[name] = d
+	extra, err := extraDevices()
+	if err != nil {
+		t.Fatal(err)
 	}
+	maps.Copy(w.devices, extra)
 	w.appendLink(s.groupSeed0, s.create)
 	w.base = s.base
 	var entries []deviceEntry
@@ -316,8 +363,10 @@ func (w *testWorld) message(kind uint8, number uint32, to testDevice) []byte {
 		label, plain = labelDeliverGroupKey, w.groupKeys[number]
 		vault = zeros(vaultLength)
 	}
-	sealed := w.must(deliverKey(label, seed, w.s.mlkemRandom, w.s.x25519Ephemeral, to.id,
-		binary.BigEndian.AppendUint32(nil, number), plain))
+	numberBytes := binary.BigEndian.AppendUint32(nil, number)
+	sealed := w.once(func() ([]byte, error) {
+		return deliverKey(label, seed, w.s.mlkemRandom, w.s.x25519Ephemeral, to.id, numberBytes, plain)
+	}, []byte("seal"), []byte(label), seed, to.id, numberBytes, plain)
 	m := keyMessage{
 		Group: w.chain[0].digest, LinkDigest: w.chain.last().digest, Kind: kind, Vault: vault, KeyNumber: number,
 		Recipient: to.id, SignerKind: signerKindGroup, SignerDevice: w.chain.last().AdminID, Sealed: sealed,
@@ -363,13 +412,20 @@ func (w *testWorld) keyChange() {
 // remove removes B, and at the second removal E.
 func (w *testWorld) remove() {
 	w.t.Helper()
-	d := w.devices[[]string{"B", "E"}[w.removals]]
+	name := []string{"B", "E"}[w.removals]
 	w.removals++
+	w.strike(name)
+	w.keyChange()
+}
+
+// strike moves a device to the removed list, without new keys.
+func (w *testWorld) strike(name string) {
+	w.t.Helper()
+	d := w.devices[name]
 	w.base.Devices = slices.DeleteFunc(slices.Clone(w.base.Devices), func(e deviceEntry) bool { return bytes.Equal(e.Device, d.id) })
 	w.base.Removed = sortedBy(append(slices.Clone(w.base.Removed),
 		removedDevice{Device: d.id, Person: d.person, RecordKey: d.record, LastRecord: 7}),
 		func(r removedDevice) []byte { return r.Device })
-	w.keyChange()
 }
 
 // nextLink prepares a link with a new group signing key.
@@ -380,7 +436,7 @@ func (w *testWorld) nextLink(kind uint8, admin []byte) link {
 	l := w.chain.last().link
 	l.Kind, l.GroupID, l.PrevDigest, l.Serial = kind, w.chain[0].digest, w.chain.last().digest, l.Serial+1
 	l.LastKeyNumber, l.AdminID = w.base.KeyNumber, admin
-	l.GroupSigningPublic = w.must(transportPublicKey(w.groupSeed))
+	l.GroupSigningPublic = w.signingPublic(w.groupSeed)
 	return l
 }
 
@@ -399,15 +455,23 @@ func (w *testWorld) handover() {
 	w.messages = append(w.messages, w.message(keyKindSessionPart, n, to), w.message(keyKindGroupKey, n, to))
 }
 
-// recover writes a recovery link with a new kit, and new keys.
+// recover is a recovery by the device that already is the administrator.
 func (w *testWorld) recover() {
 	w.t.Helper()
-	l := w.nextLink(linkKindRecovery, w.chain.last().AdminID)
+	w.recoverBy(w.chain.last().AdminID)
+}
+
+// recoverBy writes a recovery link with a new kit, and new keys. The device
+// becomes the administrator.
+func (w *testWorld) recoverBy(admin []byte) {
+	w.t.Helper()
+	l := w.nextLink(linkKindRecovery, admin)
 	l.RecoveryNumber++
 	secret := pattern(0x50+w.secrets, recoverySecretLength)
 	signing := w.must(recoverySigningSeed(secret))
-	l.RecoverySigningPublic = w.must(transportPublicKey(signing))
-	l.RecoveryReceivingPublic = w.must(hpkePublicKey(w.must(recoveryReceivingSeed(secret))))
+	receiving := w.must(recoveryReceivingSeed(secret))
+	l.RecoverySigningPublic = w.signingPublic(signing)
+	l.RecoveryReceivingPublic = w.once(func() ([]byte, error) { return hpkePublicKey(receiving) }, []byte("receiving key"), receiving)
 	w.appendLink(w.recoverySeed, l)
 	w.recoverySeed = signing
 	w.base.LinkDigest = w.chain.last().digest
@@ -419,14 +483,19 @@ func (w *testWorld) recover() {
 	w.newKeys(number)
 }
 
-func (w *testWorld) confirmation(name string, b *signedBase) *confirmation {
+func (w *testWorld) signedConfirmation(name string, b *signedBase) []byte {
 	w.t.Helper()
 	d := w.devices[name]
 	c := confirmation{
 		Group: w.chain[0].digest, Device: d.id, LinkDigest: w.chain.last().digest,
 		BaseVersion: b.Version, BaseDigest: b.digest, KeyNumber: b.KeyNumber,
 	}
-	got, err := checkConfirmation(w.chain, b.Devices, w.sign(d.transportSeed, labelSignConfirmation, c.encode))
+	return w.sign(d.transportSeed, labelSignConfirmation, c.encode)
+}
+
+func (w *testWorld) confirmation(name string, b *signedBase) *confirmation {
+	w.t.Helper()
+	got, err := checkConfirmation(w.chain, b.Devices, w.signedConfirmation(name, b))
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -434,7 +503,8 @@ func (w *testWorld) confirmation(name string, b *signedBase) *confirmation {
 }
 
 // checkOfflineDevice gives C everything that the holders keep, and checks that C
-// gets the chain, the base, the current keys and only read-only older keys.
+// gets the chain, the base, the current keys, and as read-only keys every older
+// group key and vault key that was made while C was offline.
 func (w *testWorld) checkOfflineDevice(heldCheck, newBase []byte) []*signedKeyMessage {
 	t := w.t
 	t.Helper()
@@ -448,6 +518,7 @@ func (w *testWorld) checkOfflineDevice(heldCheck, newBase []byte) []*signedKeyMe
 	me := w.devices["C"]
 	var current []*signedKeyMessage
 	vaultSeen := false
+	older := map[uint8]map[uint32][]byte{keyKindGroupKey: {}, keyKindVaultKey: {}}
 	for _, raw := range w.messages {
 		m, readOnly, err := checkKeyMessage(got, b, b.Devices, me.id, raw)
 		if rule, refused := refusalOf(err); refused {
@@ -480,6 +551,10 @@ func (w *testWorld) checkOfflineDevice(heldCheck, newBase []byte) []*signedKeyMe
 			t.Fatalf("kind %d number %d: read-only is %v", m.Kind, m.KeyNumber, readOnly)
 		}
 		if readOnly {
+			if older[m.Kind] == nil {
+				t.Fatalf("a key of kind %d is read-only", m.Kind)
+			}
+			older[m.Kind][m.KeyNumber] = key
 			continue
 		}
 		switch m.Kind {
@@ -489,6 +564,9 @@ func (w *testWorld) checkOfflineDevice(heldCheck, newBase []byte) []*signedKeyMe
 			err = checkGroupKey(key, w.must(sessionPart(w.groupKeys[b.KeyNumber])))
 		default:
 			vaultSeen = true
+			if !bytes.Equal(key, w.vaultKeys[m.KeyNumber]) {
+				t.Fatalf("vault key %d is another key", m.KeyNumber)
+			}
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -500,6 +578,21 @@ func (w *testWorld) checkOfflineDevice(heldCheck, newBase []byte) []*signedKeyMe
 	}
 	if b.Vaults[0].KeyNumber > 1 && !vaultSeen {
 		t.Fatal("C has no current vault key")
+	}
+	// C held the keys of number 1 before it went offline.
+	for _, want := range []struct {
+		kind    uint8
+		current uint32
+		keys    map[uint32][]byte
+	}{
+		{keyKindGroupKey, b.KeyNumber, w.groupKeys},
+		{keyKindVaultKey, b.Vaults[0].KeyNumber, w.vaultKeys},
+	} {
+		for number, key := range want.keys {
+			if number > 1 && number < want.current && !bytes.Equal(older[want.kind][number], key) {
+				t.Fatalf("C lacks the older key %d of kind %d", number, want.kind)
+			}
+		}
 	}
 	var confirmations []*confirmation
 	for name, d := range w.devices {
@@ -521,13 +614,14 @@ func (w *testWorld) checkOfflineDevice(heldCheck, newBase []byte) []*signedKeyMe
 // change, removal, handover and recovery (G-39).
 func TestOfflineTwoChanges(t *testing.T) {
 	changes := []struct {
-		name string
-		do   func(*testWorld)
+		name    string
+		do      func(*testWorld)
+		newKeys int
 	}{
-		{"key change", (*testWorld).keyChange},
-		{"removal", (*testWorld).remove},
-		{"handover", (*testWorld).handover},
-		{"recovery", (*testWorld).recover},
+		{"key change", (*testWorld).keyChange, 1},
+		{"removal", (*testWorld).remove, 1},
+		{"handover", (*testWorld).handover, 0},
+		{"recovery", (*testWorld).recover, 1},
 	}
 	for _, first := range changes {
 		for _, second := range changes {
@@ -536,6 +630,9 @@ func TestOfflineTwoChanges(t *testing.T) {
 				heldCheck := w.base.KeyCheck
 				first.do(w)
 				second.do(w)
+				if n := 1 + first.newKeys + second.newKeys; len(w.groupKeys) != n || len(w.vaultKeys) != n {
+					t.Fatalf("%d group keys and %d vault keys, want %d", len(w.groupKeys), len(w.vaultKeys), n)
+				}
 				// A personal vault key of another device of C's person stays valid.
 				own, to := w.devices["D"], w.devices["C"]
 				personal := keyMessage{
@@ -790,37 +887,61 @@ func TestAdditionsAnyOrder(t *testing.T) {
 }
 
 // TestRemovedDeviceCannotAdd checks that 20 additions of a removed device have
-// no effect (G-14).
+// no effect, also when the removed device was the administrator (G-14).
 func TestRemovedDeviceCannotAdd(t *testing.T) {
-	w := newTestWorld(t)
-	w.remove()
-	b := w.checkedBase(w.signedBase())
-	removed := w.devices["B"]
+	for _, tc := range []struct {
+		name, removed string
+		change        func(*testWorld)
+	}{
+		{"removal by the administrator", "B", (*testWorld).remove},
+		{"recovery after the loss of the administrator", "A", func(w *testWorld) {
+			w.strike("A")
+			w.recoverBy(w.devices["D"].id)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTestWorld(t)
+			all := additionsBy(w, w.devices[tc.removed])
+			// Before the removal the same additions have an effect.
+			before := w.checkedBase(w.signedBase())
+			if devices, _ := evaluate(before, all); len(devices) != len(before.Devices)+1 {
+				t.Fatalf("%d devices before the removal, want %d", len(devices), len(before.Devices)+1)
+			}
+			tc.change(w)
+			b := w.checkedBase(w.signedBase())
+			devices, results := evaluate(b, all)
+			if !reflect.DeepEqual(devices, b.Devices) || len(results) != 19 {
+				t.Fatalf("%d devices, %d refusals", len(devices), len(results))
+			}
+			for _, rule := range results {
+				if rule != refusalAdditionByRemoved {
+					t.Fatalf("got %s", rule)
+				}
+			}
+		})
+	}
+}
+
+// additionsBy returns 20 additions that the device signed for its own person.
+// The first is a changed entry for a device that the base already holds.
+func additionsBy(w *testWorld, signer testDevice) []*signedAddition {
+	w.t.Helper()
 	var all []*signedAddition
 	for i := range 20 {
 		entry := w.s.outsider.entry()
-		entry.Person, entry.Name = w.s.person2, fmt.Sprintf("New %d", i)
+		entry.Person, entry.Name = signer.person, fmt.Sprintf("New %d", i)
 		if i == 0 {
-			// A changed entry for a device that the base holds.
 			entry = w.devices["C"].entry()
-			entry.Receiving1 = removed.receiving1
+			entry.Receiving1 = signer.receiving1
 		}
-		a := addition{Group: w.chain[0].digest, Signer: removed.id, Entry: entry}
-		parsed, err := parseAddition(w.sign(removed.recordSeed, labelSignAddition, a.encode))
+		a := addition{Group: w.chain[0].digest, Signer: signer.id, Entry: entry}
+		parsed, err := parseAddition(w.sign(signer.recordSeed, labelSignAddition, a.encode))
 		if err != nil {
-			t.Fatal(err)
+			w.t.Fatal(err)
 		}
 		all = append(all, parsed)
 	}
-	devices, results := evaluate(b, all)
-	if !reflect.DeepEqual(devices, b.Devices) || len(results) != 19 {
-		t.Fatalf("%d devices, %d refusals", len(devices), len(results))
-	}
-	for _, rule := range results {
-		if rule != refusalAdditionByRemoved {
-			t.Fatalf("got %s", rule)
-		}
-	}
+	return all
 }
 
 // TestAdditionLimit checks that a device above the 64th is ignored.
@@ -843,30 +964,95 @@ func TestAdditionLimit(t *testing.T) {
 	}
 }
 
-// competingWorlds returns groups that start from one create link and differ later.
-func competingWorlds(t *testing.T) []*testWorld {
+// fork returns a group that starts from the common create link and takes the
+// steps with its own secrets, so that two forks with other secrets compete.
+func fork(t *testing.T, secrets byte, steps ...func(*testWorld)) *testWorld {
 	t.Helper()
-	fork := func(secrets byte, steps ...func(*testWorld)) *testWorld {
-		w := newTestWorld(t)
-		w.secrets = secrets
-		for _, step := range steps {
-			step(w)
-		}
-		return w
+	w := newTestWorld(t)
+	w.secrets = secrets
+	for _, step := range steps {
+		step(w)
 	}
+	return w
+}
+
+// forkWhere is fork with the first secrets for which the digest of the last link suits.
+func forkWhere(t *testing.T, first byte, suits func(digest []byte) bool, steps ...func(*testWorld)) *testWorld {
+	t.Helper()
+	for i := range byte(60) {
+		if w := fork(t, first+i, steps...); suits(w.chain.last().digest) {
+			return w
+		}
+	}
+	t.Fatal("no fork with a suitable digest")
+	return nil
+}
+
+func below(limit []byte) func([]byte) bool {
+	return func(d []byte) bool { return bytes.Compare(d, limit) < 0 }
+}
+
+func above(limit []byte) func([]byte) bool {
+	return func(d []byte) bool { return bytes.Compare(d, limit) > 0 }
+}
+
+// inBand accepts a digest whose first byte is from low to high, so that other
+// forks with a lower and with a higher digest are found after a few attempts.
+func inBand(low, high byte) func([]byte) bool {
+	return func(d []byte) bool { return d[0] >= low && d[0] <= high }
+}
+
+func sameChain(a, b chain) bool { return isPrefix(a, b) && isPrefix(b, a) }
+
+// TestChainChoice checks which chain wins under order rule 1, in both argument orders.
+func TestChainChoice(t *testing.T) {
 	h, r := (*testWorld).handover, (*testWorld).recover
-	return []*testWorld{
-		fork(0), fork(0, h), fork(10, h), fork(0, h, h), fork(20, r), fork(30, r), fork(20, r, h), fork(40, r, r),
+	created := fork(t, 0)
+	handover, recovery := forkWhere(t, 0, inBand(0x40, 0x7f), h), forkWhere(t, 0, inBand(0x40, 0x7f), r)
+	// The same first link again, and one more. A step uses one secret.
+	twoHandovers, recoveryHandover := fork(t, handover.secrets-1, h, h), fork(t, recovery.secrets-1, r, h)
+	first, recovered := handover.chain.last().digest, recovery.chain.last().digest
+	lowerHandover, lowerRecovery := forkWhere(t, 60, below(first), h), forkWhere(t, 60, below(recovered), r)
+	for _, tc := range []struct {
+		name          string
+		winner, loser *testWorld
+		reported      bool
+	}{
+		{"longer chain over its prefix", twoHandovers, handover, false},
+		{"recovery over the chain it continues", recovery, created, false},
+		{"lower digest of two handovers", lowerHandover, handover, true},
+		{"higher digest of two handovers", handover, forkWhere(t, 60, above(first), h), true},
+		{"lower first handover over a longer chain", lowerHandover, twoHandovers, true},
+		{"recovery over two handovers", recovery, twoHandovers, true},
+		{"lower digest of two recoveries", lowerRecovery, recovery, true},
+		{"higher digest of two recoveries", recovery, forkWhere(t, 60, above(recovered), r), true},
+		{"lower recovery over a longer chain", lowerRecovery, recoveryHandover, true},
+		{"second recovery with a higher digest", forkWhere(t, 60, above(recovered), r, r), recovery, true},
+		{"second recovery with a lower digest", forkWhere(t, 60, below(recovered), r, r), recovery, true},
+	} {
+		for _, pair := range [][2]chain{{tc.winner.chain, tc.loser.chain}, {tc.loser.chain, tc.winner.chain}} {
+			got, reported := chooseChain(pair[0], pair[1])
+			if !sameChain(got, tc.winner.chain) {
+				t.Errorf("%s: the other chain won", tc.name)
+			}
+			if reported != tc.reported {
+				t.Errorf("%s: reported is %v", tc.name, reported)
+			}
+		}
 	}
 }
 
-// TestChainChoice checks that order rule 1 is a total order.
-func TestChainChoice(t *testing.T) {
-	worlds := competingWorlds(t)
-	same := func(a, b chain) bool { return isPrefix(a, b) && isPrefix(b, a) }
+// TestChainChoiceIsTotalOrder checks that order rule 1 depends neither on the
+// argument order nor on the grouping.
+func TestChainChoiceIsTotalOrder(t *testing.T) {
+	h, r := (*testWorld).handover, (*testWorld).recover
+	worlds := []*testWorld{
+		fork(t, 0), fork(t, 0, h), fork(t, 10, h), fork(t, 0, h, h),
+		fork(t, 20, r), fork(t, 30, r), fork(t, 20, r, h), fork(t, 40, r, r),
+	}
 	better := func(a, b chain) chain {
 		winner, _ := chooseChain(a, b)
-		if other, _ := chooseChain(b, a); !same(winner, other) {
+		if other, _ := chooseChain(b, a); !sameChain(winner, other) {
 			t.Fatal("the choice depends on the argument order")
 		}
 		return winner
@@ -874,47 +1060,95 @@ func TestChainChoice(t *testing.T) {
 	for _, x := range worlds {
 		for _, y := range worlds {
 			for _, z := range worlds {
-				if !same(better(better(x.chain, y.chain), z.chain), better(x.chain, better(y.chain, z.chain))) {
+				if !sameChain(better(better(x.chain, y.chain), z.chain), better(x.chain, better(y.chain, z.chain))) {
 					t.Fatal("the choice depends on the grouping")
 				}
 			}
 		}
 	}
-	if _, reported := chooseChain(worlds[0].chain, worlds[1].chain); reported {
-		t.Error("an older state of the chain was reported as rejected")
-	}
 }
 
-// TestCompetingRecoveriesConverge checks G-09 and G-10 with every arrival order.
+// arrivalOrder returns the numbers below n in an order that depends only on the seed.
+func arrivalOrder(seed, n int) []int {
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
+	}
+	return sortedBy(order, func(i int) []byte {
+		sum := sha256.Sum256(fmt.Appendf(nil, "%d/%d", seed, i))
+		return sum[:]
+	})
+}
+
+// TestCompetingRecoveriesConverge checks G-09 and G-10. A recovers and removes B,
+// and B recovers with the same kit. Devices that get the objects in different
+// orders must all end on the chain that order rule 1 names, even after every
+// device of the losing chain confirmed it.
 func TestCompetingRecoveriesConverge(t *testing.T) {
-	worlds := competingWorlds(t)
-	for _, set := range [][]*testWorld{{worlds[4], worlds[5], worlds[1]}, {worlds[4], worlds[5], worlds[7]}} {
-		var objects []func(*groupState)
-		for _, w := range set[:2] {
-			links, raw := w.links, w.signedBase()
-			objects = append(objects,
-				func(s *groupState) { s.receiveChain(links...) },
-				func(s *groupState) { s.receiveBase(raw) })
-		}
-		links, raw := set[2].links, set[2].signedBase()
-		objects = append(objects, func(s *groupState) { s.receiveChain(links...); s.receiveBase(raw) })
-		var want []byte
-		for _, p := range permutations(len(objects)) {
+	byA := forkWhere(t, 0, inBand(0x40, 0x7f), func(w *testWorld) { w.strike("B") }, (*testWorld).recover)
+	byB := func(w *testWorld) { w.recoverBy(w.devices["B"].id) }
+	lower := forkWhere(t, 60, below(byA.chain.last().digest), byB)
+	higher := forkWhere(t, 60, inBand(0x80, 0xbf), byB)
+	// Its digest is the highest, so that only the recovery number lets it win.
+	second := forkWhere(t, 120, above(higher.chain.last().digest), (*testWorld).recover, (*testWorld).recover)
+
+	for _, tc := range []struct {
+		name   string
+		others []*testWorld
+		winner *testWorld
+	}{
+		{"the other recovery has the lower digest", []*testWorld{lower}, lower},
+		{"the other recovery has the higher digest", []*testWorld{higher}, byA},
+		{"a second recovery has the higher number", []*testWorld{higher, second}, second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rawA := byA.signedBase()
+			baseA := byA.checkedBase(rawA)
+			var events []func(*groupState)
+			receive := func(w *testWorld, raw []byte) {
+				events = append(events,
+					func(s *groupState) { s.receiveChain(w.links...) },
+					func(s *groupState) { s.receiveBase(raw) })
+			}
+			receive(byA, rawA)
+			for _, name := range []string{"A", "C", "D", "E"} {
+				raw := byA.signedConfirmation(name, baseA)
+				events = append(events, func(s *groupState) { s.receiveConfirmation(raw) })
+			}
+			confirmed := len(events)
+			for _, w := range tc.others {
+				receive(w, w.signedBase())
+			}
+			want := tc.winner.checkedBase(tc.winner.signedBase())
+			check := func(state *groupState, order []int) {
+				t.Helper()
+				c, b := state.inForce()
+				if b == nil || !sameChain(c, tc.winner.chain) || !bytes.Equal(b.digest, want.digest) {
+					t.Fatalf("order %v ends on another chain or base", order)
+				}
+			}
+
+			// All devices of the chain of A confirm it before another recovery arrives.
 			state := newGroupState()
-			for _, i := range p {
-				objects[i](state)
+			for i, event := range events {
+				if i == confirmed {
+					if c, b := state.inForce(); b == nil || !sameChain(c, byA.chain) {
+						t.Fatal("the chain of A is not in force before the others arrive")
+					}
+				}
+				event(state)
 			}
-			c, b := state.inForce()
-			if b == nil {
-				t.Fatal("no base in force")
+			check(state, nil)
+
+			for seed := range 40 {
+				order := arrivalOrder(seed, len(events))
+				state := newGroupState()
+				for _, i := range order {
+					events[i](state)
+				}
+				check(state, order)
 			}
-			if want == nil {
-				want = c.last().digest
-			}
-			if !bytes.Equal(want, c.last().digest) {
-				t.Fatalf("order %v ends on another chain", p)
-			}
-		}
+		})
 	}
 }
 
@@ -953,20 +1187,70 @@ func TestBaseChoice(t *testing.T) {
 	expectRefusal(t, err, refusalOlderVersion)
 }
 
-// TestRecordCutoff checks G-18 with a resume number and two cut-offs.
+// TestAllConfirmed checks that the wait of a key change ends only when each device
+// has confirmed the link in force and the new key number.
+func TestAllConfirmed(t *testing.T) {
+	link, other := []byte("link"), []byte("other link")
+	first, second := []byte("first"), []byte("second")
+	devices := []deviceEntry{{Device: first}, {Device: second}}
+	conf := func(device, link []byte, number uint32) *confirmation {
+		return &confirmation{Device: device, LinkDigest: link, KeyNumber: number}
+	}
+	for _, tc := range []struct {
+		name          string
+		confirmations []*confirmation
+		want          bool
+	}{
+		{"none", nil, false},
+		{"one device is missing", []*confirmation{conf(first, link, 2)}, false},
+		{"one device twice", []*confirmation{conf(first, link, 2), conf(first, link, 2)}, false},
+		{"the previous key number", []*confirmation{conf(first, link, 2), conf(second, link, 1)}, false},
+		{"another link", []*confirmation{conf(first, link, 2), conf(second, other, 2)}, false},
+		{"every device", []*confirmation{conf(first, link, 2), conf(second, link, 2)}, true},
+		{"an old one beside the current one", []*confirmation{conf(first, link, 2), conf(second, link, 1), conf(second, link, 2)}, true},
+	} {
+		if got := allConfirmed(devices, tc.confirmations, link, 2); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestRecordCutoff checks G-18 for a removed device, for cut-offs of one vault
+// with a resume number, and for a person who lost access to one vault.
 func TestRecordCutoff(t *testing.T) {
-	vault, device := []byte("vault"), []byte("device")
-	b := &signedBase{base: base{Cutoffs: []vaultCutoff{
+	s := mustScenario(t)
+	vault, another, device := []byte("vault"), []byte("another"), []byte("device")
+	removed := &signedBase{base: base{Removed: []removedDevice{{Device: device, LastRecord: 7}}}}
+	twoCutoffs := &signedBase{base: base{Cutoffs: []vaultCutoff{
 		{Vault: vault, Device: device, LastRecord: 5, Resume: 9},
 		{Vault: vault, Device: device, LastRecord: 12},
 	}}}
-	for number, allowed := range map[uint64]bool{5: true, 6: false, 8: false, 9: true, 12: true, 13: false} {
-		if err := recordAllowed(b, vault, device, number); (err == nil) != allowed {
-			t.Errorf("record %d: %v", number, err)
-		}
-	}
-	if err := recordAllowed(b, []byte("another"), device, 100); err != nil {
-		t.Error(err)
+	access := &signedBase{base: s.baseVaultAccess}
+	for _, tc := range []struct {
+		name            string
+		base            *signedBase
+		vault, device   []byte
+		accept, refused []uint64
+	}{
+		{"removed device", removed, vault, device, []uint64{1, 7}, []uint64{8, 100}},
+		{"removed device, another vault", removed, another, device, []uint64{7}, []uint64{8}},
+		{"another device than the removed one", removed, vault, []byte("other"), []uint64{100}, nil},
+		{"two cut-offs", twoCutoffs, vault, device, []uint64{5, 9, 12}, []uint64{6, 8, 13}},
+		{"vault without a cut-off", twoCutoffs, another, device, []uint64{100}, nil},
+		{"lost access, first device", access, s.sharedVault, s.member.id, []uint64{7}, []uint64{8}},
+		{"lost access, second device", access, s.sharedVault, s.further.id, []uint64{3}, []uint64{4}},
+		{"lost access, own vault", access, s.personalVault, s.member.id, []uint64{8}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, number := range tc.accept {
+				if err := recordAllowed(tc.base, tc.vault, tc.device, number); err != nil {
+					t.Errorf("record %d: %v", number, err)
+				}
+			}
+			for _, number := range tc.refused {
+				expectRefusal(t, recordAllowed(tc.base, tc.vault, tc.device, number), refusalRecordAfterCutoff)
+			}
+		})
 	}
 }
 

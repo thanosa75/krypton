@@ -310,6 +310,7 @@ Limits: a former administrator who kept its signing key against the rule could s
 
 Notes on the rows:
 
+- Each row names the rules that give C its keys and those that refuse or order the chain. C gets the newest session part and group key (G-38), and the older keys to read entries (G-30, G-35).
 - Row 16: nothing erases k0 while C is listed and unconfirmed (G-25), so a device that met C keeps k0. `WRONG_GROUP_KEY` arises only when the meeting device no longer keeps C's number, for example a device that recovered from kit and backup (Q-25) or a device that moved to a losing recovery (G-27).
 - Row 10: the hold-back rule does not apply, because the link digests differ. Both sides hold k0, so the session is `normal`.
 - A removed device C gets only the notice, with up to 7 links (G-19), in any row where C is removed in the first or second change.
@@ -346,11 +347,11 @@ A caller that is not the administrator gets `NOT_ADMIN`. A target that is not in
 
 - (i) after `WRONG_GROUP_KEY` from a device in its list;
 - (ii) after a removal notice whose chain loses against its own; or
-- (iii) when it is the administering device of the last link, that link is a recovery, and a device of its list refuses it in the handshake because it does not know that link.
+- (iii) when it is the administering device of the last link, that link is a recovery, and a device of its list refuses it in the handshake because it does not know this device.
 
 The recovery session uses the TLS profile of P-12 of [PEER_SPEC.md](PEER_SPEC.md), except for ALPN `krypton-recovery`. The listener accepts any ML-DSA-65 certificate and sends nothing first. The dialler pins the identifier. There is no group key proof. It is safe because each object is signed or sealed for its recipient, and because TLS proves the device keys. Its limit: somebody who holds only the transport key of a listed device can receive the signed list, but no usable key. P-33 of [PEER_SPEC.md](PEER_SPEC.md) concerns `krypton-peer` sessions and stays unchanged. In a recovery session the listener evaluates only links until order rule 1 (G-10) has decided.
 
-Frames: 0x10 to 0x14 and `REFUSE`. Other frames are out of order. One such session runs at a time for each device. It starts 10 s to the first frame, and 60 s without a frame ends it.
+Frames: 0x10 to 0x14 and `REFUSE`. Other frames are out of order. One such session runs at a time for each device. The first frame must arrive within 10 s after the handshake, else the session ends. A session with no frame for 60 s ends.
 
 **G-46 Recovery session flow.**
 
@@ -387,11 +388,11 @@ Object kinds: 1 link, 2 base, 3 addition, 4 device update, 5 confirmation, 6 rem
 
 **G-49 Stage 2 flow.** Both sides send `LIST_STATE`. Each sends its links first, then the base, then the rest that the other may lack, and the key messages addressed to the other or not yet confirmed. Each then sends `LIST_DONE`. Each side merges and stores in one transaction, then sends `CONFIRM`. Each side sends `CONFIRM` only after it has received the other's `LIST_DONE`.
 
-Stage 2 ends when each side has sent and received `LIST_DONE` and `CONFIRM`, and both confirmations name the same link digest, base digest and key number. Otherwise the result is `LIST_DIFFERS`. The session then closes and no `REFUSE` is sent. Note: `REFUSE` 7 is `MALFORMED_MESSAGE` in P-24 and Table 10 of [PEER_SPEC.md](PEER_SPEC.md), so this document does not use it here (open point 10). The caller's data flows only after the stage ends successfully. If the merged list shows the other side as removed, P-38 of [PEER_SPEC.md](PEER_SPEC.md) applies. A list change during a later stage makes the side close and dial again.
+Stage 2 ends when each side has sent and received `LIST_DONE` and `CONFIRM`, and both confirmations name the same link digest, base digest and key number. Otherwise the result is `LIST_DIFFERS`. The session then closes and no `REFUSE` is sent. `REFUSE` 7 is `MALFORMED_MESSAGE` in P-24 and Table 10 of [PEER_SPEC.md](PEER_SPEC.md), and no message was malformed here (open point 10). The caller's data flows only after the stage ends successfully. If the merged list shows the other side as removed, P-38 of [PEER_SPEC.md](PEER_SPEC.md) applies. A list change during a later stage makes the side close and dial again.
 
 `old-key` sessions carry 0x11 to 0x14, and 0x10 where G-24 requires it. Frames 0x15 and 0x16 are out of order there.
 
-**G-50 Hold-back rule.** Both sides can send at once (P-23 of [PEER_SPEC.md](PEER_SPEC.md)). In a `normal` session in which both `LIST_STATE` name the same link digest, a device that is not the administrator and that is connected to the administrator sends its `LIST_DONE` only after it has received the administrator's `LIST_DONE`. It also waits until it has accepted and completed, or declined, a `HANDOVER_OFFER`. "Administrator" is judged by the chain in force. The administrator never waits for the other `LIST_DONE` before it sends its own.
+**G-50 Hold-back rule.** Both sides can send at once (P-23 of [PEER_SPEC.md](PEER_SPEC.md)). In a `normal` session in which both `LIST_STATE` name the same link digest, a device that is not the administrator and that is connected to the administrator sends its `LIST_DONE` only after it has received the administrator's `LIST_DONE`, or has accepted and completed, or declined, a `HANDOVER_OFFER`. "Administrator" is judged by the chain in force. The administrator never waits for the other `LIST_DONE` before it sends its own.
 
 If the link digests differ, nobody holds back. Under competing chains both sides could take the other for the administrator and wait for each other. In `old-key` sessions nobody holds back.
 
@@ -423,69 +424,78 @@ A separate listener uses the TLS profile of P-12 of [PEER_SPEC.md](PEER_SPEC.md)
 
 The local reasons are `INVITATION_USED`, `INVITATION_EXPIRED`, `TOO_MANY_ATTEMPTS` and `INVITATION_CANCELLED`. Nothing of the group (key, list or name) is sent before approval. A connection lost before `JOIN_OPEN` was sent leaves the code valid until it expires. After an opening was sent, the invitation ends. This is stricter than KR-047 criterion 7, which allows the code to be used again until approval; this specification gives approval after the opening, so the code is spent before approval (see section 19 for item 8 and section 20 for the open point).
 
-**G-56 After the proof.** After `JOIN_READY`, the inviter stores a new base (for an administrator, a new person or a further device) or an addition (for a member's further device, only for the member's own person and that person's vault keys), together with the key messages for the newcomer. It then sends the package. The newcomer stores everything in one transaction and sends `JOIN_DONE`. If the member was removed meanwhile, the addition is refused with `REMOVED_DEVICE`. A member who is not the administrator and adds a new person gets `NOT_ADMIN`.
+**G-56 After the proof.** After `JOIN_READY`, the inviter stores a new base (for an administrator, a new person or a further device) or an addition (for a member's further device, only for the member's own person and that person's vault keys), together with the key messages for the newcomer. It then sends the package. The newcomer stores everything in one transaction and sends `JOIN_DONE`. If the member was removed meanwhile, the addition is refused with `ADDITION_BY_REMOVED_DEVICE`. A member who is not the administrator and adds a new person gets `NOT_ADMIN`.
 
 The newcomer holds the base, but not the undelivered key messages of other devices, until its first normal session. G-37 gives this exception.
 
 Who confirms the number: the administrator for a new person, and the member on the existing device for a further device (Q-41). The owner has not decided Q-41. REQUIREMENTS SEC-V17 names the administrator for both cases (open point 9).
 
-## 13 Test vectors
+## 13 Format of the vector file
 
-Section 17 gives the vectors. This section describes the file.
+`doc/vectors/groups.json` has the keys `spec`, `version`, `vectors` (each with `name`, `inputs` and `output`) and `invalid` (each with `name`, `rule` and `inputs`). An input has `name` and either `hex`, or `vector`, the name of a vector whose output is the value. All values are public test values. The signatures in the file are deterministic, and real devices may use randomised ones.
+
+A signed object has the inputs `seed` and `body`. `group-identifier` takes `link`, the signed create link; the signature does not enter the digest. `recovery-key-number` takes `last_key_number` (4) and `link_digest` (32), of which only the first 3 bytes count. `list-digest` takes the 32-byte digests of the objects. `base-vault-access` is a base in which one person has lost access to one vault.
 
 ## 14 Refusals and check order
 
 Check order for an object: total length, format, structure and counts, group identifier, named link or signer (for a link, also serial and recovery number), signature, then the remaining rules. For a link, the remaining rules are those on kept or changed keys and the admin device.
 
-Local names are not sent in `REFUSE`. The three PEER_SPEC codes at the end of the table are sent. The effects are these. `closes`: nothing from the exchange is stored, and the session ends. `ignored`: only this object has no effect, and the caller can read the reason. `reported`: the caller is told.
+A `REFUSE` carries only a code of Table 10 of [PEER_SPEC.md](PEER_SPEC.md), never a name of the table below. The effects are:
+
+- `closes`: nothing from the exchange is stored, and the session ends with `REFUSE` 7. There are two exceptions without a `REFUSE`: `LIST_DIFFERS` (G-49), and an invalid chain that the listener of a recovery session receives (G-46, step 2).
+- `ignored`: only this object has no effect, and the caller can read the reason.
+- `reported`: the caller is told.
+- `session ends`: the session ends with the code that Table 10 of [PEER_SPEC.md](PEER_SPEC.md) gives to the name: 5, 6 or 7.
+
+A device that is in `removed` is refused with code 10 after its notice (G-19). This is not an effect of the table.
 
 ### Refusal rules
 
 | Name | Condition | Effect | Example in `invalid` |
 |---|---|---|---|
-| `UNKNOWN_FORMAT` | Format or kind not known | closes | Yes |
-| `MALFORMED_OBJECT` | Wrong length, trailing bytes, unknown kind or role, bad UTF-8, order or duplicate, identifier not matching its key, unknown person, zero where from 1 is required | closes | Yes |
-| `LIMIT_EXCEEDED` | Size over the limit of the kind, checked before memory is reserved; an addition above 64 devices is only ignored | closes | Yes |
-| `WRONG_GROUP` | Group identifier differs | closes | Yes |
-| `BAD_SIGNATURE` | Signature not valid under the signing key of its label | closes | Yes |
-| `BROKEN_CHAIN` | A link that does not follow its previous link in digest, serial or recovery number; a recovery that names another administering device and keeps the group signing key (G-04); a handover that keeps the group signing key or the admin device | closes | Yes |
-| `RECOVERY_KEY_CHANGED` | Handover with other recovery public keys | closes | Yes |
-| `RECOVERY_KEY_REUSED` | Recovery that keeps one of the recovery public keys | closes | Yes |
-| `REPLACED_RECOVERY_KEY` | Recovery signed with a recovery key of an earlier link (G-11) | ignored | Yes |
-| `LOST_FORK` | A chain that loses under order rule 1 (G-10) | ignored, reported | Yes |
-| `STALE_LINK` | Base, notice, confirmation or handover accept that names a link that is not the last one; for key messages, the cases of section 8 | ignored | Yes |
-| `OLDER_VERSION` | Base with a lower version than the one held | ignored | Yes |
-| `SAME_VERSION_LOST` | Base with the same version and a higher digest (G-12) | ignored, reported | Yes |
-| `KEY_NUMBER_TOO_LOW` | Base with a key number below the rule of G-21 | closes | Yes |
-| `ADMIN_MISSING` | The admin device of the link is not in the base | closes | Yes |
-| `REMOVED_DEVICE` | Base that lists a device as both listed and removed: closes. Addition for a removed device: ignored | closes (base); ignored (addition) | Yes |
-| `UNKNOWN_SIGNER` | Signer not in the base; kept aside (G-13) | ignored | Yes |
-| `ADDITION_BY_REMOVED_DEVICE` | Addition signed by a removed device | ignored | Yes |
-| `OTHER_PERSON` | Addition for a person other than the signer's | ignored | Yes |
-| `ADDITION_CONFLICT` | A second addition for the same device with other content | ignored, reported | Yes |
-| `OLD_COUNTER` | Device update with a counter that is not the highest | ignored | Yes |
-| `WRONG_RECIPIENT` | Key message addressed to another device | ignored | Yes |
-| `NO_ACCESS` | Key message for a person without access, or a vault not in the base for a signer kind that does not match | ignored | Yes |
-| `WRONG_KEY_NUMBER` | Session part with a number that is not the current one, or a key with a number above that of the base (G-32) | ignored | Yes |
-| `KEY_NOT_OPENED` | Key message that does not open | ignored | Yes |
-| `KEY_CHECK_FAILED` | Key that fails the key check | key refused, reported | Yes |
-| `KEYS_MISSING` | Base whose key check differs, while the session part or group key of this device is missing (G-23) | new list not applied | Yes |
-| `LIST_DIFFERS` | End of stage 2 with differing confirmations (G-49) | closes; no `REFUSE` is sent | Yes |
-| `RECORD_AFTER_CUTOFF` | Record above a cut-off's last record number and below its resume number, if set (G-18) | record refused | Yes |
-| `NOT_ADMIN` | Request for a change that only the administrator may make | request refused | Yes |
-| `WRONG_CODE` | Proof with a wrong code | join closes; counts as a failed proof | Yes |
-| `COMMITMENT_MISMATCH` | Opening that does not match its commitment | join ends, invitation ends | Yes |
-| `IDENTITY_MISMATCH` | Opening with a transport key other than that of the certificate | join ends, invitation ends | Yes |
-| `NUMBERS_DIFFER` | Comparison of the six-digit numbers fails | join ends, invitation ends | Yes |
-| `INVITATION_USED` | Second use of an invitation | join refused | Yes |
-| `INVITATION_EXPIRED` | Use after 10 minutes | join refused | Yes |
-| `TOO_MANY_ATTEMPTS` | Use after 5 failed proofs (G-55) | join refused | Yes |
-| `INVITATION_CANCELLED` | Use after cancel or after the app closes | join refused | Yes |
-| `MESSAGE_TOO_LONG` | Message over its limit (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | Yes |
-| `MESSAGE_OUT_OF_ORDER` | Frame not allowed in this session or stage (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | Yes |
-| `MALFORMED_MESSAGE` | Message that does not parse (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | Yes |
+| `UNKNOWN_FORMAT` | Format byte not known | closes | `link-unknown-format` |
+| `MALFORMED_OBJECT` | Wrong length, trailing bytes, unknown kind or role, bad UTF-8, order or duplicate, identifier not matching its key, unknown person, zero where from 1 is required | closes | `group-key-with-a-vault`, `base-with-trailing-byte` |
+| `LIMIT_EXCEEDED` | Size over the limit of the kind, checked before memory is reserved; an addition above 64 devices is only ignored | closes | `addition-over-limit` |
+| `WRONG_GROUP` | Group identifier differs | closes | `base-of-another-group` |
+| `BAD_SIGNATURE` | Signature not valid under the signing key of its label | closes | `base-signed-with-another-key`, `recovery-signed-with-the-group-key`, `removal-signed-by-a-member` |
+| `BROKEN_CHAIN` | A link that does not follow its previous link in digest, serial or recovery number; a recovery that names another administering device and keeps the group signing key (G-04); a handover that keeps the group signing key or the admin device | closes | `handover-with-raised-recovery-number`, `handover-keeps-the-signing-key`, `handover-keeps-the-admin`, `recovery-by-another-device-keeps-the-signing-key`, `removal-notice-links-do-not-connect` |
+| `RECOVERY_KEY_CHANGED` | Handover with other recovery public keys | closes | `handover-changes-recovery-keys` |
+| `RECOVERY_KEY_REUSED` | Recovery that keeps one of the recovery public keys | closes | `recovery-reuses-a-recovery-key` |
+| `REPLACED_RECOVERY_KEY` | Recovery signed with a recovery key of an earlier link (G-11) | ignored | `recovery-with-a-replaced-kit` |
+| `LOST_FORK` | A chain that loses under order rule 1 (G-10) | ignored, reported | `recovery-with-the-higher-digest` |
+| `STALE_LINK` | Base, notice, confirmation or handover accept that names a link that is not the last one; for key messages, the cases of section 8 | ignored | `base-under-the-old-key-after-handover`, `session-part-under-the-link-before-handover`, `group-key-under-the-link-before-handover`, `vault-key-under-the-link-before-recovery` |
+| `OLDER_VERSION` | Base with a lower version than the one held | ignored | `base-with-a-lower-version` |
+| `SAME_VERSION_LOST` | Base with the same version and a higher digest (G-12) | ignored, reported | `base-with-the-same-version-and-higher-digest` |
+| `KEY_NUMBER_TOO_LOW` | Base with a key number below the rule of G-21 | closes | `base-after-recovery-with-a-low-key-number` |
+| `ADMIN_MISSING` | The admin device of the link is not in the base | closes | `base-without-the-admin` |
+| `REMOVED_DEVICE` | Base that lists a device as both listed and removed: closes. Addition for a removed device: ignored | closes (base); ignored (addition) | `base-lists-a-removed-device`, `addition-of-a-removed-device` |
+| `UNKNOWN_SIGNER` | Signer not in the base; kept aside (G-13) | ignored | `addition-by-an-unknown-signer`, `key-message-of-a-removed-signer` |
+| `ADDITION_BY_REMOVED_DEVICE` | Addition signed by a removed device | ignored | `addition-by-a-removed-device`, `addition-by-a-removed-device-with-a-lower-digest` |
+| `OTHER_PERSON` | Addition for a person other than the signer's | ignored | `addition-for-another-person` |
+| `ADDITION_CONFLICT` | A second addition for the same device with other content | ignored, reported | `two-additions-for-one-device` |
+| `OLD_COUNTER` | Device update with a counter that is not the highest | ignored | `update-with-an-old-counter` |
+| `WRONG_RECIPIENT` | Key message addressed to another device | ignored | `key-message-for-another-device` |
+| `NO_ACCESS` | Key message for a person without access, or a vault not in the base for a signer kind that does not match | ignored | `vault-key-without-access` |
+| `WRONG_KEY_NUMBER` | Session part with a number that is not the current one, or a key with a number above that of the base (G-32) | ignored | `session-part-with-another-number` |
+| `KEY_NOT_OPENED` | Key message that does not open | ignored | `key-message-opened-with-another-key` |
+| `KEY_CHECK_FAILED` | Key that fails the key check | key refused, reported | `session-part-fails-the-key-check` |
+| `KEYS_MISSING` | Base whose key check differs, while the session part or group key of this device is missing (G-23) | new list not applied | `new-key-without-messages` |
+| `LIST_DIFFERS` | End of stage 2 with differing confirmations (G-49) | closes; no `REFUSE` is sent | `confirmations-differ` |
+| `RECORD_AFTER_CUTOFF` | Record above a cut-off's last record number and below its resume number, if set (G-18) | record refused | `record-above-the-cut-off`, `record-of-the-other-device-above-the-cut-off`, `record-of-a-removed-device` |
+| `NOT_ADMIN` | Request for a change that only the administrator may make | request refused | `handover-offer-by-a-member` |
+| `WRONG_CODE` | Proof with a wrong code | join closes; counts as a failed proof | `join-proof-with-a-wrong-code` |
+| `COMMITMENT_MISMATCH` | Opening that does not match its commitment | join ends, invitation ends | `opening-does-not-match-commitment` |
+| `IDENTITY_MISMATCH` | Opening with a transport key other than that of the certificate | join ends, invitation ends | `opening-with-another-transport-key` |
+| `NUMBERS_DIFFER` | Comparison of the six-digit numbers fails | join ends, invitation ends | `numbers-differ` |
+| `INVITATION_USED` | Second use of an invitation | join refused | `invitation-used-twice` |
+| `INVITATION_EXPIRED` | Use after 10 minutes | join refused | `invitation-after-ten-minutes` |
+| `TOO_MANY_ATTEMPTS` | Use after 5 failed proofs (G-55) | join refused | `invitation-after-five-failures` |
+| `INVITATION_CANCELLED` | Use after cancel or after the app closes | join refused | `invitation-cancelled` |
+| `MESSAGE_TOO_LONG` | Message over its limit (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `frame-over-limit` |
+| `MESSAGE_OUT_OF_ORDER` | Frame not allowed in this session or stage (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `handover-offer-in-an-old-key-session`, `join-package-before-approval` |
+| `MALFORMED_MESSAGE` | Message that does not parse (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `frame-unknown-type`, `frame-short-header`, `frame-wrong-length`, `frame-header-length` |
 
-There are 41 names. The vectors give one example for each name in `invalid`. Refusal names with an "ignored" effect are local and are not sent. The three codes at the end are the codes of [PEER_SPEC.md](PEER_SPEC.md), and the table uses them for the new frames.
+There are 41 names. The last column gives the examples of each name in `invalid`. The three names at the end are those of [PEER_SPEC.md](PEER_SPEC.md), and the table uses them for the new frames.
 
 ## 15 Message loss
 
@@ -530,7 +540,7 @@ Each row states what happens if the connection ends before the message is receiv
 
 ## 16 Diagrams
 
-The diagrams are Mermaid sources with rendered PNG files. They are made by another task.
+The diagrams are Mermaid sources with rendered PNG files.
 
 - [diagrams/groups-invitation.png](diagrams/groups-invitation.png) shows the use of the code, from the proof to membership. Source: [diagrams/groups-invitation.mmd](diagrams/groups-invitation.mmd).
 - [diagrams/groups-membership.png](diagrams/groups-membership.png) shows the states of a device: member, further device and removed. Source: [diagrams/groups-membership.mmd](diagrams/groups-membership.mmd).
@@ -539,11 +549,7 @@ The diagrams are Mermaid sources with rendered PNG files. They are made by anoth
 
 ## 17 Test vectors
 
-`doc/vectors/groups.json` has the keys `spec`, `version`, `vectors` (each with `name`, `inputs` and `output`) and `invalid` (each with `name`, `rule` and `inputs`). An input has `name` and either `hex`, or `vector`, the name of a vector whose output is the value. All values are public test values. The signatures in the file are deterministic, and real devices may use randomised ones.
-
-A signed object has the inputs `seed` and `body`. `group-identifier` takes `link`, the signed create link; the signature does not enter the digest. `recovery-key-number` takes `last_key_number` (4) and `link_digest` (32), of which only the first 3 bytes count. `list-digest` takes the 32-byte digests of the objects. `base-vault-access` is a base in which one person has lost access to one vault.
-
-The valid vectors, in this order:
+The vectors are in `doc/vectors/groups.json`, whose format is in section 13. The valid vectors, in this order:
 
 | No. | Name | Checks |
 |---|---|---|
@@ -603,10 +609,21 @@ The valid vectors, in this order:
 
 ## 18 What is not protected
 
-- A member who copies data before a removal keeps that copy (GAP-14, GAP-30).
-- A replaced kit in the wrong hands can start a competing chain (G-11) (GAP-31).
-- An administering device restored from an old copy could break the rule of G-05 (GAP-35).
-- A former administrator that kept its signing key against the rule can sign a shared vault key message until the next recovery (G-38) (GAP-41).
+The gaps are those of [GAPS.md](GAPS.md) that this specification addresses.
+
+| Gap | Subject | Addressed in | What remains |
+|---|---|---|---|
+| GAP-14 | Two administering devices change the membership at the same time while offline | Sections 3.1, 5 and 9: one administering device for each link, a handover in which at most one device can sign (G-43), and the order rules G-10 and G-12 | Two people can use the kit at the same time. One recovery then loses, and changes made only in it must be repeated |
+| GAP-30 | Pairing every pair among 20 devices takes 190 codes | Sections 5, 11 and 12: one join for each device, and a signed list that spreads in stage 2 of each session | A device that came in by an addition can add further devices only after a base lists it (G-13) |
+| GAP-31 | A removal reaches some devices late | Sections 6 and 11: the list is exchanged before any data (G-49), with removal notices (G-19) and cut-offs (G-17, G-18) | A device that has not received the new base still accepts the removed device |
+| GAP-35 | A joining code is seen by others or stays valid | Section 12: single use, 10 minutes and 5 failed proofs (G-55), the six-digit number (G-53), and approval before anything of the group is sent | Somebody who sees a valid code can use it first. The comparison of the numbers and the approval then depend on the people who do them |
+| GAP-41 | A lost administering device still holds the group signing key | Sections 4, 5, 7 and 10: a recovery needs the kit, wins by its recovery number (G-10) and changes the keys (G-04, G-21) | A recovery that did not know of a removal can list the removed device again (G-40). A replaced kit in the wrong hands can start a competing chain (G-11). A `key pending` vault cannot be written (G-26) |
+
+Other limits belong to none of these gaps:
+
+- A member who copies data before a removal keeps that copy.
+- An administering device restored from an old copy could break the rule of G-05.
+- A former administrator that kept its signing key against the rule can sign a shared vault key message until the next recovery (G-38).
 - The limits named in sections 5 to 10 remain: the additions of a device that was not yet in a base, the void addition at a removal, and the key of a personal vault that only a removed or lost device held.
 
 ## 19 Answers to items of the security bulletin
@@ -631,7 +648,7 @@ The items are those of section 9 of [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md)
 7. **An administering device restored from an old copy.** It could break G-05 and the handover limits.
 8. **P-40 of PEER_SPEC.** Whether the network layer lets two devices reach each other is open (G-47).
 9. **Q-41 and SEC-V17.** SEC-V17 names the administrator for the six-digit number of a further device. Q-41 names the member. This specification follows Q-41 as the assumption for further devices (G-56).
-10. **Names with no code in PEER_SPEC.** `LIST_DIFFERS` and the other objects have no code in Table 10 of [PEER_SPEC.md](PEER_SPEC.md). `LIST_DIFFERS` closes the session with no `REFUSE` sent, because code 7 there is `MALFORMED_MESSAGE` (G-49).
+10. **Names with no code in PEER_SPEC.** Except for the last three, the names of section 14 have no code in Table 10 of [PEER_SPEC.md](PEER_SPEC.md). A name with the effect `closes` is sent as code 7, `MALFORMED_MESSAGE`. `LIST_DIFFERS` closes the session with no `REFUSE` sent, because no message was malformed (G-49).
 11. **KR-040 criterion 5.** The story says that a handover produces a new recovery key and refuses the old kit. This specification keeps both recovery public keys in a handover (G-04) and replaces the kit only in a recovery (G-08). The story and the specification conflict. The owner decides.
 12. **Personal vault lost.** The key of a personal vault that only a removed or lost device held is lost for the others and shown as waiting (Q-40).
 13. **Passing on undelivered messages.** The undelivered key messages are kept by every holder (G-37).
@@ -661,7 +678,7 @@ The owner has not confirmed these. The sections name each one where it is used.
 
 **Requirements.** SEC-V06: G-10 and G-04. SEC-V07: G-26. SEC-V16: section 4 and section 15. SEC-V17: G-56 (open point 9). SEC-V19: G-07 (open point 15). SYN-10 and SYN-11: G-13, G-17 and G-39. NET-10: section 12 and G-55.
 
-**Gaps.** GAP-14, GAP-30, GAP-31, GAP-35, GAP-41: section 18.
+**Gaps.** GAP-14: sections 3.1, 5 and 9. GAP-30: sections 5, 11 and 12. GAP-31: sections 6 and 11. GAP-35: section 12. GAP-41: sections 4, 5, 7 and 10. Section 18 states what remains of each.
 
 **Criteria of KR-023.**
 
@@ -683,7 +700,3 @@ The owner has not confirmed these. The sections name each one where it is used.
 - KR-041 criteria 1 to 6: criterion 2 in G-14; criterion 5 in G-11 (open point 1).
 - KR-042 criterion 1: the newest list before a recovery writes, G-40.
 - KR-047 criterion 7: section 19, item 8.
-
-## Trace check for an offline device
-
-The 16 rows of G-39 follow from the numbered obligations as follows. Each row names the obligation that gives C its keys, and the rule that refuses or orders the chain. A device that was offline for two changes gets the newest session part and group key (obligation 11, G-38), and the older keys to read entries (obligations 3 and 8). No row leaves C with no way to obtain its keys, except row 16, where a meeting device that no longer keeps C's number sends C into a recovery session, which the rules of G-45 cover.

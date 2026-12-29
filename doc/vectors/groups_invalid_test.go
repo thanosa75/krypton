@@ -7,7 +7,27 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+)
+
+// The invalid cases and examples are built once, because building them signs many
+// objects. TestGenerateGroupsIsDeterministic builds them again in every run.
+var (
+	casesOnce = sync.OnceValues(func() ([]invalidCase, error) {
+		s, err := scenarioOnce()
+		if err != nil {
+			return nil, err
+		}
+		return invalidCases(s)
+	})
+	examplesOnce = sync.OnceValues(func() ([]invalidExample, error) {
+		s, err := scenarioOnce()
+		if err != nil {
+			return nil, err
+		}
+		return invalidExamples(s)
+	})
 )
 
 // refusalRow matches a row of the refusal table of the spec: the name in the first column.
@@ -50,7 +70,7 @@ func TestRefusalTableMatchesSpec(t *testing.T) {
 // TestEveryRefusalHasInvalidExample checks that each of the 41 names has an
 // example in the invalid list, and that no example names an unknown rule.
 func TestEveryRefusalHasInvalidExample(t *testing.T) {
-	examples, err := invalidExamples(mustScenario(t))
+	examples, err := examplesOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +101,7 @@ func TestEveryRefusalHasInvalidExample(t *testing.T) {
 // TestInvalidExamplesFromFile reads the committed groups.json, takes each input
 // from the file, and checks that the check of the case refuses it by its rule.
 func TestInvalidExamplesFromFile(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(groupsOutputPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", groupsOutputPath, err)
@@ -89,7 +110,7 @@ func TestInvalidExamplesFromFile(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("parse %s: %v", groupsOutputPath, err)
 	}
-	cases, err := invalidCases(mustScenario(t))
+	cases, err := casesOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,9 +142,13 @@ func TestInvalidExamplesFromFile(t *testing.T) {
 	}
 }
 
+// generatedOnce is the first run, which every repetition of the test compares with.
+var generatedOnce = sync.OnceValues(generateGroups)
+
 // TestGenerateGroupsIsDeterministic checks that two runs give the same bytes.
 func TestGenerateGroupsIsDeterministic(t *testing.T) {
-	a, err := generateGroups()
+	t.Parallel()
+	a, err := generatedOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
