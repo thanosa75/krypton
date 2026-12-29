@@ -113,8 +113,8 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | plan | 1 to 4 tasks, each with its own files | 1 planner, opus | plan |
 | review | Sanity and feasibility | 1 reviewer, opus | plan |
 | implement | Tasks that do not depend on each other run together; corrections of different tasks always do | up to 4 implementers, haiku | implement |
-| gate | `make ci`; protected files changed only if the plan names them | none | implement |
-| verify | First the whole change against plan, story and AGENTS.md; after a rejection only the corrections | 2 verifiers, sonnet | implement |
+| gate | `make ci`; protected files (checks, CI, `.claude/`, CLAUDE.md) changed only if the plan names them | none | implement |
+| verify | First the whole change against plan, story and AGENTS.md; after a rejection only the corrections. Facts in AGENTS.md may be corrected, its rules not | 2 verifiers, sonnet | implement |
 | publish | Takes in `develop`, pushes through the pre-push gate, opens the pull request | none | implement |
 | checks | Waits for the required checks on GitHub, then merges | none | implement |
 

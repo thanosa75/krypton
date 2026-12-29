@@ -6,9 +6,9 @@ Write the plan that the implementers will follow. Read the files you need; chang
 - A task `id` has 1 to 20 characters of a-z, 0-9 and `-`, such as `relay-list`, and is not `repair`.
 - A file belongs to exactly one task. List in `files` every file the task creates, changes or deletes, tests and `go.sum` included.
   A path that ends in `/` means the whole directory. CHANGELOG.md, documents and stories that must change belong to a task as well.
-- The factory refuses changes to `dev/`, `.github/`, `.claude/`, `Makefile`, `.golangci.yml`, `AGENTS.md` and `CLAUDE.md` unless a task names them.
-  Name them only when the ticket needs it, and never to weaken a check. The ticket needs it when the change makes a statement in AGENTS.md outdated,
-  such as what a directory contains: then a task names AGENTS.md and corrects that statement only.
+- The factory refuses changes to `dev/`, `.github/`, `.claude/`, `Makefile`, `.golangci.yml` and `CLAUDE.md` unless a task names them.
+  Name them only when the ticket needs it, and never to weaken a check.
+- When the change makes a statement of fact in AGENTS.md outdated, such as what a directory contains, a task corrects that statement. Its rules stay as they are.
 - `instructions` must be enough for an implementer on a small model that sees only its own task: interfaces, names, behaviour, edge cases, tests.
 - `criteria`: one entry for each "Accepted when" item, with the task and the test or check that proves it.
 - `commit_subject`: becomes the commit subject and the title of the pull request, such as `feat: add the sync module`.

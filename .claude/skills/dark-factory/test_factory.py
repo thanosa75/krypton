@@ -248,8 +248,8 @@ class Rules(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             git = lambda *a, check=True: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *a], cwd=d, text=True, capture_output=True, check=check)
 
-            def write(text):
-                Path(d, "AGENTS.md").write_text(text)
+            def write(text, name="CLAUDE.md"):
+                Path(d, name).write_text(text)
                 git("add", "-A")
                 git("commit", "-qm", text)
             git("init", "-q", "-b", "develop")
@@ -267,8 +267,10 @@ class Rules(unittest.TestCase):
             r.gate, r.emit, r.back_to_work = lambda: (True, ""), lambda *a, **k: None, lambda: "implement"
             r.judge = lambda judge, lane, findings: seen.append([x["file"] for x in findings])
             write("mine")
-            self.assertEqual((r.do_gate(), seen), ("implement", [["AGENTS.md"]]))
+            self.assertEqual((r.do_gate(), seen), ("implement", [["CLAUDE.md"]]))
             write("new")
+            self.assertEqual((r.do_gate(), len(seen)), ("verify", 1))
+            write("facts", "AGENTS.md")  # the owner allows it without a word in the plan
             self.assertEqual((r.do_gate(), len(seen)), ("verify", 1))
 
     def test_same_log_gives_the_same_state(self):
