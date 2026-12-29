@@ -149,8 +149,8 @@ func connectConns(ctx context.Context, dconn, lconn net.Conn, dialID, listenID *
 	return connectSides(ctx, ctx, dconn, lconn, dialID, listenID, expected, accepted)
 }
 
-// closeConnection closes the sessions of c that exist.
-func closeConnection(c connection) {
+// closeSessions closes the sessions of c that exist.
+func closeSessions(c connection) {
 	if c.dialer != nil {
 		_ = c.dialer.Close()
 	}
@@ -168,7 +168,7 @@ func mustConnect(t *testing.T, a, b *Identity, accepted []DeviceID) (*Session, *
 	if c.dialErr != nil || c.acceptErr != nil {
 		t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 	}
-	t.Cleanup(func() { closeConnection(c) })
+	t.Cleanup(func() { closeSessions(c) })
 	return c.dialer, c.listener
 }
 
@@ -225,7 +225,7 @@ func tcpSessions(t *testing.T, a, b *Identity, accepted []DeviceID) (*Session, *
 	if c.dialErr != nil || c.acceptErr != nil {
 		t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 	}
-	t.Cleanup(func() { closeConnection(c) })
+	t.Cleanup(func() { closeSessions(c) })
 	return c.dialer, c.listener
 }
 
@@ -349,8 +349,8 @@ func receiveAll(s *Session, total int) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// randomBytes returns n random bytes.
-func randomBytes(t *testing.T, n int) []byte {
+// sessionRandomBytes returns n random bytes.
+func sessionRandomBytes(t *testing.T, n int) []byte {
 	t.Helper()
 	b := make([]byte, n)
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {
@@ -595,8 +595,8 @@ func TestSessionLoopback(t *testing.T) {
 		}
 	}
 
-	toListener := randomBytes(t, 1<<20)
-	toDialler := randomBytes(t, 1<<20)
+	toListener := sessionRandomBytes(t, 1<<20)
+	toDialler := sessionRandomBytes(t, 1<<20)
 	type digest struct {
 		sum []byte
 		err error
@@ -735,7 +735,7 @@ func TestWrongDeviceKey(t *testing.T) {
 	b := freshIdentity(t)
 	dconn, lconn := pipeConns()
 	c := connectConns(t.Context(), dconn, lconn, a, b, DeviceID{0xee}, []DeviceID{a.DeviceID()})
-	t.Cleanup(func() { closeConnection(c) })
+	t.Cleanup(func() { closeSessions(c) })
 	checkCode(t, c.dialErr, CodeWrongDeviceKey)
 	if c.dialer != nil {
 		t.Error("the dialler got a session with another device")
@@ -763,7 +763,7 @@ func TestAcceptedList(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dconn, lconn := pipeConns()
 			c := connectConns(t.Context(), dconn, lconn, a, b, b.DeviceID(), tt.accepted)
-			t.Cleanup(func() { closeConnection(c) })
+			t.Cleanup(func() { closeSessions(c) })
 			if tt.wantOK {
 				if c.dialErr != nil || c.acceptErr != nil {
 					t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
@@ -801,7 +801,7 @@ func TestSessionOverOtherConns(t *testing.T) {
 			_ = p1.SetDeadline(deadline)
 			_ = p2.SetDeadline(deadline)
 			c := connectConns(t.Context(), newAsyncConn(p1), newAsyncConn(p2), a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
-			t.Cleanup(func() { closeConnection(c) })
+			t.Cleanup(func() { closeSessions(c) })
 			if c.dialErr != nil || c.acceptErr != nil {
 				t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 			}
@@ -1137,7 +1137,7 @@ func TestChangedOrCutStream(t *testing.T) {
 		dconn, lconn := pipeConns()
 		tc := &tamperConn{Conn: dconn}
 		c := connectConns(t.Context(), tc, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
-		t.Cleanup(func() { closeConnection(c) })
+		t.Cleanup(func() { closeSessions(c) })
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
@@ -1188,7 +1188,7 @@ func TestChangedOrCutStream(t *testing.T) {
 		dconn, lconn := pipeConns()
 		cw := &cutWriter{Conn: dconn}
 		c := connectConns(t.Context(), cw, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
-		t.Cleanup(func() { closeConnection(c) })
+		t.Cleanup(func() { closeSessions(c) })
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
@@ -1279,7 +1279,7 @@ func TestCancelLoopback(t *testing.T) {
 		rawD, rawL := tcpConns(t)
 		dconn, lconn := watch(rawD), watch(rawL)
 		c := connectConns(ctx, dconn, lconn, a, b, b.DeviceID(), accepted)
-		t.Cleanup(func() { closeConnection(c) })
+		t.Cleanup(func() { closeSessions(c) })
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
@@ -1305,7 +1305,7 @@ func TestCancelLoopback(t *testing.T) {
 		rawD, rawL := tcpConns(t)
 		dconn, lconn := watch(rawD), watch(rawL)
 		c := connectSides(dctx, t.Context(), dconn, lconn, a, b, b.DeviceID(), accepted)
-		t.Cleanup(func() { closeConnection(c) })
+		t.Cleanup(func() { closeSessions(c) })
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
@@ -1335,7 +1335,7 @@ func TestCancelDuringSend(t *testing.T) {
 	dconn, lconn := pipeConns()
 	bc := newBlockConn(dconn)
 	c := connectSides(ctx, t.Context(), bc, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
-	t.Cleanup(func() { closeConnection(c) })
+	t.Cleanup(func() { closeSessions(c) })
 	if c.dialErr != nil || c.acceptErr != nil {
 		t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 	}
@@ -1354,7 +1354,7 @@ func TestSessionCloseWhileRunning(t *testing.T) {
 	dconn, lconn := tcpConns(t)
 	bc := newBlockConn(dconn)
 	c := connectConns(t.Context(), bc, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
-	t.Cleanup(func() { closeConnection(c) })
+	t.Cleanup(func() { closeSessions(c) })
 	if c.dialErr != nil || c.acceptErr != nil {
 		t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 	}
@@ -1490,7 +1490,7 @@ func TestSessionDrainLimit(t *testing.T) {
 		if got := time.Since(start); got != closeLimit {
 			t.Errorf("the listener waited %v for the other side to close, want %v", got, closeLimit)
 		}
-		closeConnection(c)
+		closeSessions(c)
 	})
 }
 
@@ -1505,7 +1505,7 @@ func TestCancelDuringDrain(t *testing.T) {
 		lctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		c := connectSides(t.Context(), lctx, dconn, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
-		t.Cleanup(func() { closeConnection(c) })
+		t.Cleanup(func() { closeSessions(c) })
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
