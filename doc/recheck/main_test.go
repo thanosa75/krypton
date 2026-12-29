@@ -20,10 +20,10 @@ func copyDocs(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "vectors"), 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	for _, f := range []string{"PEER_SPEC.md", "PEER_NETWORK_SPEC.md"} {
+	for _, f := range []string{"PEER_SPEC.md", "PEER_NETWORK_SPEC.md", "PEER_GROUPS_SPEC.md"} {
 		copyFile(t, filepath.Join("..", f), filepath.Join(dir, f))
 	}
-	for _, f := range []string{"peer.json", "network.json"} {
+	for _, f := range []string{"peer.json", "network.json", "groups.json"} {
 		copyFile(t, filepath.Join("..", "vectors", f), filepath.Join(dir, "vectors", f))
 	}
 	return dir
@@ -31,13 +31,23 @@ func copyDocs(t *testing.T) string {
 
 func copyFile(t *testing.T, from, to string) {
 	t.Helper()
-	raw, err := os.ReadFile(from)
+	raw, err := readFile(from)
 	if err != nil {
 		t.Fatalf("read %s: %v", from, err)
 	}
-	if err := os.WriteFile(to, raw, 0o600); err != nil {
+	if err := writeFile(to, raw); err != nil {
 		t.Fatalf("write %s: %v", to, err)
 	}
+}
+
+// writeFile writes a file without leaving its directory.
+func writeFile(path string, data []byte) error {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return root.WriteFile(filepath.Base(path), data, 0o600)
 }
 
 // editVectors reads a copied vector file, lets the function change it, and writes it back.
@@ -53,7 +63,7 @@ func editVectors(t *testing.T, dir, file string, change func(vf *vectorFile)) {
 	if err != nil {
 		t.Fatalf("marshal copy: %v", err)
 	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := writeFile(path, raw); err != nil {
 		t.Fatalf("write copy: %v", err)
 	}
 }
@@ -61,7 +71,7 @@ func editVectors(t *testing.T, dir, file string, change func(vf *vectorFile)) {
 // replaceInFile replaces the first occurrence of old in a copied file.
 func replaceInFile(t *testing.T, path, old, repl string) {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	raw, err := readFile(path)
 	if err != nil {
 		t.Fatalf("read copy: %v", err)
 	}
@@ -69,48 +79,31 @@ func replaceInFile(t *testing.T, path, old, repl string) {
 		t.Fatalf("%q not found in copy", old)
 	}
 	out := bytes.Replace(raw, []byte(old), []byte(repl), 1)
-	if err := os.WriteFile(path, out, 0o600); err != nil {
+	if err := writeFile(path, out); err != nil {
 		t.Fatalf("write copy: %v", err)
 	}
 }
 
-// runCopy runs the two recalculated suites on a directory and returns the output and the differences.
+// runCopy runs all suites on a directory and returns the output and the differences.
 func runCopy(t *testing.T, dir string) (string, int, error) {
 	t.Helper()
 	var buf bytes.Buffer
-	n, err := runSuites(&buf, dir, recalculatedSuites())
+	n, err := run(&buf, dir)
 	return buf.String(), n, err
 }
 
 // TestRunRepositoryFilesHasNoDifference runs all three suites on the repository.
-// It fails until the groups suite is recalculated, and it must not be skipped.
 func TestRunRepositoryFilesHasNoDifference(t *testing.T) {
-	var buf bytes.Buffer
-	n, err := run(&buf, "..")
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	if n != 0 {
-		t.Fatalf("differences %d, want 0\n%s", n, buf.String())
-	}
-	if !strings.HasSuffix(buf.String(), "differences: 0\n") {
-		t.Fatalf("last line is not differences: 0\n%s", buf.String())
-	}
-}
-
-// TestPeerAndNetworkHaveNoDifference checks the two suites that are recalculated now.
-func TestPeerAndNetworkHaveNoDifference(t *testing.T) {
 	out, n, err := runCopy(t, "..")
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if n != 0 {
+	if n != 0 || !strings.HasSuffix(out, "differences: 0\n") {
 		t.Fatalf("differences %d, want 0\n%s", n, out)
 	}
 }
 
-// TestResultFile compares the output with doc/recheck/result.txt. That file is
-// created by task t3. Until then this test fails, and it must not be skipped.
+// TestResultFile compares the output with doc/recheck/result.txt.
 func TestResultFile(t *testing.T) {
 	var buf bytes.Buffer
 	if _, err := run(&buf, ".."); err != nil {
@@ -119,7 +112,7 @@ func TestResultFile(t *testing.T) {
 	out := buf.String()
 	want, err := os.ReadFile("result.txt")
 	if err != nil {
-		t.Fatalf("result.txt is missing (task t3 creates it): %v", err)
+		t.Fatalf("result.txt is missing: %v", err)
 	}
 	if string(want) != out {
 		t.Fatalf("result.txt differs from the run output")
@@ -194,7 +187,7 @@ func TestRenamedVectorIsADifference(t *testing.T) {
 
 func TestVersionMismatchFails(t *testing.T) {
 	dir := copyDocs(t)
-	editVectors(t, dir, "peer.json", func(vf *vectorFile) { vf.Version = 2 })
+	editVectors(t, dir, "peer.json", func(vf *vectorFile) { vf.Version = 1 })
 	if _, _, err := runCopy(t, dir); err == nil {
 		t.Fatal("version mismatch did not fail")
 	}
@@ -202,7 +195,7 @@ func TestVersionMismatchFails(t *testing.T) {
 
 func TestVersionThreeFails(t *testing.T) {
 	dir := copyDocs(t)
-	replaceInFile(t, filepath.Join(dir, "PEER_SPEC.md"), "| Specification version | 1 |", "| Specification version | 3 |")
+	replaceInFile(t, filepath.Join(dir, "PEER_SPEC.md"), "| Specification version | 2 |", "| Specification version | 3 |")
 	editVectors(t, dir, "peer.json", func(vf *vectorFile) { vf.Version = 3 })
 	if _, _, err := runCopy(t, dir); err == nil {
 		t.Fatal("version 3 did not fail")
@@ -211,7 +204,7 @@ func TestVersionThreeFails(t *testing.T) {
 
 func TestMissingSpecVersionFails(t *testing.T) {
 	dir := copyDocs(t)
-	replaceInFile(t, filepath.Join(dir, "PEER_SPEC.md"), "| Specification version | 1 |", "| Version | 1 |")
+	replaceInFile(t, filepath.Join(dir, "PEER_SPEC.md"), "| Specification version | 2 |", "| Version | 1 |")
 	if _, _, err := runCopy(t, dir); err == nil {
 		t.Fatal("missing specification version did not fail")
 	}
@@ -230,7 +223,7 @@ func TestMissingVectorFileFails(t *testing.T) {
 func TestSpecVersionOfTruncatedHeader(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "short.md")
-	if err := os.WriteFile(path, []byte("| Specification version | 1"), 0o600); err != nil {
+	if err := writeFile(path, []byte("| Specification version | 1")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if _, err := specVersion(path); err == nil {
@@ -304,7 +297,7 @@ func TestNoNetworkOrSleep(t *testing.T) {
 				t.Errorf("%s imports %s", f, path)
 			}
 		}
-		raw, err := os.ReadFile(f)
+		raw, err := readFile(f)
 		if err != nil {
 			t.Fatalf("read %s: %v", f, err)
 		}
@@ -314,12 +307,25 @@ func TestNoNetworkOrSleep(t *testing.T) {
 	}
 }
 
-// TestRunFailsForGroupsUntilRecalculated keeps the run from passing without the groups file.
-func TestRunFailsForGroupsUntilRecalculated(t *testing.T) {
+func TestMissingGroupsFileFails(t *testing.T) {
 	dir := copyDocs(t)
-	_, err := run(&bytes.Buffer{}, dir)
-	if err == nil || !strings.Contains(err.Error(), "groups.json") {
+	if err := os.Remove(filepath.Join(dir, "vectors", "groups.json")); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, _, err := runCopy(t, dir); err == nil || !strings.Contains(err.Error(), "groups.json") {
 		t.Fatalf("run without groups: err = %v", err)
+	}
+}
+
+func TestOneChangedRefusalIsOneDifference(t *testing.T) {
+	dir := copyDocs(t)
+	editVectors(t, dir, "groups.json", func(vf *vectorFile) { vf.Invalid[0].Rule = "BAD_SIGNATURE" })
+	text, n, err := runCopy(t, dir)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if n != 1 || !strings.Contains(text, "link-unknown-format DIFFERENT expected BAD_SIGNATURE calculated UNKNOWN_FORMAT") {
+		t.Fatalf("changed refusal: differences %d\n%s", n, text)
 	}
 }
 

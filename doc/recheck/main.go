@@ -6,11 +6,12 @@
 // Outputs: one line per vector on standard output, then the version and counts
 // of each file, then `differences: N`. The process exits with 1 on any
 // difference or error. Errors go to standard error through log/slog.
-// It calls crypto.go, vectors.go, peer.go, network.go and groups.go.
+// It calls crypto.go, vectors.go, peer.go, network.go, groups.go and rules.go.
 package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,23 +29,22 @@ type suite struct {
 	spec    string
 	json    string
 	names   []string
-	calc    func(name string) calculator
+	calc    func(name string, version int) calculator
 	invalid func(w io.Writer, file string, vf *vectorFile) (int, error)
 }
 
-// recalculatedSuites lists the suites that this program recalculates.
-func recalculatedSuites() []suite {
-	return []suite{
-		{spec: "PEER_SPEC.md", json: "peer.json", names: peerNames, calc: peerCalculator},
-		{spec: "PEER_NETWORK_SPEC.md", json: "network.json", names: networkNames, calc: networkCalculator},
-	}
+// anyVersion adapts the calculators that do not depend on the version.
+func anyVersion(f func(name string) calculator) func(string, int) calculator {
+	return func(name string, _ int) calculator { return f(name) }
 }
 
 // suites lists the three specifications in the order of the output.
 func suites() []suite {
-	// groups.json is not recalculated yet. The run fails for it, so that no
-	// result can pass without checking the group vectors and invalid examples.
-	return append(recalculatedSuites(), suite{spec: "PEER_GROUPS_SPEC.md", json: "groups.json"})
+	return []suite{
+		{spec: "PEER_SPEC.md", json: "peer.json", names: peerNames, calc: anyVersion(peerCalculator)},
+		{spec: "PEER_NETWORK_SPEC.md", json: "network.json", names: networkNames, calc: anyVersion(networkCalculator)},
+		{spec: "PEER_GROUPS_SPEC.md", json: "groups.json", names: groupNames, calc: groupCalculator, invalid: checkInvalid},
+	}
 }
 
 // specVersionPattern matches the header row of a specification: `| Specification version | N |`.
@@ -52,12 +52,11 @@ var specVersionPattern = regexp.MustCompile(`^\| Specification version \| (\d+) 
 
 // specVersion reads the version from the header table of a specification.
 func specVersion(path string) (int, error) {
-	f, err := os.Open(path)
+	raw, err := readFile(path)
 	if err != nil {
-		return 0, fmt.Errorf("open specification: %w", err)
+		return 0, fmt.Errorf("specification: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(bytes.NewReader(raw))
 	for sc.Scan() {
 		m := specVersionPattern.FindStringSubmatch(sc.Text())
 		if m == nil {
@@ -86,18 +85,25 @@ func checkVersion(specVer, jsonVer int) error {
 	return nil
 }
 
-// run checks every suite under dir and returns the number of differences.
-func run(w io.Writer, dir string) (int, error) {
-	return runSuites(w, dir, suites())
+// reportWriter keeps the first write error.
+type reportWriter struct {
+	w   io.Writer
+	err error
 }
 
-// runSuites checks the given suites under dir and returns the number of differences.
-func runSuites(w io.Writer, dir string, list []suite) (int, error) {
+func (r *reportWriter) Write(p []byte) (int, error) {
+	n, err := r.w.Write(p)
+	if r.err == nil {
+		r.err = err
+	}
+	return n, err
+}
+
+// run checks every suite under dir and returns the number of differences.
+func run(out io.Writer, dir string) (int, error) {
+	w := &reportWriter{w: out}
 	total := 0
-	for _, s := range list {
-		if s.calc == nil {
-			return total, fmt.Errorf("%s: recalculation is not implemented yet", s.json)
-		}
+	for _, s := range suites() {
 		specVer, err := specVersion(filepath.Join(dir, s.spec))
 		if err != nil {
 			return total, err
@@ -109,9 +115,10 @@ func runSuites(w io.Writer, dir string, list []suite) (int, error) {
 		if err := checkVersion(specVer, vf.Version); err != nil {
 			return total, fmt.Errorf("%s: %w", s.json, err)
 		}
-		fmt.Fprintf(w, "%s version %d matches %s version %d\n", s.spec, specVer, s.json, vf.Version)
+		emit(w, "%s version %d matches %s version %d\n", s.spec, specVer, s.json, vf.Version)
 
-		diffs, err := checkValid(w, s.json, vf, s.names, s.calc)
+		calc := func(name string) calculator { return s.calc(name, vf.Version) }
+		diffs, err := checkValid(w, s.json, vf, s.names, calc)
 		if err != nil {
 			return total, err
 		}
@@ -119,7 +126,7 @@ func runSuites(w io.Writer, dir string, list []suite) (int, error) {
 		if len(vf.Invalid) > 0 {
 			if s.invalid == nil {
 				for _, inv := range vf.Invalid {
-					fmt.Fprintf(w, "%s %s NO CHECK\n", s.json, inv.Name)
+					emit(w, "%s %s NO CHECK\n", s.json, inv.Name)
 					total++
 				}
 			} else {
@@ -130,9 +137,12 @@ func runSuites(w io.Writer, dir string, list []suite) (int, error) {
 				total += n
 			}
 		}
-		fmt.Fprintf(w, "%s version %d vectors %d invalid %d\n", s.json, vf.Version, len(vf.Vectors), len(vf.Invalid))
+		emit(w, "%s version %d vectors %d invalid %d\n", s.json, vf.Version, len(vf.Vectors), len(vf.Invalid))
 	}
-	fmt.Fprintf(w, "differences: %d\n", total)
+	emit(w, "differences: %d\n", total)
+	if w.err != nil {
+		return total, fmt.Errorf("write report: %w", w.err)
+	}
 	return total, nil
 }
 

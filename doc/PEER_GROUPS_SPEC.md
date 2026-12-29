@@ -446,7 +446,7 @@ The inviter sends `JOIN_DECISION` 1 (approved) only after the person at the invi
 
 **G-54 Sealed keys.** The plaintext is the count (2) followed by the signed key messages. It is encrypted with AES-256-GCM. The key is `derive(code secret, "join-delivery-key", exporter)`. The nonce is the first 12 bytes of `derive(code secret, "join-delivery-nonce", exporter)`, and there are no additional data. There is one encryption for each session. The result is at most 1,048,576 bytes with the tag of 16 bytes.
 
-**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof.
+**G-55 Invitation.** An invitation is single use. It lasts 10 minutes (600,000 ms; at 600,000 ms it has expired) and ends after 5 failed proofs, on cancel and when the app closes. A connection whose proof succeeded before the end may finish the comparison within 120 s after its proof.
 
 The local reasons are `INVITATION_USED`, `INVITATION_EXPIRED`, `TOO_MANY_ATTEMPTS` and `INVITATION_CANCELLED`. Nothing of the group (key, list or name) is sent before approval. A connection lost before `JOIN_OPEN` was sent leaves the code valid until it expires. After an opening was sent, the invitation ends. This is stricter than KR-047 criterion 7, which allows the code to be used again until approval; this specification gives approval after the opening, so the code is spent before approval (see section 19 for item 8 and section 20 for the open point).
 
@@ -482,7 +482,7 @@ A device that is in `removed` is refused with code 10 after its notice (G-19). T
 |---|---|---|---|
 | `UNKNOWN_FORMAT` | Format byte not known | closes | `link-unknown-format` |
 | `MALFORMED_OBJECT` | Wrong length, trailing bytes, unknown kind or role, bad UTF-8, order or duplicate, identifier not matching its key, unknown person, zero where from 1 is required | closes | `group-key-with-a-vault`, `base-with-trailing-byte` |
-| `LIMIT_EXCEEDED` | Size over the limit of the kind, checked before memory is reserved; a key number over the ceiling of the recovery number (section 3.1); an addition above 64 devices is only ignored | closes | `addition-over-limit`, `base-key-number-over-limit`, `base-vault-key-number-over-limit` |
+| `LIMIT_EXCEEDED` | Size over the limit of the kind, checked before memory is reserved; a text or a list over its maximum; a key number over the ceiling of the recovery number (section 3.1); an addition above 64 devices is only ignored | closes | `addition-over-limit`, `base-key-number-over-limit`, `base-vault-key-number-over-limit` |
 | `WRONG_GROUP` | Group identifier differs | closes | `base-of-another-group` |
 | `BAD_SIGNATURE` | Signature not valid under the signing key of its label | closes | `base-signed-with-another-key`, `recovery-signed-with-the-group-key`, `removal-signed-by-a-member` |
 | `BROKEN_CHAIN` | A link that does not follow its previous link in digest, serial or recovery number; a recovery that names another administering device and keeps the group signing key (G-04); a handover that keeps the group signing key or the admin device | closes | `handover-with-raised-recovery-number`, `handover-keeps-the-signing-key`, `handover-keeps-the-admin`, `recovery-by-another-device-keeps-the-signing-key`, `removal-notice-links-do-not-connect` |
@@ -496,7 +496,7 @@ A device that is in `removed` is refused with code 10 after its notice (G-19). T
 | `KEY_NUMBER_TOO_LOW` | Base with a key number below the rule of G-21 | closes | `base-after-recovery-with-a-low-key-number` |
 | `ADMIN_MISSING` | The admin device of the link is not in the base | closes | `base-without-the-admin` |
 | `REMOVED_DEVICE` | Base that lists a device as both listed and removed: closes. Addition for a removed device: ignored | closes (base); ignored (addition) | `base-lists-a-removed-device`, `addition-of-a-removed-device` |
-| `UNKNOWN_SIGNER` | Signer not in the base; kept aside (G-13) | ignored | `addition-by-an-unknown-signer`, `key-message-of-a-removed-signer` |
+| `UNKNOWN_SIGNER` | Signer not in the base, kept aside (G-13); a key message under the group signing key that names a device other than the admin device of its link | ignored | `addition-by-an-unknown-signer`, `key-message-of-a-removed-signer` |
 | `ADDITION_BY_REMOVED_DEVICE` | Addition signed by a removed device | ignored | `addition-by-a-removed-device`, `addition-by-a-removed-device-with-a-lower-digest` |
 | `OTHER_PERSON` | Addition for a person other than the signer's | ignored | `addition-for-another-person` |
 | `ADDITION_CONFLICT` | A second addition for the same device with other content | ignored, reported | `two-additions-for-one-device` |
@@ -521,6 +521,12 @@ A device that is in `removed` is refused with code 10 after its notice (G-19). T
 | `MESSAGE_TOO_LONG` | Message over its limit (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `frame-over-limit` |
 | `MESSAGE_OUT_OF_ORDER` | Frame not allowed in this session or stage (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `handover-offer-in-an-old-key-session`, `join-package-before-approval` |
 | `MALFORMED_MESSAGE` | Message that does not parse (P-24 of [PEER_SPEC.md](PEER_SPEC.md)) | session ends | `frame-unknown-type`, `frame-short-header`, `frame-wrong-length`, `frame-header-length` |
+
+When an object breaks several rules, the first one in these orders gives the name:
+
+- Base: size, parsing, group identifier, link digest, signature, admin device, removed device, ceiling of the key numbers, lowest key number.
+- Key message: size, parsing, group identifier, link digest, signer, signature, recipient, access, key number, age of the link, opening.
+- Invitation: used, cancelled, 5 failed proofs, 10 minutes.
 
 There are 41 names. The last column gives the examples of each name in `invalid`. The three names at the end are those of [PEER_SPEC.md](PEER_SPEC.md), and the table uses them for the new frames.
 

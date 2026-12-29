@@ -14,6 +14,6 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Specification of device identities, sessions and keys, [doc/PEER_SPEC.md](doc/PEER_SPEC.md), version 2, with test vectors. In review under KR-025.
 - Specification of joining, membership, removal and recovery of groups, [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md), version 2, with test vectors in `doc/vectors/groups.json`. In review under KR-025.
 - Specification of how devices find and reach each other, [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md), version 2, with test vectors. In review under KR-025.
-- Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The review is not closed: two findings are not yet in the text, and the second program does not yet check `groups.json`.
+- Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The review is not closed: two findings are not yet in the text and one is open. The second program reports no difference for the three vector files.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code and not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.

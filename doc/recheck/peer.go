@@ -8,10 +8,14 @@ package main
 // It calls crypto.go only.
 
 import (
+	"bytes"
 	"crypto/hmac"
+	"crypto/hpke"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"math"
+	"slices"
 )
 
 // peerNames is the expected list of valid vectors of peer.json, in the order of Table 12.
@@ -168,11 +172,10 @@ func peerCalculator(name string) calculator {
 			if err != nil {
 				return nil, err
 			}
-			diff := int64(binary.BigEndian.Uint64(peer)) -
-				(int64(binary.BigEndian.Uint64(own)) + int64(binary.BigEndian.Uint32(rt))/2)
-			out := make([]byte, 8)
-			binary.BigEndian.PutUint64(out, uint64(diff))
-			return out, nil
+			// Unsigned arithmetic wraps to the two's complement of the signed difference.
+			diff := binary.BigEndian.Uint64(peer) -
+				(binary.BigEndian.Uint64(own) + uint64(binary.BigEndian.Uint32(rt))/2)
+			return binary.BigEndian.AppendUint64(nil, diff), nil
 		}
 	}
 	return nil
@@ -212,8 +215,34 @@ func deliverVector(label string) calculator {
 		if args.plaintext, err = in.get("plaintext", 32); err != nil {
 			return nil, err
 		}
-		return hpkeSeal(label, args)
+		out, err := hpkeSeal(label, args)
+		if err != nil {
+			return nil, err
+		}
+		return out, openAndCompare(label, args, out)
 	}
+}
+
+// openAndCompare opens a sealed key with crypto/hpke, as a check by a second route.
+func openAndCompare(label string, in hpkeSealInputs, sealed []byte) error {
+	sk, err := hpke.MLKEM768X25519().NewPrivateKey(in.receivingSeed)
+	if err != nil {
+		return fmt.Errorf("receiving seed: %w", err)
+	}
+	const encSize = 1120
+	info := infoBytes(label, slices.Concat(in.recipientID, in.keyNumber))
+	rec, err := hpke.NewRecipient(sealed[:encSize], sk, hpke.HKDFSHA256(), hpke.AES256GCM(), info)
+	if err != nil {
+		return fmt.Errorf("HPKE recipient: %w", err)
+	}
+	plain, err := rec.Open(nil, sealed[encSize:])
+	if err != nil {
+		return fmt.Errorf("HPKE open: %w", err)
+	}
+	if !bytes.Equal(plain, in.plaintext) {
+		return fmt.Errorf("HPKE open gives another plaintext")
+	}
+	return nil
 }
 
 // proofVector is the MAC of P-57: HMAC-SHA-256 with the proof key, over
@@ -253,13 +282,14 @@ func proofVector(label string) calculator {
 
 // frame builds a frame of Table 2: version 1, type, 4-byte payload length, payload (P-19).
 func frame(typ byte, payload []byte) ([]byte, error) {
-	if uint64(len(payload)) > 0xffffffff {
+	length := uint64(len(payload))
+	if length > math.MaxUint32 {
 		return nil, fmt.Errorf("payload too long for a frame")
 	}
 	out := make([]byte, 6, 6+len(payload))
 	out[0] = 1
 	out[1] = typ
-	binary.BigEndian.PutUint32(out[2:6], uint32(len(payload)))
+	binary.BigEndian.PutUint32(out[2:6], uint32(length&math.MaxUint32))
 	return append(out, payload...), nil
 }
 
@@ -268,13 +298,13 @@ func derTLV(tag byte, content []byte) []byte {
 	n := len(content)
 	var head []byte
 	if n < 0x80 {
-		head = []byte{tag, byte(n)}
+		head = []byte{tag, byte(n & 0x7f)}
 	} else {
 		var lenBytes []byte
 		for v := n; v > 0; v >>= 8 {
-			lenBytes = append([]byte{byte(v)}, lenBytes...)
+			lenBytes = append([]byte{byte(v & 0xff)}, lenBytes...)
 		}
-		head = append([]byte{tag, 0x80 | byte(len(lenBytes))}, lenBytes...)
+		head = append([]byte{tag, 0x80 | byte(len(lenBytes)&0x7f)}, lenBytes...)
 	}
 	return append(head, content...)
 }

@@ -559,7 +559,8 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 		add(name, rule, checkFrameInputs, fixed("allowed_types", types), fixed("frame", frameBytes))
 	}
 	listDone := []byte{protocolVersion, byte(frameListDone), 0, 0, 0, 0}
-	frameCase("frame-over-limit", refusalMessageTooLong, append(bytes.Clone(listDone), 0), frameListDone)
+	frameCase("frame-over-limit", refusalMessageTooLong,
+		[]byte{protocolVersion, byte(frameListDone), 0, 0, 0, 1, 0}, frameListDone)
 	oldKey := []frameType{frameRemovalNotice, frameListState, frameListPart, frameListDone, frameConfirm}
 	frameCase("handover-offer-in-an-old-key-session", refusalMessageOutOfOrder,
 		g.keep(handoverOfferFrame(s.createDigest, s.member.id)), oldKey...)
@@ -570,7 +571,7 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 	frameCase("frame-wrong-length", refusalMalformedMessage,
 		[]byte{protocolVersion, byte(frameJoinProof), 0, 0, 0, 0}, frameJoinProof)
 	frameCase("frame-header-length", refusalMalformedMessage,
-		[]byte{protocolVersion, byte(frameListDone), 0, 0, 0, 5}, frameListDone)
+		[]byte{protocolVersion, byte(frameJoinDecision), 0, 0, 0, 1}, frameJoinDecision)
 
 	return cases, g.err
 }

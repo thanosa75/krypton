@@ -1,11 +1,12 @@
 # Answers to the notes on the groups specification
 
-No notes on `PEER_GROUPS_SPEC.md` are present in `README.md` of this program. Its notes section ("Notes on version 1") says there are no notes for `peer` and `network`, and it lists no note on the groups specification.
+The notes are in [README.md](README.md), section "Notes on version 2". Findings are numbered as in [PEER_REVIEW.md](../PEER_REVIEW.md). `differences: 0` holds for specification version 2 after these answers.
 
-The program does not yet recalculate `groups.json`. Its README says the run stops at that file, so `differences: 0` is not confirmed for the groups vectors. That is open until the program supports the groups file (task t1).
-
-Open items, as of specification version 2:
-
-| Note | Finding | Severity | Rule | Status |
+| Note | Finding | Severity | Rule | What the text or generator says now |
 |---|---|---|---|---|
-| (none in README) | — | — | — | open: groups file not recalculated by this program |
+| 1 | R-26 | medium | P-19, P-24 | P-24 states that the payload length is the value of the header. The generator checks it that way, and the two frame examples were rebuilt. |
+| 2 | R-27 | low | section 14 | `LIMIT_EXCEEDED` covers a text or a list over its maximum. |
+| 3 | R-28 | low | section 14 | The order of the base checks is written under the refusal table. |
+| 4 | R-29 | low | section 14 | The order of the key message checks is written there. The other signer is `UNKNOWN_SIGNER`, as the generator had it. This program was changed. |
+| 5 | R-30 | low | G-55, section 14 | The order is used, cancelled, failed proofs, time. At 600,000 ms the invitation has expired. This program was changed. |
+| 6 | R-31 | low | section 3.1 | Open. The text does not name a refusal for a create link with a last key number above 0 and within the ceiling. |

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 // vectorFile is the JSON layout of doc/vectors/*.json.
@@ -21,13 +22,17 @@ type vectorFile struct {
 	Spec    string         `json:"spec"`
 	Version int            `json:"version"`
 	Vectors []vectorEntry  `json:"vectors"`
-	Invalid []invalidEntry `json:"invalid"`
+	Invalid []invalidEntry `json:"invalid,omitempty"`
+	// values holds the calculated output of each vector, for inputs that name one.
+	values map[string][]byte
 }
 
 // namedHex is one input of a vector or of an invalid example.
 type namedHex struct {
 	Name string `json:"name"`
-	Hex  string `json:"hex"`
+	Hex  string `json:"hex,omitempty"`
+	// Vector names another vector, whose output is the value.
+	Vector string `json:"vector,omitempty"`
 }
 
 // vectorEntry is one valid vector.
@@ -52,6 +57,11 @@ type calculator func(in inputs) ([]byte, error)
 
 // decodeInputs converts the named hex inputs. A duplicate name or bad hex is an error.
 func decodeInputs(list []namedHex) (inputs, error) {
+	return resolveInputs(list, nil)
+}
+
+// resolveInputs is decodeInputs with the calculated values of other vectors.
+func resolveInputs(list []namedHex, values map[string][]byte) (inputs, error) {
 	out := make(inputs, len(list))
 	for _, item := range list {
 		if _, dup := out[item.Name]; dup {
@@ -60,6 +70,13 @@ func decodeInputs(list []namedHex) (inputs, error) {
 		b, err := hex.DecodeString(item.Hex)
 		if err != nil {
 			return nil, fmt.Errorf("input %q: %w", item.Name, err)
+		}
+		if item.Vector != "" {
+			value, ok := values[item.Vector]
+			if !ok || item.Hex != "" {
+				return nil, fmt.Errorf("input %q: no value of vector %q, or hex given as well", item.Name, item.Vector)
+			}
+			b = value
 		}
 		out[item.Name] = b
 	}
@@ -88,14 +105,36 @@ func shortHex(b []byte) string {
 	return fmt.Sprintf("%s... (length %d, sha256 %s)", hex.EncodeToString(b[:32]), len(b), hex.EncodeToString(sum[:]))
 }
 
-// readVectorFile reads and parses one vector file.
+// readFile reads a file without leaving its directory.
+func readFile(path string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("open directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	raw, err := root.ReadFile(filepath.Base(path))
+	if err != nil {
+		return nil, fmt.Errorf("read file: %w", err)
+	}
+	return raw, nil
+}
+
+// emit writes one line of the report. A write error is kept by the writer of
+// runSuites, which returns it at the end of the run.
+func emit(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+// readVectorFile reads and parses one vector file. An unknown field is an error.
 func readVectorFile(path string) (*vectorFile, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read vectors: %w", err)
 	}
 	var vf vectorFile
-	if err := json.Unmarshal(raw, &vf); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&vf); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return &vf, nil
@@ -109,58 +148,67 @@ func checkValid(w io.Writer, file string, vf *vectorFile, names []string, calc f
 		byName[v.Name] = append(byName[v.Name], v)
 	}
 	diffs := 0
+	vf.values = make(map[string][]byte, len(names))
 	for _, name := range names {
 		entries := byName[name]
 		delete(byName, name)
 		switch len(entries) {
 		case 0:
-			fmt.Fprintf(w, "%s %s MISSING\n", file, name)
+			emit(w, "%s %s MISSING\n", file, name)
 			diffs++
 			continue
 		case 1:
 		default:
-			fmt.Fprintf(w, "%s %s DUPLICATE count %d\n", file, name, len(entries))
+			emit(w, "%s %s DUPLICATE count %d\n", file, name, len(entries))
 			diffs++
 			continue
 		}
-		n, err := checkOne(w, file, entries[0], calc(name))
+		n, err := checkOne(w, file, entries[0], calc(name), vf.values)
 		if err != nil {
 			return diffs, err
 		}
 		diffs += n
 	}
 	for name := range byName {
-		fmt.Fprintf(w, "%s %s UNKNOWN\n", file, name)
+		emit(w, "%s %s UNKNOWN\n", file, name)
 		diffs++
 	}
 	return diffs, nil
 }
 
 // checkOne calculates one vector and writes its line. It returns 1 for a difference.
-func checkOne(w io.Writer, file string, v vectorEntry, f calculator) (int, error) {
+// It adds the calculated value to values, if given.
+func checkOne(w io.Writer, file string, v vectorEntry, f calculator, values ...map[string][]byte) (int, error) {
+	var known map[string][]byte
+	if len(values) > 0 {
+		known = values[0]
+	}
 	if f == nil {
-		fmt.Fprintf(w, "%s %s ERROR no calculator\n", file, v.Name)
+		emit(w, "%s %s ERROR no calculator\n", file, v.Name)
 		return 1, nil
 	}
-	in, err := decodeInputs(v.Inputs)
+	in, err := resolveInputs(v.Inputs, known)
 	if err != nil {
-		fmt.Fprintf(w, "%s %s ERROR %v\n", file, v.Name, err)
+		emit(w, "%s %s ERROR %v\n", file, v.Name, err)
 		return 1, nil
 	}
 	expected, err := hex.DecodeString(v.Output)
 	if err != nil {
-		fmt.Fprintf(w, "%s %s ERROR output: %v\n", file, v.Name, err)
+		emit(w, "%s %s ERROR output: %v\n", file, v.Name, err)
 		return 1, nil
 	}
 	calculated, err := f(in)
 	if err != nil {
-		fmt.Fprintf(w, "%s %s ERROR %v\n", file, v.Name, err)
+		emit(w, "%s %s ERROR %v\n", file, v.Name, err)
 		return 1, nil
 	}
+	if known != nil {
+		known[v.Name] = calculated
+	}
 	if bytes.Equal(calculated, expected) {
-		fmt.Fprintf(w, "%s %s ok\n", file, v.Name)
+		emit(w, "%s %s ok\n", file, v.Name)
 		return 0, nil
 	}
-	fmt.Fprintf(w, "%s %s DIFFERENT expected %s calculated %s\n", file, v.Name, shortHex(expected), shortHex(calculated))
+	emit(w, "%s %s DIFFERENT expected %s calculated %s\n", file, v.Name, shortHex(expected), shortHex(calculated))
 	return 1, nil
 }

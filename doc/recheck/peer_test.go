@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 )
 
@@ -117,6 +118,5 @@ func TestClockDifferencePositive(t *testing.T) {
 }
 
 func be64(v uint64) []byte {
-	return []byte{byte(v >> 56), byte(v >> 48), byte(v >> 40), byte(v >> 32),
-		byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
+	return binary.BigEndian.AppendUint64(nil, v)
 }

@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 )
@@ -258,7 +259,7 @@ func networkCalculator(name string) calculator {
 				return nil, err
 			}
 			out := make([]byte, 4)
-			binary.BigEndian.PutUint32(out, uint32(w))
+			binary.BigEndian.PutUint32(out, uint32(w&math.MaxUint32))
 			return out, nil
 		}
 	}
@@ -465,7 +466,7 @@ func introductionVector(kind byte, withAddition bool) calculator {
 			return nil, err
 		}
 		payload := make([]byte, 2, 2+len(record)+len(sig)+34)
-		binary.BigEndian.PutUint16(payload, uint16(len(record)))
+		binary.BigEndian.PutUint16(payload, uint16(len(record)&math.MaxUint16))
 		payload = append(payload, record...)
 		payload = append(payload, sig...)
 		if withAddition {

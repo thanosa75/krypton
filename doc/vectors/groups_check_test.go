@@ -20,6 +20,7 @@ func checkedUint32(t *testing.T, v uint64) uint32 {
 	t.Helper()
 	if v > math.MaxUint32 {
 		t.Fatalf("%d does not fit uint32", v)
+		return 0
 	}
 	return uint32(v)
 }
@@ -29,6 +30,7 @@ func checkedUint16(t *testing.T, v int) uint16 {
 	t.Helper()
 	if v < 0 || v > math.MaxUint16 {
 		t.Fatalf("%d does not fit uint16", v)
+		return 0
 	}
 	return uint16(v)
 }
@@ -170,7 +172,9 @@ func TestFrameOrderFollowsP24(t *testing.T) {
 		{"type before length", []byte{protocolVersion, 0x7f, 0, 0, 0, 1, 0}, allowed, refusalMalformedMessage},
 		{"length before order", tooLong, none, refusalMessageTooLong},
 		{"order before exact length", []byte{protocolVersion, byte(frameJoinProof), 0, 0, 0, 0}, none, refusalMessageOutOfOrder},
-		{"header length mismatch", []byte{protocolVersion, byte(frameListDone), 0, 0, 0, 5}, allowed, refusalMalformedMessage},
+		{"header length over the limit", []byte{protocolVersion, byte(frameListDone), 0, 0, 0, 5}, allowed, refusalMessageTooLong},
+		{"header length mismatch", []byte{protocolVersion, byte(frameJoinDecision), 0, 0, 0, 1},
+			map[frameType]bool{frameJoinDecision: true}, refusalMalformedMessage},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

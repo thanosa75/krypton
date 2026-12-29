@@ -172,6 +172,8 @@ Table 2. Message types.
 5. The payload length is exactly the fixed length, or at least the minimum, else `MALFORMED_MESSAGE` (7).
 6. The content is valid: key number, echo, time and MAC. Else `MALFORMED_MESSAGE` (7) or `WRONG_GROUP_KEY` (4).
 
+The payload length in steps 3 and 5 is the value of the header. A frame whose bytes do not match that value is `MALFORMED_MESSAGE` (7), checked after step 5.
+
 For a type of fixed length, step 3 gives code 5 for a longer payload, and step 5 gives code 7 for a shorter one.
 
 ### 3.4 Session kinds

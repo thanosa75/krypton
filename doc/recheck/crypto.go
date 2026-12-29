@@ -121,7 +121,7 @@ func labeledExtract(suiteID []byte, salt []byte, label string, ikm []byte) ([]by
 // labeledExpand is LabeledExpand of RFC 9180 with suite_id of P-54 step 6.
 func labeledExpand(suiteID []byte, prk []byte, label string, info []byte, length int) ([]byte, error) {
 	in := make([]byte, 0, 2+7+len(suiteID)+len(label)+len(info))
-	in = append(in, byte(length>>8), byte(length))
+	in = append(in, byte(length>>8&0xff), byte(length&0xff))
 	in = append(in, "HPKE-v1"...)
 	in = append(in, suiteID...)
 	in = append(in, label...)

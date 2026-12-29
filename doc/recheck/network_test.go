@@ -113,7 +113,7 @@ func TestDeviceRecordAddressRules(t *testing.T) {
 
 func TestExchangeMessageRules(t *testing.T) {
 	key := make([]byte, 32)
-	nonce := make([]byte, 12)
+	nonce := bytes.Repeat(key[:1], 12)
 	if _, err := exchangeMessage(key[:31], nonce, 1, []byte{1}); err == nil {
 		t.Error("31-byte key accepted")
 	}

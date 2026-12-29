@@ -1583,23 +1583,24 @@ func checkGroupFrame(data []byte, allowed map[frameType]bool) (frameType, []byte
 		return 0, nil, refuse(refusalMalformedMessage, "frame type is not known")
 	}
 	payload := data[headerLength:]
+	length := int64(binary.BigEndian.Uint32(data[2:6]))
 	limit := rule.max
 	if rule.exact >= 0 {
 		limit = rule.exact
 	}
-	if len(payload) > limit {
+	if length > int64(limit) {
 		return 0, nil, refuse(refusalMessageTooLong, "frame is over its limit")
 	}
 	if !allowed[t] {
 		return 0, nil, refuse(refusalMessageOutOfOrder, "frame is not allowed in this stage")
 	}
-	if rule.exact >= 0 && len(payload) != rule.exact {
+	if rule.exact >= 0 && length != int64(rule.exact) {
 		return 0, nil, refuse(refusalMalformedMessage, "frame has the wrong length")
 	}
-	if rule.exact < 0 && len(payload) < rule.min {
+	if rule.exact < 0 && length < int64(rule.min) {
 		return 0, nil, refuse(refusalMalformedMessage, "frame is shorter than its minimum")
 	}
-	if int64(binary.BigEndian.Uint32(data[2:6])) != int64(len(payload)) {
+	if length != int64(len(payload)) {
 		return 0, nil, refuse(refusalMalformedMessage, "header length does not match the payload")
 	}
 	return t, payload, nil

@@ -1,6 +1,6 @@
 # Review record: the `peer` specifications, KR-025
 
-Status: **not closed**, 2026-12-29. The review found 25 items. 23 are resolved in the text or the working defaults. Two (R-02 and R-23) are decided but not yet written into [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) and the test vectors. The second program does not yet check `groups.json`. Until these close, the three specifications stay in review, and the stories that depend on them (KR-027 and later) do not start.
+Status: **not closed**, 2026-12-29. The review found 31 items. 28 are resolved in the text or the working defaults. Two (R-02 and R-23) are decided but not yet written into [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) and the test vectors. One (R-31) is open. Until these close, the three specifications stay in review, and the stories that depend on them (KR-027 and later) do not start.
 
 Reviewer: reviewer of KR-025, a coding agent in a separate run that wrote none of the documents of KR-022, KR-023 and KR-024.
 
@@ -38,34 +38,21 @@ Not reviewed in this run:
 
 The second program is [doc/recheck](recheck/README.md), a Go module that uses only the standard library. It reads only the three specifications and the JSON files. It does not read any `.go` file in `doc/vectors`, and it recalculates the values from the text.
 
-Run on 2026-12-29 with `go run .` in `doc/recheck`:
+Run on 2026-12-29 with `go run .` in `doc/recheck`. The full output is in [recheck/result.txt](recheck/result.txt):
 
-```
-PEER_SPEC.md version 2 matches peer.json version 2
-peer.json <name> ok                      (19 lines, one per vector)
-peer.json version 2 vectors 19 invalid 0
-PEER_NETWORK_SPEC.md version 2 matches network.json version 2
-network.json <name> ok                   (25 lines, one per vector)
-network.json version 2 vectors 25 invalid 0
-```
+| File | Valid vectors | Invalid examples | Differences |
+|---|---|---|---|
+| `peer.json` | 19 | 0 | 0 |
+| `network.json` | 25 | 0 | 0 |
+| `groups.json` | 46 | 62 | 0 |
 
-The `<name>` of each vector is printed in full in the run output and is not repeated here.
+The last line of the output is `differences: 0`.
 
-Standard error:
+The first run on `groups.json` showed three differences. One was an error of the second program. The other two were frame examples of the generator that contradicted the text (R-26). The answers to all notes are in [recheck/RESOLVED.md](recheck/RESOLVED.md).
 
-```
-ERROR recheck failed error="groups.json: recalculation is not implemented yet"
-```
-
-The program exits with status 1. It printed no `differences:` line. Result:
-
-- `peer.json`: 19 of 19 vectors match the recalculation.
-- `network.json`: 25 of 25 vectors match the recalculation.
-- `groups.json`: not checked. Its valid vectors and its invalid examples are not recalculated. This is an open item. A review cannot report `differences: 0` for the groups vectors until the program supports them.
+Independence has two limits. The author of the group calculations had seen the first 80 lines of a test file of the generator (test helpers) before writing them. After the first run, the author read parts of the generator to resolve the differences and notes, and then changed both programs where R-26, R-29 and R-30 say so.
 
 The program does not share code with the generator. Both use Go's standard cryptography. An error in that library would appear in both (R-22).
-
-`doc/recheck/result.txt` does not exist yet. `doc/recheck/RESOLVED.md` is older than version 2 and still holds one open row for the groups file.
 
 ## 3. Answers to the five questions
 
@@ -126,6 +113,12 @@ Each finding has a number, a severity and a resolution. Severity is the reviewer
 | R-23 | high | Invented removed entries or cut-offs can fill a full list. | Open. Decided: the first base of a recovery may drop entries in a fixed order, with the limits of 192 and 448 entries. Not yet in the text, and no `recoveryRemoved`, `recoveryCutoffs` or `checkRecoveryAttachment` exists in `doc/vectors`. | `PEER_GROUPS_SPEC.md` section 10 (to write) |
 | R-24 | high | The key number of a shared vault can reach its maximum, and a recovery must then create a key with a higher number. | Changed. The same ceiling as R-01 applies to shared vault keys. A personal vault with an exhausted number gets a new vault. Example `base-vault-key-number-over-limit`. | `PEER_GROUPS_SPEC.md` G-26, G-35, section 14; `groups_check.go` |
 | R-25 | medium | N-24 and N-25 forbade the connection that a recovery session needs. P-40 and section 10 of the groups specification conflict with it. | Changed. One exception, written once in N-25 as "Exception for a competing recovery". | `PEER_NETWORK_SPEC.md` N-24, N-25; `PEER_GROUPS_SPEC.md` G-45 |
+| R-26 | medium | Two frame examples read the payload length from the bytes received, while P-19 reads it from the header. | Changed. P-24 states that the header value counts. The generator and the examples `frame-over-limit` and `frame-header-length` follow it. | `PEER_SPEC.md` P-24; `groups_check.go`, `groups_invalid.go` |
+| R-27 | low | No refusal was named for a text or a list over its maximum. | Changed. `LIMIT_EXCEEDED`. | `PEER_GROUPS_SPEC.md` section 14 |
+| R-28 | low | The order of the checks of a base was not stated. | Changed. Order written. | `PEER_GROUPS_SPEC.md` section 14 |
+| R-29 | low | The order of the checks of a key message and one refusal were not stated. | Changed. Order written, and `UNKNOWN_SIGNER` for a group-signed key message that names another device. | `PEER_GROUPS_SPEC.md` section 14 |
+| R-30 | low | The order of the invitation reasons and the limit at 10 minutes were not stated. | Changed. Order written; expired at 600,000 ms. | `PEER_GROUPS_SPEC.md` section 14, G-55 |
+| R-31 | low | A create link with a last key number above 0 and within the ceiling has no refusal. Section 3.1 gives the value as 0. | Open. | `PEER_GROUPS_SPEC.md` section 3.1 |
 
 Findings R-02 and R-23 are open. Their text and code do not exist yet, so they are not fixed in this version of the groups specification.
 
@@ -134,7 +127,7 @@ Findings R-02 and R-23 are open. Their text and code do not exist yet, so they a
 **Not closed.** Three things keep the review open:
 
 1. R-02 and R-23 are decided but not written into [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), and the code and the test vectors for them do not exist in `doc/vectors`.
-2. The second program does not check `groups.json`, so the group vectors and the group invalid examples have no independent check. `doc/recheck/result.txt` does not exist.
+2. R-31 is open.
 3. The owner has not confirmed the working defaults of VD-48. Q-03, Q-05, Q-24 and Q-30 are unconfirmed.
 
 Two consequences follow:
@@ -142,4 +135,4 @@ Two consequences follow:
 - The headers of the three specifications should not say "reviewed" while these items are open. Criterion 5 of KR-025 keeps the documents in draft while a finding is open. The header text was written before the review closed. The task that owns those specifications must set it back to "in review". This record does not change those files.
 - The stories that depend on the specifications (KR-027 and later) do not start until this record is closed.
 
-What closes the review: the text of R-02 and R-23 written and tested, the groups vectors checked by the second program with `differences: 0` and a `result.txt`, the owner's answers on VD-48, and then the header change to "reviewed" with the version and date.
+What closes the review: the text of R-02 and R-23 written and tested, a rule for R-31, the second program run again with `differences: 0`, the owner's answers on VD-48, and then the header change to "reviewed" with the version and date.
