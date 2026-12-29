@@ -276,7 +276,7 @@ def step(s, e):
             if r["exhausted"]:
                 r.update(rejects=0, exhausted=False)
         if e["choice"] == "replan":
-            s.update(plan=None, built=[], findings=[], verified=False)
+            s.update(built=[], verified=False)  # the planner gets the old plan and the open findings
         log = f"Decision: {e['choice']}" + (f" ({e['note']})" if e["note"] else "")
     elif kind == "stopped":
         p = s["phases"][s["phase"]]

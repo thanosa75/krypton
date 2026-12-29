@@ -86,7 +86,7 @@ To answer a decision:
 uv run $F decide KR-026 retry --note "guidance that every later agent of this run receives"
 ```
 
-- `retry` repeats the phase, `replan` makes a new plan, `abort` ends the run.
+- `retry` repeats the phase, `replan` makes a new plan from the old one and the open findings, `abort` ends the run.
 - Ask the user first when the answer is a product or design decision, weakens a check, needs an account or money, or changes the scope of the story.
   AGENTS.md reserves some of these for the owner.
 - If `develop` itself fails the gate, correct the cause and then use `retry`.
