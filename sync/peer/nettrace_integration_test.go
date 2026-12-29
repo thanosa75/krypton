@@ -3,6 +3,10 @@
 // This file traces the network calls of the node probe with ptrace and checks that
 // the probe reaches only the destinations that an ordinary network may reach.
 //
+// The probe is built with the tag ts_omit_cloud. Without it, tailscale.com on a Linux
+// machine of Azure or Hyper-V asks the metadata address which cloud it runs on
+// (util/cloudenv), and a program that uses peer needs the tag for that to be absent.
+//
 // Inputs: the probe source in testdata/nodeprobe, a relay from startTestRelay, and the
 // routing table in /proc/net/route. Outputs: test results. Calls: go build, the probe
 // itself, and package syscall for ptrace. The tunnel network is never allowed.
@@ -31,6 +35,12 @@ const traceWaitAll = 0x40000000
 
 // sysSendmmsg is the amd64 number of sendmmsg, which package syscall does not export.
 const sysSendmmsg = 307
+
+// probeBuildTags leaves the cloud lookup of tailscale.com out of the probe.
+const probeBuildTags = "ts_omit_cloud"
+
+// traceMaxOutput bounds the bytes of each output of the probe that a failure shows.
+const traceMaxOutput = 4096
 
 // traceMaxAddr bounds the bytes that are read of one socket address.
 const traceMaxAddr = 28
@@ -67,7 +77,7 @@ func TestOrdinaryNetworkDestinations(t *testing.T) {
 	relay := startTestRelay(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "nodeprobe")
-	build := exec.Command("go", "build", "-o", bin, "./testdata/nodeprobe") // #nosec G204 -- fixed arguments
+	build := exec.Command("go", "build", "-tags="+probeBuildTags, "-o", bin, "./testdata/nodeprobe") // #nosec G204 -- fixed arguments
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the probe: %v\n%s", err, out)
 	}
@@ -122,57 +132,82 @@ func TestOrdinaryNetworkDestinations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Every problem is collected and reported in one message at the end of the output,
+	// so that the end of a CI log names the cause.
+	var problems []string
 	if status != 0 {
-		t.Fatalf("the probe exited with status %d", status)
-	}
-
-	for _, f := range []*os.File{stdout, stderr} {
-		info, err := f.Stat()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Size() != 0 {
-			t.Errorf("%s: the probe wrote %d bytes; it must write nothing", f.Name(), info.Size())
-		}
-	}
-
-	raw, err := os.ReadFile(resultPath)
-	if err != nil {
-		t.Fatalf("read the probe result: %v", err)
+		problems = append(problems, fmt.Sprintf("the probe exited with status %d", status))
 	}
 	var res struct {
 		OK                bool     `json:"ok"`
 		ReportedAddresses []string `json:"reported_addresses"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatalf("decode the probe result: %v", err)
+	raw, err := os.ReadFile(resultPath)
+	if err == nil {
+		err = json.Unmarshal(raw, &res)
 	}
-	if !res.OK {
-		t.Fatalf("the probe reports failure: %s", raw)
+	switch {
+	case err != nil:
+		problems = append(problems, fmt.Sprintf("read the probe result: %v", err))
+	case !res.OK:
+		problems = append(problems, "the probe reports failure")
+	}
+
+	outputs := map[string]string{}
+	for _, f := range []*os.File{stdout, stderr} {
+		out, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Base(f.Name())
+		if len(out) != 0 {
+			problems = append(problems, fmt.Sprintf("the probe wrote %d bytes to %s; it must write nothing", len(out), name))
+		}
+		outputs[name] = string(out[max(0, len(out)-traceMaxOutput):])
 	}
 
 	allow, err := allowedDestinations(relay, res.ReportedAddresses)
 	if err != nil {
-		t.Fatal(err)
+		problems = append(problems, err.Error())
 	}
 	derp := endpoint{addr: relay.Relays[0].IPv4, port: relay.Relays[0].derpPort()}
+	problems = append(problems, checkDestinations(tr.dests, allow, derp)...)
+
+	if len(problems) != 0 {
+		t.Fatalf("stdout of the probe:\n%s\nstderr of the probe:\n%s\nresult of the probe: %s\nproblems:\n%s",
+			outputs["stdout"], outputs["stderr"], raw, strings.Join(problems, "\n"))
+	}
+}
+
+// checkDestinations returns one line for each different call and destination that is
+// not allowed, and one line when the DERP endpoint of the relay was not seen.
+func checkDestinations(dests []traceDest, allow allowance, derp endpoint) []string {
+	var problems []string
+	reported := map[traceDest]bool{}
 	relayed := false
-	for _, d := range tr.dests {
+	for _, d := range dests {
 		addr := d.addr.Addr().Unmap()
 		ep := endpoint{addr: addr, port: int(d.addr.Port())}
+		var reason string
 		switch {
 		case tunnelNetwork.Contains(addr):
-			t.Errorf("%s to %s: the tunnel network must not be reached over the ordinary network", d.call, d.addr)
+			reason = "the tunnel network must not be reached over the ordinary network"
 		case allow.exact[ep]:
 			relayed = relayed || ep == derp
 		case allow.routers[addr] || addr.IsMulticast():
 		default:
-			t.Errorf("%s to %s: the destination is not allowed", d.call, d.addr)
+			reason = "the destination is not allowed"
+		}
+		if reason != "" && !reported[d] {
+			reported[d] = true
+			problems = append(problems, fmt.Sprintf("%s to %s: %s", d.call, d.addr, reason))
 		}
 	}
 	if !relayed {
-		t.Errorf("the recorder did not see the DERP endpoint %s among %d destinations", derp.String(), len(tr.dests))
+		problems = append(problems, fmt.Sprintf("the recorder did not see the DERP endpoint %s among %d destinations", derp.String(), len(dests)))
 	}
+	return problems
 }
 
 // endpoint is an address with a port, as the probe reached it.

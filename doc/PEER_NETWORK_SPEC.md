@@ -352,6 +352,8 @@ The `SystemDial` doc comment of `tsnet` v1.106.8 says that DERP and WireGuard tr
 
 The traced test `TestOrdinaryNetworkDestinations` runs a normal program under ptrace. It runs on Linux amd64 only, with the build tag `integration && linux && amd64`. It records the destinations of connect, sendto, sendmsg and sendmmsg, and it checks three things: that every destination is allowed (the relay, the addresses that the nodes reported, the local router and multicast), that no tunnel address is recorded, and that the program writes nothing to stdout or stderr. It also checks that the relay was seen. The test does not show that the policy function was called for any destination.
 
+A program that uses `peer` on Linux must be built with the tag `ts_omit_cloud`, or `tsnet` may connect to `169.254.169.254`, which Table 12 does not allow. Without the tag, `tailscale.com` v1.106.8 asks that metadata address which cloud it runs on (`util/cloudenv/cloudenv.go`, `getCloud`). It does so on Linux when `/sys/class/dmi/id` names Azure or Hyper-V, or an old Google machine, and the connection does not pass through the function of N-42. On macOS and Windows `getCloud` returns without a connection. The traced test builds its program with this tag. It failed without the tag on the Linux machines of GitHub, which run on Azure.
+
 **N-43** The settings of `peer` are fields of one settings value. Table 13 gives their defaults. The value is defined once, in `peer`. The constructor accepts other values and a clock, so that a test can change each value. The app does not offer the settings to users.
 
 Table 13. Settings of `peer`, with the proposed defaults. A test checks each row of this table in this document.
