@@ -8,11 +8,30 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"sync"
 	"testing"
 )
+
+// checkedUint32 returns v as uint32 and fails the test when v does not fit.
+func checkedUint32(t *testing.T, v uint64) uint32 {
+	t.Helper()
+	if v > math.MaxUint32 {
+		t.Fatalf("%d does not fit uint32", v)
+	}
+	return uint32(v)
+}
+
+// checkedUint16 returns v as uint16 and fails the test when v does not fit.
+func checkedUint16(t *testing.T, v int) uint16 {
+	t.Helper()
+	if v < 0 || v > math.MaxUint16 {
+		t.Fatalf("%d does not fit uint16", v)
+	}
+	return uint16(v)
+}
 
 // mustFrame builds a frame with peer.go and fails the test on error.
 func mustFrame(t *testing.T, ft frameType, payload []byte) []byte {
@@ -1546,7 +1565,7 @@ func TestKeyNumberCeilingAtLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit := uint32(keyNumberCeiling(0))
+	limit := checkedUint32(t, keyNumberCeiling(0))
 
 	withKey := func(l link, n uint32) link {
 		l.LastKeyNumber = n
@@ -1601,7 +1620,7 @@ func TestKeyNumberCeilingAtLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	high := uint32(keyNumberCeiling(1))
+	high := checkedUint32(t, keyNumberCeiling(1))
 	under := s.base
 	under.LinkDigest, under.Version, under.KeyNumber = s.recoveryDigest, 2, high
 	if err := baseErr(afterRecovery, s.groupSeed2, under); err != nil {
@@ -1684,7 +1703,7 @@ func TestRelayListAddressRules(t *testing.T) {
 	}
 	pos := 1 + 3*identifierLength + 8 + 4 + 2 + len(s.base.GroupName) + 2 + 2*len(s.base.RelayRegions)
 	over := at + "r"
-	spliced := slices.Concat(body[:pos], binary.BigEndian.AppendUint16(nil, uint16(len(over))), []byte(over), body[pos+2:])
+	spliced := slices.Concat(body[:pos], binary.BigEndian.AppendUint16(nil, checkedUint16(t, len(over))), []byte(over), body[pos+2:])
 	if _, err := decodeBase(spliced); err == nil {
 		t.Fatal("an address of 201 bytes was accepted")
 	} else {
