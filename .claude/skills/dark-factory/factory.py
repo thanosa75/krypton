@@ -1156,9 +1156,10 @@ class Runner(Journal):
             checks = [c for c in pr["statusCheckRollup"] or [] if c["__typename"] == "CheckRun"]
             if pr["headRefOid"] == sha and checks:
                 ended = {c["name"]: c["conclusion"] for c in checks if c["status"] == "COMPLETED"}
-                if "CANCELLED" in ended.values():
+                bad = [c for c in checks if c["conclusion"] in ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")]
+                if "CANCELLED" in ended.values() and not bad:
                     raise Blocked(f"A check of pull request #{n} was cancelled")
-                if bad := [c for c in checks if c["conclusion"] in ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")]:
+                if bad and all(c["status"] == "COMPLETED" for c in checks):  # GitHub gives no log before the whole run has ended
                     self.judge("CI", "implementer", [finding(f"The check '{c['name']}' failed on GitHub. End of its log:\n{self.ci_log(c)}") for c in bad])
                     return "implement"
                 passed = {name for name, end_state in ended.items() if end_state == "SUCCESS"}
@@ -1176,8 +1177,13 @@ class Runner(Journal):
         raise Blocked(f"The checks of pull request #{n} did not finish in {CHECKS_TIMEOUT // 60} minutes")
 
     def ci_log(self, check):
-        m = re.search(r"/runs/(\d+)/job/(\d+)", check["detailsUrl"] or "")
-        return sh("gh", "run", "view", "--job", m[2], "--log-failed", check=False).stdout[-5000:] if m else "no log"
+        """End of the log. An agent without it can only guess, so a missing log needs a decision."""
+        if m := re.search(r"/runs/(\d+)/job/(\d+)", check["detailsUrl"] or ""):
+            for _ in range(10):  # the log can come a little later than the result
+                if log := sh("gh", "run", "view", "--job", m[2], "--log-failed", check=False).stdout.strip():
+                    return re.sub(r"(?m)^[^\t\n]*\t[^\t\n]*\t\ufeff?(\S+Z )?", "", log)[-8000:]
+                time.sleep(POLL)
+        raise Blocked(f"The check '{check['name']}' failed on GitHub, and its log could not be read: {check['detailsUrl']}")
 
     def finish(self, merged):
         self.end_turn()

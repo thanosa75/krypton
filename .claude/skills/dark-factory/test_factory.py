@@ -375,6 +375,25 @@ class Rules(unittest.TestCase):
         finally:
             f.online = old
 
+    def test_a_failed_check_is_corrected_with_its_log(self):
+        r = f.Runner.__new__(f.Runner)
+        r.state, r.config, r.head, r.behind, r.emit, judged = {"pr": {"number": 1}}, {"checks": ["test"]}, lambda: "a", lambda: False, lambda *a, **k: 0, []
+        r.judge = lambda *a: judged.append(a[2][0]["problem"])
+        check = lambda name, status, end: {"__typename": "CheckRun", "name": name, "status": status, "conclusion": end, "detailsUrl": "https://x/runs/1/job/2"}
+        rolls = [[check("test", "COMPLETED", "FAILURE"), check("lint", last, end)] for last, end in (("IN_PROGRESS", ""), ("COMPLETED", "CANCELLED"))]
+        online = lambda *a: subprocess.CompletedProcess(a, 0, json.dumps({"state": "OPEN", "headRefOid": "a", "statusCheckRollup": rolls.pop(0)}), "")
+        logs = ["", "test\tRun make\t2026-12-29T22:13:47.1Z --- FAIL: TestX\n"]
+
+        def sh(*a, **kw):
+            self.assertEqual(rolls, [], "GitHub gives no log while another check runs")
+            return subprocess.CompletedProcess(a, 0, logs.pop(0) if logs else "", "")
+
+        with unittest.mock.patch.multiple(f, online=online, sh=sh, POLL=0):
+            self.assertEqual(r.do_checks(), "implement")
+            self.assertTrue(judged[0].endswith("log:\n--- FAIL: TestX"), judged)
+            with self.assertRaises(f.Blocked):
+                r.ci_log(check("test", "COMPLETED", "FAILURE"))
+
     def test_a_ticket_keeps_its_turn_until_it_is_merged_or_needs_a_decision(self):
         class Fake(f.Runner):
             def __init__(self):
