@@ -4,9 +4,9 @@
 //
 // Inputs: the path of a JSON file with the relay regions (argument 1) and the path
 // of the result file (argument 2). Outputs: the result file; the exit status 1 when
-// the probe fails. It writes nothing to stdout or stderr, and its logger discards
-// everything. Calls: peer.Create, peer.StartNode and the node methods, and the
-// in-memory store below, which obeys S-1 to S-7 of peer.Store.
+// the probe fails. It writes nothing to stdout or stderr: its slog logger and the
+// standard log package both discard everything. Calls: peer.Create, peer.StartNode
+// and the node methods, and the in-memory store below, which obeys S-1 to S-7 of peer.Store.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"os"
@@ -105,6 +106,9 @@ func main() {
 	if len(os.Args) != 3 {
 		os.Exit(2)
 	}
+	// Packages that use the standard log write to stderr by default. The probe must
+	// write nothing there, so the standard log is discarded too.
+	log.SetOutput(io.Discard)
 	res := run(os.Args[1])
 	data, err := json.Marshal(res)
 	if err != nil {
@@ -163,7 +167,10 @@ func run(regionsPath string) (res result) {
 		return fail(err)
 	}
 	defer func() {
-		res.Stopped = nodeA.Close() == nil && nodeB.Close() == nil && res.Stopped
+		// Both nodes are closed even when the first close fails.
+		closedA := nodeA.Close() == nil
+		closedB := nodeB.Close() == nil
+		res.Stopped = closedA && closedB && res.Stopped
 	}()
 	res.Stopped = true
 
