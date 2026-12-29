@@ -708,8 +708,8 @@ func TestSessionConcurrentUse(t *testing.T) {
 	}
 }
 
-// TestSessionWhileLocked checks that a session opens while the store of the group is locked. It
-// pins P-01 (each group has its own key pair). No criterion of KR-028 covers the lock.
+// TestSessionWhileLocked checks that a session opens while the store of the group is locked.
+// No criterion of KR-028 covers the lock.
 func TestSessionWhileLocked(t *testing.T) {
 	ctx := t.Context()
 	storeA := newMemoryStore()
@@ -1186,15 +1186,31 @@ func TestChangedOrCutStream(t *testing.T) {
 		a := freshIdentity(t)
 		b := freshIdentity(t)
 		dconn, lconn := pipeConns()
-		cw := &cutWriter{Conn: lconn}
-		c := connectConns(t.Context(), dconn, cw, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+		cw := &cutWriter{Conn: dconn}
+		c := connectConns(t.Context(), cw, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
 		t.Cleanup(func() { closeConnection(c) })
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
+		if err := c.dialer.Send([]byte("good")); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.listener.Receive(); err != nil || string(got) != "good" {
+			t.Fatalf("Receive = %q, %v; want \"good\"", got, err)
+		}
 		cw.armed.Store(true)
-		checkCode(t, c.listener.Send(bytes.Repeat([]byte("m"), 100)), CodeConnectionFailed)
-		checkCode(t, c.listener.Send([]byte("again")), CodeConnectionFailed)
+		// The dialler has had no valid frame, so it reports HANDSHAKE_FAILED (P-17).
+		checkCode(t, c.dialer.Send(bytes.Repeat([]byte("m"), 100)), CodeHandshakeFailed)
+		got, first := c.listener.Receive()
+		if got != nil {
+			t.Errorf("half a record delivered %d bytes", len(got))
+		}
+		checkCode(t, first, CodeConnectionFailed)
+		_, again := c.listener.Receive()
+		checkCode(t, again, CodeConnectionFailed)
+		if !errors.Is(again, first) {
+			t.Errorf("the later Receive gives %v, not the first error %v", again, first)
+		}
 	})
 
 	t.Run("cut during the handshake", func(t *testing.T) {
