@@ -567,9 +567,9 @@ func TestDocumentsNameTheLimits(t *testing.T) {
 	if want := fmt.Sprintf("0 to %d bytes", maxRelayListAddressBytes); !strings.Contains(n29, want) {
 		t.Fatalf("N-29 does not contain %q", want)
 	}
-	vd51 := docLine(t, "DECISIONS.md", "| VD-51 |")
-	if want := fmt.Sprintf("%d s", int(relayListTimeout/time.Second)); !strings.Contains(vd51, want) {
-		t.Fatalf("VD-51 does not contain %q", want)
+	vd52 := docLine(t, "DECISIONS.md", "| VD-52 |")
+	if want := fmt.Sprintf("%d s", int(relayListTimeout/time.Second)); !strings.Contains(vd52, want) {
+		t.Fatalf("VD-52 does not contain %q", want)
 	}
 }
 

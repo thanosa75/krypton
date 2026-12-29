@@ -1,8 +1,9 @@
 // Package peer will identify devices, join them and open encrypted sessions
 // between them. It is the only package of this module that may import
 // tailscale.com. Today it creates, stores and loads the keys of a device in a
-// group. It holds the error type, the settings, the relay list, the joining
-// code and the invitation, and has no sessions yet.
+// group, creates a group with its shared secrets, and holds the error type, the
+// settings, the relay list, the joining code and the invitation. It has no
+// sessions yet.
 package peer
 
 // Code identifies a kind of failure. The value of a code does not change between versions.
@@ -42,6 +43,9 @@ const (
 	CodeInvalidArgument Code = "INVALID_ARGUMENT"
 	// CodeKeyGeneration: the random source failed.
 	CodeKeyGeneration Code = "KEY_GENERATION_FAILED"
+	// CodeWrongKit: the typed kit text is malformed, its check value is wrong, or it is the kit of
+	// another group or of an older kit. The code is local and is never sent.
+	CodeWrongKit Code = "WRONG_KIT"
 )
 
 // Error is a failure reported by this package. Callers find it with errors.As and decide by Code.

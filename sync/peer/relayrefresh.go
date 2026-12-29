@@ -27,7 +27,7 @@ import (
 // maxRelayListAddressBytes is the length limit of a list address (N-29).
 const maxRelayListAddressBytes = 200
 
-// relayListTimeout ends a download that takes longer (VD-51).
+// relayListTimeout ends a download that takes longer (VD-52).
 const relayListTimeout = 30 * time.Second
 
 // RelayState is what the store of one group keeps about its relay list.

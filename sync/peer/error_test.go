@@ -56,6 +56,7 @@ func TestCodeText(t *testing.T) {
 		{code: peer.CodeKeyMismatch, want: "KEY_MISMATCH"},
 		{code: peer.CodeInvalidArgument, want: "INVALID_ARGUMENT"},
 		{code: peer.CodeKeyGeneration, want: "KEY_GENERATION_FAILED"},
+		{code: peer.CodeWrongKit, want: "WRONG_KIT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
