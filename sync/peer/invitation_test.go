@@ -12,7 +12,6 @@ import (
 	"go/parser"
 	"go/token"
 	"log/slog"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -564,11 +563,12 @@ func TestInvitationIsNotStored(t *testing.T) {
 	_, err := second.Prove(joinTestBinding, mac)
 	wantCode(t, err, WrongCode)
 
-	raw, err := json.Marshal(first)
+	// the types have no exported fields, so they are marshalled inside a struct that has some
+	raw, err := json.Marshal(struct{ Invitation *Invitation }{first})
 	if err != nil {
 		t.Fatalf("json.Marshal: %v", err)
 	}
-	rawJoin, err := json.Marshal(j)
+	rawJoin, err := json.Marshal(struct{ Join *Join }{j})
 	if err != nil {
 		t.Fatalf("json.Marshal of the join: %v", err)
 	}
@@ -608,7 +608,8 @@ func secretForms(code JoinCode, mac []byte) []string {
 	forms := []string{code.Text()}
 	for _, b := range [][]byte{code.secret[:], mac} {
 		h := hex.EncodeToString(b)
-		forms = append(forms, h, strings.ToUpper(h), base64.StdEncoding.EncodeToString(b), fmt.Sprint(b))
+		forms = append(forms, h, strings.ToUpper(h), base64.StdEncoding.EncodeToString(b))
+		forms = append(forms, byteListForms(b)...)
 	}
 	return forms
 }
@@ -745,11 +746,15 @@ func vectorMillis(t *testing.T, b []byte) int64 {
 	if len(b) != 8 {
 		t.Fatalf("time input has %d bytes, want 8", len(b))
 	}
-	v := binary.BigEndian.Uint64(b)
-	if v > math.MaxInt64 {
-		t.Fatalf("time input %d is too large", v)
+	// binary.Read decodes straight into an int64, so no unchecked conversion is needed
+	var v int64
+	if err := binary.Read(bytes.NewReader(b), binary.BigEndian, &v); err != nil {
+		t.Fatalf("decode time input: %v", err)
 	}
-	return int64(v)
+	if v < 0 {
+		t.Fatalf("time input %d is negative", v)
+	}
+	return v
 }
 
 // TestInvitationVectors checks the invalid invitation vectors of groups.json (G-55).

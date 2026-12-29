@@ -438,19 +438,23 @@ func TestJoinCodeZeroValue(t *testing.T) {
 
 // joinTestSecretForms returns the secret as the forms a leak could take.
 func joinTestSecretForms(secret []byte) []string {
-	decimal := make([]string, len(secret))
-	for i, b := range secret {
-		decimal[i] = strconv.Itoa(int(b))
-	}
-	return []string{
+	return append([]string{
 		hex.EncodeToString(secret),
 		strings.ToUpper(hex.EncodeToString(secret)),
 		base64.StdEncoding.EncodeToString(secret),
 		base64.RawStdEncoding.EncodeToString(secret),
 		base64.URLEncoding.EncodeToString(secret),
-		fmt.Sprint(secret),
-		strings.Join(decimal, ","),
+	}, byteListForms(secret)...)
+}
+
+// byteListForms returns the decimal list forms of b that a leak could take: the list as fmt
+// prints a byte slice, and the list separated by commas.
+func byteListForms(b []byte) []string {
+	parts := make([]string, len(b))
+	for i, x := range b {
+		parts[i] = strconv.Itoa(int(x))
 	}
+	return []string{"[" + strings.Join(parts, " ") + "]", strings.Join(parts, ",")}
 }
 
 func TestJoinCodeHidesSecret(t *testing.T) {
@@ -464,11 +468,7 @@ func TestJoinCodeHidesSecret(t *testing.T) {
 	holder := struct{ code JoinCode }{code: c}
 	outputs["struct with an unexported field, %+v"] = fmt.Sprintf("%+v", holder)
 
-	js, err := json.Marshal(c)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
-	outputs["json.Marshal"] = string(js)
+	// JoinCode has no exported fields, so it is marshalled inside a struct that has one
 	exported, err := json.Marshal(struct{ Code JoinCode }{c})
 	if err != nil {
 		t.Fatalf("json.Marshal of a struct: %v", err)
