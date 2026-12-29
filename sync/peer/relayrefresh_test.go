@@ -471,39 +471,36 @@ func TestConcurrentRefreshDownloadsOnce(t *testing.T) {
 		ok  bool
 		err error
 	}
-	const callers = 5
-	results := make(chan result, callers)
-	refresh := func() {
+	first := make(chan result, 1)
+	go func() {
 		ok, err := r.Refresh(t.Context())
-		results <- result{ok, err}
-	}
+		first <- result{ok, err}
+	}()
 
-	// The first call stops inside its first save, so its attempt is not yet in memory. Any other call that gets
-	// past the lock would then save an attempt of its own.
-	go refresh()
+	// The first call stops inside its first save, so its attempt is not yet in memory. A second call can only wait
+	// at the lock until its deadline. Without the lock it would get past and save an attempt of its own.
 	<-store.entered
-	for range callers - 1 {
-		go refresh()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	ok, err := r.Refresh(ctx)
+	if ok {
+		t.Fatal("second Refresh = true while the first one runs, want false")
 	}
-	releaseOnce()
+	wantRelayErr(t, err, CodeRelayListDownload)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second Refresh: %v, want context.DeadlineExceeded", err)
+	}
+	if n := len(store.later); n != 0 {
+		t.Fatalf("saves by the second call = %d, want 0", n)
+	}
 
-	trues := 0
-	for range callers {
-		res := <-results
-		if res.err != nil {
-			t.Fatalf("Refresh: %v", res.err)
-		}
-		if res.ok {
-			trues++
-		}
+	releaseOnce()
+	if res := <-first; res.err != nil || !res.ok {
+		t.Fatalf("first Refresh = %v, %v; want true, nil", res.ok, res.err)
 	}
-	// Every call has returned here, so any save by a second call has already been reported. The first call makes
-	// one save after the first, the list it stored; a save of a second call would make it two.
+	// The first call makes one save after its first, the list it stored.
 	if n := len(store.later); n != 1 {
-		t.Fatalf("saves after the first = %d, want 1 (only the first call's result)", n)
-	}
-	if trues != 1 {
-		t.Fatalf("Refresh returned true %d times, want exactly once", trues)
+		t.Fatalf("saves after the first = %d, want 1", n)
 	}
 	wantRequests(t, h, 1)
 }
