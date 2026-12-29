@@ -1134,17 +1134,25 @@ class Runner(Journal):
     def manual_checks(self):
         return "\n".join(f"- [ ] {one_line(c, 600)}".replace("@", "@\u200b") for c in (self.state["plan"] or {}).get("manual_checks") or [])
 
+    def behind(self):
+        """True if the base branch has commits that this branch lacks."""
+        fetch()
+        return bool(self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode)
+
     def do_checks(self):
         s, n = self.state, str(self.state["pr"]["number"])
         sha, end = self.head(), time.time() + CHECKS_TIMEOUT
         required = self.config["checks"]
-        shown = None
+        shown, entered = None, True
         while time.time() < end:
             pr = json.loads(online("gh", "pr", "view", n, "--json", "state,headRefOid,statusCheckRollup").stdout)
             if pr["state"] == "MERGED":
                 return self.finish(pr["headRefOid"])
             if pr["state"] == "CLOSED":
                 raise Blocked(f"Pull request #{n} was closed without a merge")
+            if entered and self.behind():  # after a wait: GitHub starts no checks while the branch conflicts with the base
+                return "publish"
+            entered = False
             checks = [c for c in pr["statusCheckRollup"] or [] if c["__typename"] == "CheckRun"]
             if pr["headRefOid"] == sha and checks:
                 ended = {c["name"]: c["conclusion"] for c in checks if c["status"] == "COMPLETED"}
@@ -1155,8 +1163,7 @@ class Runner(Journal):
                     return self.back_to_work()
                 passed = {name for name, end_state in ended.items() if end_state == "SUCCESS"}
                 if set(required) <= passed and all(c["status"] == "COMPLETED" for c in checks):
-                    fetch()
-                    if self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode:
+                    if self.behind():
                         return "publish"  # someone else merged meanwhile
                     self.emit("status", text="All checks passed; merging")
                     sh("gh", "pr", "merge", n, "--merge", "--match-head-commit", sha)
