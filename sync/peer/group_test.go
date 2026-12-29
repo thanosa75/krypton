@@ -128,7 +128,7 @@ func newScenarioGroup(t *testing.T, store Store) *Group {
 // openedBase returns the body and the head of the first base of a group, opened with the group signing key of its link.
 func openedBase(t *testing.T, g *Group) ([]byte, baseHead) {
 	t.Helper()
-	body, err := openObject(g.link.groupSigning, labelSignBase, g.base)
+	body, err := openObject(g.link.groupSigning, labelSignBase, g.SignedBase())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1159,7 +1159,7 @@ func TestNoPrintableSecret(t *testing.T) {
 	for i := range typ.NumMethod() {
 		got = append(got, typ.Method(i).Name)
 	}
-	want := []string{"CheckKit", "Format", "ID", "Identity", "KitChecked", "KitText", "SignedBase", "SignedLink"}
+	want := []string{"Apply", "CheckKit", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "SignedBase", "SignedLink"}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods of *Group = %v, want %v", got, want)
@@ -1208,10 +1208,10 @@ func TestNoPrintableSecret(t *testing.T) {
 	var printed []string
 	printed = append(printed,
 		renderAll(g), renderAll(*g), renderAll(g.Identity()), renderAll(*g.Identity()),
-		renderAll(kit), renderAll(*kit), renderAll(options),
+		renderAll(kit), renderAll(*kit), renderAll(options), renderAll(g.Members()),
 	)
 	printed = append(printed, store.formatted...)
-	for _, v := range []any{g, *g, g.Identity(), *g.Identity(), kit, *kit, options} {
+	for _, v := range []any{g, *g, g.Identity(), *g.Identity(), kit, *kit, options, g.Members()} {
 		j, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
@@ -1297,8 +1297,11 @@ func TestNilAndZeroGroup(t *testing.T) {
 	var nilGroup *Group
 	zero := &Group{}
 	for name, g := range map[string]*Group{"nil": nilGroup, "zero": zero} {
-		if g.ID() != (GroupID{}) || g.Identity() != nil || g.SignedLink() != nil || g.SignedBase() != nil {
+		if g.ID() != (GroupID{}) || g.Identity() != nil || g.SignedLink() != nil || g.SignedBase() != nil || g.Members() != nil {
 			t.Fatalf("%s group gives values", name)
+		}
+		if _, err := g.Apply(ctx, nil); codeOf(err) != CodeInvalidArgument {
+			t.Fatalf("%s group Apply: %v", name, err)
 		}
 		if _, err := g.KitText(ctx); codeOf(err) != CodeInvalidArgument {
 			t.Fatalf("%s group KitText: %v", name, err)
@@ -1345,6 +1348,10 @@ func TestGroupConcurrentUse(t *testing.T) {
 				}
 				_ = g.SignedLink()
 				_ = g.Identity().DeviceID()
+				_ = g.Members()
+				_ = g.SignedBase()
+				_, err = g.Apply(ctx, nil)
+				check(err)
 			}
 		}()
 	}

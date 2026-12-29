@@ -4,9 +4,10 @@ package peer
 // names and items that identity.go and group.go build, and the Key and Name
 // values of the caller. Outputs: Name, Item, Availability and the errors
 // ErrLocked, ErrNotFound and ErrExists, returned to the caller; secret values are
-// read or written only through readItem, readItemMax and putItems. Calls: the
-// Put, Get and Delete methods of the caller's Store and nothing else. Nothing in
-// this file writes to a log.
+// read or written only through readItem, readItemMax and putItems, and the public
+// items of the member list only through replaceItems. Calls: the Put, Replace,
+// Get and Delete methods of the caller's Store and nothing else. Nothing in this
+// file writes to a log.
 
 import (
 	"context"
@@ -32,6 +33,8 @@ const (
 	// KeyLink and KeyBase name signed public objects, not keys, and always have Public=true.
 	KeyLink Key = "link"
 	KeyBase Key = "base"
+	// KeyChanges names the signed changes of the member list besides the base, one public item, not numbered.
+	KeyChanges Key = "changes"
 )
 
 // numbered reports whether the name of a key carries a group key number.
@@ -123,6 +126,7 @@ var (
 //   - S-1 One Store value holds the items of exactly one group on one device. The caller gives each group its own.
 //   - S-2 Put stores all items or none, also when the process ends in between.
 //   - S-3 Put never replaces: if any name exists it stores nothing and returns an error that matches ErrExists.
+//     Only Replace (S-9) replaces an item.
 //   - S-4 Put copies the values. peer overwrites the secret ones when Put returns.
 //   - S-5 Get returns a new slice that belongs to peer, which overwrites it if it is a secret.
 //   - S-6 Get returns an error matching ErrNotFound if there is no item, also while the group is locked, and one
@@ -134,8 +138,13 @@ var (
 //     unchanged, also when the process ends in between. An absent item is not an error, so a repeated Delete
 //     succeeds. Delete of an OnlyOpen item while the group is locked returns an error matching ErrLocked and
 //     removes nothing. peer deletes only the recovery secret today.
+//   - S-9 Replace stores all items or none, also when the process ends in between. It replaces an item that
+//     exists and adds one that does not. It accepts only items marked Public; for any other item it returns an
+//     error and changes nothing. It copies the values, and it works while the group is locked. peer uses it
+//     only for the base and the changes of the member list.
 type Store interface {
 	Put(ctx context.Context, items []Item) error
+	Replace(ctx context.Context, items []Item) error
 	Get(ctx context.Context, name Name) ([]byte, error)
 	Delete(ctx context.Context, name Name) error
 }
@@ -221,6 +230,21 @@ func readValue(ctx context.Context, store Store, name Name, minimum, maximum int
 func deleteItem(ctx context.Context, store Store, name Name) error {
 	if err := store.Delete(ctx, name); err != nil {
 		return storeFailure("delete", name, err)
+	}
+	return nil
+}
+
+// replaceItems passes public items to Replace (S-9). An item that is not public, or
+// whose name is not public, gives CodeInvalidArgument before the store is called. A
+// failure of the store gets the code of storeFailure.
+func replaceItems(ctx context.Context, store Store, items []Item) error {
+	for _, it := range items {
+		if it.Availability != Public || !it.Name.Public {
+			return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("item %s is not a public item", it.Name.String())}
+		}
+	}
+	if err := store.Replace(ctx, items); err != nil {
+		return storeFailure("replace", Name{}, err)
 	}
 	return nil
 }

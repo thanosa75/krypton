@@ -21,3 +21,4 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Package `peer` creates and reads joining codes. An invitation ends after one use, 10 minutes (proposed, Q-08), 5 failed proofs or cancelling, and names the reason. The connection between the devices is not built yet (KR-034).
 - `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.
 - `peer` creates a group in one call, with its shared secrets, its signed first member list and the text of the recovery kit, and erases the recovery secret once the kit text was entered correctly.
+- `peer` keeps a signed list of members and devices. It reads each signed object within fixed size limits, gives the same list whatever order the objects arrive in, and stores the list with the group. The exchange between devices is not built yet (KR-032).

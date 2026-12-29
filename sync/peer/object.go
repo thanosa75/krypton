@@ -10,8 +10,8 @@ package peer
 // writes to a log, and nothing here holds a secret.
 //
 // The byte layout is PEER_GROUPS_SPEC.md, sections 2 and 3. All integers are big-endian.
-// Only the create link and the first base of a group are built here. Shared vaults,
-// removed devices, vault cut-offs and a full decoder of a base belong to KR-031.
+// This file builds the create link and the base, with all their fields, and it reads
+// the create link and the head of a base. decode.go reads every object of the member list.
 
 import (
 	"bytes"
@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -29,8 +30,10 @@ import (
 const (
 	// objectFormat is the format byte of every object (section 3).
 	objectFormat = 1
-	// linkKindCreate is the kind of the create link (section 3.1).
-	linkKindCreate = 1
+	// linkKindCreate, linkKindHandover and linkKindRecovery are the kinds of a link (section 3.1).
+	linkKindCreate   = 1
+	linkKindHandover = 2
+	linkKindRecovery = 3
 	// identifierLength is the length of a group identifier and of a digest.
 	identifierLength = 32
 	// signatureLength is the length of an ML-DSA-65 signature (section 2).
@@ -39,26 +42,73 @@ const (
 	linkBodyLength = 5230
 	// personLength is the length of a person identifier (section 3.2).
 	personLength = 16
+	// vaultLength is the length of a vault identifier (section 3.3).
+	vaultLength = 16
+	// networkKeyLength is the length of the network key of a group, an X25519 public key.
+	networkKeyLength = 32
 	// baseHeadLength is the length of the fixed part of a base, before the group name (section 3.3).
 	baseHeadLength = 109
-	// maxPeople, maxDevices, maxRelayRegions, maxDeviceName, maxGroupName and maxPersonName are limits of section 21.
-	maxPeople       = 64
-	maxDevices      = 64
-	maxRelayRegions = 16
-	maxDeviceName   = 100
-	maxGroupName    = 200
-	maxPersonName   = 200
-	// maxRelayListAddress is the limit of the relay list address of a base.
+	// recordHeadLength is the length of a device record before its addresses (section 3.5).
+	recordHeadLength = 132
+	// recordAddressLength is the length of one address of a device record: 16 bytes and a port.
+	recordAddressLength = 18
+	// recordRegions is the number of relay region slots of a device record.
+	recordRegions = 3
+	// Limits of section 21.
+	maxPeople           = 64
+	maxDevices          = 64
+	maxRecoveries       = 63
+	maxRemoved          = 256
+	maxCutoffs          = 512
+	maxSharedVaults     = 64
+	maxAccess           = 64
+	maxRelayRegions     = 16
+	maxRecordAddresses  = 16
+	maxDeviceName       = 100
+	maxGroupName        = 200
+	maxPersonName       = 200
 	maxRelayListAddress = 200
-	// maxBaseSigned is the limit of a signed base, in bytes (section 21).
-	maxBaseSigned = 2097152
+	maxContact          = 1024
+	// maxBaseSigned, maxAdditionSigned, maxUpdateSigned and maxRecordSigned limit the signed objects, in bytes.
+	maxBaseSigned     = 2097152
+	maxAdditionSigned = 9860
+	maxUpdateSigned   = 4442
+	maxRecordSigned   = recordHeadLength + maxRecordAddresses*recordAddressLength + signatureLength
+	// relayListScheme is the only scheme of a relay list address that is not empty.
+	relayListScheme = "https://"
 )
 
-// The labels of the signatures of a link and a base (section 2).
+// The labels of the signatures and of the derivations of the member list (section 2).
 const (
-	labelSignLink = "sign-link"
-	labelSignBase = "sign-base"
+	labelSignLink      = "sign-link"
+	labelSignBase      = "sign-base"
+	labelSignAddition  = "sign-addition"
+	labelSignUpdate    = "sign-update"
+	labelDeviceRecord  = "device-record"
+	labelTunnelAddress = "tunnel-address"
 )
+
+// Role is the role of a person in a shared vault (section 3.3).
+type Role uint8
+
+const (
+	// RoleReader may read the vault.
+	RoleReader Role = 1
+	// RoleEditor may read and change the vault.
+	RoleEditor Role = 2
+)
+
+// String returns the name of the role, or "invalid" for any other value.
+func (r Role) String() string {
+	switch r {
+	case RoleReader:
+		return "reader"
+	case RoleEditor:
+		return "editor"
+	default:
+		return "invalid"
+	}
+}
 
 // Offsets of the fields of a create link (section 3.1).
 const (
@@ -77,6 +127,11 @@ const (
 // field and the limit, never a secret.
 func invalid(format string, args ...any) error {
 	return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf(format, args...)}
+}
+
+// malformed returns the MALFORMED_OBJECT error of a decoder. Its text names the field, never the content.
+func malformed(format string, args ...any) error {
+	return &Error{Code: MalformedObject, Err: fmt.Errorf(format, args...)}
 }
 
 // checkLength returns an error unless value has want bytes.
@@ -106,6 +161,19 @@ func signObject(key *mldsa.PrivateKey, label string, body []byte) ([]byte, error
 	return slices.Concat(body, sig), nil
 }
 
+// verifySignature checks the signature of the labelled body with the public key. A
+// key that does not parse and a signature that does not verify both give BAD_SIGNATURE.
+func verifySignature(public []byte, label string, body, signature []byte) error {
+	pk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), public)
+	if err != nil {
+		return &Error{Code: BadSignature, Err: fmt.Errorf("signing key of %s: %w", label, err)}
+	}
+	if err := mldsa.Verify(pk, labelled(label, body), signature, &mldsa.Options{}); err != nil {
+		return &Error{Code: BadSignature, Err: fmt.Errorf("signature of %s: %w", label, err)}
+	}
+	return nil
+}
+
 // openObject checks the signature at the end of a signed object with the public
 // key and returns the body as a copy. A signed object must be longer than the
 // signature. The caller adds the code of the error.
@@ -115,12 +183,8 @@ func openObject(public []byte, label string, signed []byte) (body []byte, err er
 	}
 	split := len(signed) - signatureLength
 	body = slices.Clone(signed[:split])
-	pk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), public)
-	if err != nil {
-		return nil, fmt.Errorf("public key: %w", err)
-	}
-	if err := mldsa.Verify(pk, labelled(label, body), signed[split:], &mldsa.Options{}); err != nil {
-		return nil, fmt.Errorf("signature of %s: %w", label, err)
+	if err := verifySignature(public, label, body, signed[split:]); err != nil {
+		return nil, err
 	}
 	return body, nil
 }
@@ -167,31 +231,32 @@ func (l createLink) encode() ([]byte, error) {
 }
 
 // parseCreateLink reads a create link and checks its length and every fixed field.
-// The result holds copies of the keys. The caller gives the error its code.
+// The result holds copies of the keys. A wrong format byte gives UNKNOWN_FORMAT,
+// and every other violation gives MALFORMED_OBJECT.
 func parseCreateLink(body []byte) (createLink, error) {
 	if len(body) != linkBodyLength {
-		return createLink{}, fmt.Errorf("create link has %d bytes, want %d", len(body), linkBodyLength)
+		return createLink{}, malformed("create link has %d bytes, want %d", len(body), linkBodyLength)
 	}
 	if body[0] != objectFormat {
-		return createLink{}, fmt.Errorf("create link has format %d, want %d", body[0], objectFormat)
+		return createLink{}, &Error{Code: UnknownFormat, Err: fmt.Errorf("create link has format %d, want %d", body[0], objectFormat)}
 	}
 	if body[1] != linkKindCreate {
-		return createLink{}, fmt.Errorf("create link has kind %d, want %d", body[1], linkKindCreate)
+		return createLink{}, malformed("create link has kind %d, want %d", body[1], linkKindCreate)
 	}
 	if !isZero(body[linkGroupOffset:linkPrevOffset]) {
-		return createLink{}, fmt.Errorf("create link has a group identifier, want none")
+		return createLink{}, malformed("create link has a group identifier, want none")
 	}
 	if !isZero(body[linkPrevOffset:linkSerialOffset]) {
-		return createLink{}, fmt.Errorf("create link has a previous digest, want none")
+		return createLink{}, malformed("create link has a previous digest, want none")
 	}
 	if serial := binary.BigEndian.Uint32(body[linkSerialOffset:linkRecoveryNumberOffset]); serial != 1 {
-		return createLink{}, fmt.Errorf("create link has serial %d, want 1", serial)
+		return createLink{}, malformed("create link has serial %d, want 1", serial)
 	}
 	if n := binary.BigEndian.Uint32(body[linkRecoveryNumberOffset:linkLastKeyOffset]); n != 0 {
-		return createLink{}, fmt.Errorf("create link has recovery number %d, want 0", n)
+		return createLink{}, malformed("create link has recovery number %d, want 0", n)
 	}
 	if n := binary.BigEndian.Uint32(body[linkLastKeyOffset:linkAdminOffset]); n != 0 {
-		return createLink{}, fmt.Errorf("create link has last key number %d, want 0", n)
+		return createLink{}, malformed("create link has last key number %d, want 0", n)
 	}
 	var l createLink
 	copy(l.admin[:], body[linkAdminOffset:linkGroupSigningOffset])
@@ -228,22 +293,67 @@ type deviceEntry struct {
 	receiving2    []byte
 }
 
-// baseBody is the body of a base, the member list of a group (section 3.3).
-type baseBody struct {
-	head         baseHead
-	groupName    string
-	relayRegions []uint16
-	people       []personEntry
-	devices      []deviceEntry
+// sharedVault is a vault of a base: its identifier, its key number, whether its key
+// is pending, and the people with access to it (section 3.3).
+type sharedVault struct {
+	id         []byte
+	keyNumber  uint32
+	keyPending bool
+	access     []vaultAccess
 }
 
-// encode returns the body of the base. It is the first member list of a group.
-// Shared vaults, removed devices and vault cut-offs are not written yet: their three
-// counts are zero, and their lists come with KR-031. Each violation gives
-// CodeInvalidArgument, and its text names the field and the limit. The version,
-// the key number and the number of devices are at least 1. The relay regions,
-// the people and the devices are strictly ascending by their keys, and their
-// texts are valid UTF-8 within their limits.
+// vaultAccess is the role of one person in one vault.
+type vaultAccess struct {
+	person []byte
+	role   Role
+}
+
+// removedDevice is a device that the group has removed: its identifier, its person,
+// its record-signing key and the number of its last record (section 3.3).
+type removedDevice struct {
+	id            DeviceID
+	person        []byte
+	recordSigning []byte
+	lastRecord    uint64
+}
+
+// vaultCutoff stops a removed or unknown device at a record number in a vault, and
+// gives the number from which the device resumes, or 0 when it does not resume (section 3.3).
+type vaultCutoff struct {
+	vault      []byte
+	device     DeviceID
+	lastRecord uint64
+	resume     uint64
+}
+
+// key returns the bytes by which the cut-offs of a base are ordered: vault, device and last record.
+func (c vaultCutoff) key() []byte {
+	out := make([]byte, 0, vaultLength+identifierLength+8)
+	out = append(out, c.vault...)
+	out = append(out, c.device[:]...)
+	return binary.BigEndian.AppendUint64(out, c.lastRecord)
+}
+
+// baseBody is the body of a base, the member list of a group (section 3.3).
+type baseBody struct {
+	head             baseHead
+	groupName        string
+	relayRegions     []uint16
+	relayListAddress string
+	people           []personEntry
+	devices          []deviceEntry
+	vaults           []sharedVault
+	removed          []removedDevice
+	cutoffs          []vaultCutoff
+}
+
+// encode returns the body of the base. Each violation gives CodeInvalidArgument,
+// and its text names the field and the limit. The version, the key number and the
+// number of devices are at least 1. The relay regions, the people, the devices,
+// the vaults, the removed devices and the cut-offs are strictly ascending by their
+// keys, and every text is valid UTF-8 within its limit. A relay list address is
+// empty or starts with https://. A vault key number is at least 1, its role is
+// reader or editor, and a cut-off resumes above its last record or does not resume.
 func (b baseBody) encode() ([]byte, error) {
 	h := b.head
 	if h.version < 1 {
@@ -280,8 +390,10 @@ func (b baseBody) encode() ([]byte, error) {
 		}
 		out = binary.BigEndian.AppendUint16(out, r)
 	}
-	// The relay list address is empty: the default list of N-28 is used.
-	if out, err = appendText(out, "relay list address", "", maxRelayListAddress); err != nil {
+	if b.relayListAddress != "" && !strings.HasPrefix(b.relayListAddress, relayListScheme) {
+		return nil, invalid("relay list address does not start with %s", relayListScheme)
+	}
+	if out, err = appendText(out, "relay list address", b.relayListAddress, maxRelayListAddress); err != nil {
 		return nil, err
 	}
 
@@ -312,9 +424,92 @@ func (b baseBody) encode() ([]byte, error) {
 			return nil, err
 		}
 	}
+	return b.encodeTail(out)
+}
 
-	// The counts of shared vaults, removed devices and vault cut-offs: all zero in the first base (KR-031).
-	return append(out, make([]byte, 3*2)...), nil
+// encodeTail appends the shared vaults, the removed devices and the vault cut-offs of a base, each with its count.
+func (b baseBody) encodeTail(out []byte) ([]byte, error) {
+	var err error
+	if out, err = appendCount(out, "shared vaults", len(b.vaults), maxSharedVaults); err != nil {
+		return nil, err
+	}
+	for i, v := range b.vaults {
+		if err := checkLength("vault identifier", v.id, vaultLength); err != nil {
+			return nil, err
+		}
+		if i > 0 && bytes.Compare(v.id, b.vaults[i-1].id) <= 0 {
+			return nil, invalid("shared vaults are not strictly ascending at position %d", i)
+		}
+		if v.keyNumber < 1 {
+			return nil, invalid("vault key number is %d, want at least 1", v.keyNumber)
+		}
+		out = append(out, v.id...)
+		out = binary.BigEndian.AppendUint32(out, v.keyNumber)
+		out = append(out, boolByte(v.keyPending))
+		if out, err = appendCount(out, "vault access entries", len(v.access), maxAccess); err != nil {
+			return nil, err
+		}
+		for j, a := range v.access {
+			if err := checkLength("vault access person", a.person, personLength); err != nil {
+				return nil, err
+			}
+			if j > 0 && bytes.Compare(a.person, v.access[j-1].person) <= 0 {
+				return nil, invalid("vault access is not strictly ascending at position %d", j)
+			}
+			if a.role != RoleReader && a.role != RoleEditor {
+				return nil, invalid("vault access role is %d, want reader or editor", a.role)
+			}
+			out = append(out, a.person...)
+			out = append(out, byte(a.role))
+		}
+	}
+
+	if out, err = appendCount(out, "removed devices", len(b.removed), maxRemoved); err != nil {
+		return nil, err
+	}
+	for i, r := range b.removed {
+		if i > 0 && bytes.Compare(r.id[:], b.removed[i-1].id[:]) <= 0 {
+			return nil, invalid("removed devices are not strictly ascending at position %d", i)
+		}
+		if err := checkLength("removed device person", r.person, personLength); err != nil {
+			return nil, err
+		}
+		if err := checkLength("removed device record-signing key", r.recordSigning, signingPublicKeyLength); err != nil {
+			return nil, err
+		}
+		out = append(out, r.id[:]...)
+		out = append(out, r.person...)
+		out = append(out, r.recordSigning...)
+		out = binary.BigEndian.AppendUint64(out, r.lastRecord)
+	}
+
+	if out, err = appendCount(out, "vault cut-offs", len(b.cutoffs), maxCutoffs); err != nil {
+		return nil, err
+	}
+	for i, c := range b.cutoffs {
+		if err := checkLength("cut-off vault", c.vault, vaultLength); err != nil {
+			return nil, err
+		}
+		if i > 0 && bytes.Compare(c.key(), b.cutoffs[i-1].key()) <= 0 {
+			return nil, invalid("vault cut-offs are not strictly ascending at position %d", i)
+		}
+		if c.resume != 0 && c.resume <= c.lastRecord {
+			return nil, invalid("cut-off resumes at %d, which is not above its last record %d", c.resume, c.lastRecord)
+		}
+		out = append(out, c.vault...)
+		out = append(out, c.device[:]...)
+		out = binary.BigEndian.AppendUint64(out, c.lastRecord)
+		out = binary.BigEndian.AppendUint64(out, c.resume)
+	}
+	return out, nil
+}
+
+// boolByte returns 1 for true and 0 for false.
+func boolByte(v bool) byte {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 // appendDevice appends one device entry: the identifier, the person, the name and the four public keys.
@@ -370,13 +565,14 @@ func appendCount(dst []byte, field string, n, limit int) ([]byte, error) {
 
 // parseBaseHead reads the fixed part of a base. The result holds copies. It checks
 // the length, the format, and that the version and the key number are at least 1.
-// Reading the people and the devices needs a full decoder, which KR-031 adds.
+// A wrong format byte gives UNKNOWN_FORMAT, and every other violation gives
+// MALFORMED_OBJECT. The rest of the base is read by parseBase in decode.go.
 func parseBaseHead(body []byte) (baseHead, error) {
 	if len(body) < baseHeadLength {
-		return baseHead{}, fmt.Errorf("base has %d bytes, want at least %d", len(body), baseHeadLength)
+		return baseHead{}, malformed("base has %d bytes, want at least %d", len(body), baseHeadLength)
 	}
 	if body[0] != objectFormat {
-		return baseHead{}, fmt.Errorf("base has format %d, want %d", body[0], objectFormat)
+		return baseHead{}, &Error{Code: UnknownFormat, Err: fmt.Errorf("base has format %d, want %d", body[0], objectFormat)}
 	}
 	var h baseHead
 	copy(h.group[:], body[1:33])
@@ -385,10 +581,10 @@ func parseBaseHead(body []byte) (baseHead, error) {
 	h.keyNumber = binary.BigEndian.Uint32(body[73:77])
 	h.keyCheck = slices.Clone(body[77:baseHeadLength])
 	if h.version < 1 {
-		return baseHead{}, fmt.Errorf("base has version %d, want at least 1", h.version)
+		return baseHead{}, malformed("base has version %d, want at least 1", h.version)
 	}
 	if h.keyNumber < 1 {
-		return baseHead{}, fmt.Errorf("base has key number %d, want at least 1", h.keyNumber)
+		return baseHead{}, malformed("base has key number %d, want at least 1", h.keyNumber)
 	}
 	return h, nil
 }

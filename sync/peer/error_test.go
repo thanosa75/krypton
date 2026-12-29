@@ -3,10 +3,34 @@ package peer_test
 import (
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/thanosa75/krypton/sync/peer"
 )
+
+// TestRefusalCodesAreInTheSpecification checks that each refusal code of section 14 of PEER_GROUPS_SPEC.md
+// appears there as the first cell of a table row, with the value of the code.
+func TestRefusalCodesAreInTheSpecification(t *testing.T) {
+	raw, err := os.ReadFile("../../doc/PEER_GROUPS_SPEC.md") // #nosec G304 -- fixed path of a committed specification
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(raw)
+	codes := []peer.Code{
+		peer.UnknownFormat, peer.MalformedObject, peer.LimitExceeded, peer.WrongGroup, peer.BadSignature,
+		peer.StaleLink, peer.OlderVersion, peer.SameVersionLost, peer.KeyNumberTooLow, peer.AdminMissing,
+		peer.DeviceRemoved, peer.UnknownSigner, peer.AdditionByRemovedDevice, peer.OtherPerson,
+		peer.AdditionConflict, peer.OldCounter, peer.WrongKeyNumber, peer.KeysMissing,
+	}
+	for _, c := range codes {
+		row := "| `" + string(c) + "` |"
+		if !strings.Contains(spec, "\n"+row) {
+			t.Errorf("the specification has no table row that starts with %q", row)
+		}
+	}
+}
 
 func TestErrorText(t *testing.T) {
 	cause := errors.New("timeout")
