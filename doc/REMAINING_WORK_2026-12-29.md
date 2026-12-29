@@ -7,6 +7,7 @@ The push gate and CI are in place. The first module, `sync/`, and the vector gen
 | No. | Item | Needed before |
 |---|---|---|
 | 3 | Decide whether the trials of phase 0 must pass the full gate. As it stands, each `trials/<name>/go.mod` must be in `GO_DIRS` and needs 80% coverage. KR-001 also needs a Wails build, which the Linux job may not support (NOT VERIFIED), and KR-008 says its trial never runs in CI | KR-001 |
+| 21 | Add the creation of a group to the description of `peer` in section 1 of [AGENTS.md](../AGENTS.md), in the overview text and in the `sync/` row. KR-029 adds that code, but its approved plan does not name `AGENTS.md`, so the file is unchanged | The next change of `AGENTS.md` |
 
 ## With the first code
 
