@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -456,33 +457,34 @@ func TestDialWaitsForDevice(t *testing.T) {
 	}
 }
 
-// openSockets counts the socket descriptors of this process. It returns -1 outside
-// Linux, where /proc does not show them.
-func openSockets(t *testing.T) int {
+// openSockets returns the socket descriptors of this process, named by their inode.
+// Outside Linux it returns nil, because /proc does not show them.
+func openSockets(t *testing.T) map[string]bool {
 	t.Helper()
 	if runtime.GOOS != "linux" {
-		return -1
+		return nil
 	}
 	entries, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
+	out := map[string]bool{}
 	for _, e := range entries {
 		target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
 		if err == nil && strings.HasPrefix(target, "socket:") {
-			n++
+			out[target] = true
 		}
 	}
-	return n
+	return out
 }
 
 // tailnetGoroutines returns the stacks of the goroutines that have a frame of
-// tailscale.com or of this package, except the goroutines of tests.
-func tailnetGoroutines() []string {
+// tailscale.com or of this package, except the goroutines of tests. The key is the
+// number of the goroutine.
+func tailnetGoroutines() map[string]string {
 	buf := make([]byte, 1<<22)
 	buf = buf[:runtime.Stack(buf, true)]
-	var out []string
+	out := map[string]string{}
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		if !strings.Contains(g, "tailscale.com/") && !strings.Contains(g, "krypton/sync/peer.") {
 			continue
@@ -490,53 +492,126 @@ func tailnetGoroutines() []string {
 		if strings.Contains(g, "testing.tRunner") {
 			continue
 		}
-		out = append(out, g)
+		number, _, _ := strings.Cut(strings.TrimPrefix(g, "goroutine "), " ")
+		out[number] = g
 	}
 	return out
 }
 
-// TestCancelStopsNode cancels the context of a running node. The node must stop within
-// NodeStop. Afterwards the goroutines with a frame of tailscale.com or of this package
-// and, on Linux, the socket descriptors are no more than before the start.
+// TestCancelStopsNode cancels the context of two connected nodes while a connection
+// between them is open. Both must stop within NodeStop. By then no goroutine with a
+// frame of tailscale.com or of this package and, on Linux, no socket is left that was
+// not there before the start, so both counts are back at their values from before.
 func TestCancelStopsNode(t *testing.T) {
 	logs := &syncBuffer{}
 	relays := []RelayRegion{startTestRelay(t)}
-	goroutinesBefore := len(tailnetGoroutines())
+	goroutinesBefore := tailnetGoroutines()
 	socketsBefore := openSockets(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	n, err := StartNode(ctx, NodeConfig{
-		Identity: deviceIdentity(t),
-		Dir:      t.TempDir(),
-		Relays:   relays,
-		Logger:   slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Settings: DefaultSettings(),
-	})
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ids := []*Identity{deviceIdentity(t), deviceIdentity(t)}
+	nodes := make([]*Node, len(ids))
+	for i, id := range ids {
+		n, err := StartNode(ctx, NodeConfig{
+			Identity: id,
+			Dir:      t.TempDir(),
+			Relays:   relays,
+			Logger:   logger,
+			Settings: DefaultSettings(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		nodes[i] = n
+	}
+	a, b := nodes[0], nodes[1]
+	la, lb := nodeLocal(t, a), nodeLocal(t, b)
+
+	work, stopWork := context.WithTimeout(t.Context(), integrationTimeout)
+	defer stopWork()
+	if err := a.SetDevices(work, []Device{deviceOf(ids[1], lb, true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetDevices(work, []Device{deviceOf(ids[0], la, true)}); err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan net.Conn, 1)
+	var listeners []net.Listener
+	var accepting sync.WaitGroup
+	for _, n := range nodes {
+		ln, err := n.Listen(SessionPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, ln)
+		accepting.Go(func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				holdOrAnswer(c, held)
+			}
+		})
+	}
+	pingPong(t, a, b.id, SessionPort)
+	pingPong(t, b, a.id, SessionPort)
+	open, err := a.Dial(work, b.id, SessionPort)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = open.Close() }()
+	if _, err := open.Write([]byte("hold")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case heldB := <-held:
+		defer func() { _ = heldB.Close() }()
+	case <-work.Done():
+		t.Fatal("b did not take the open connection")
+	}
+
+	// The connection is still open at both ends when the nodes are cancelled.
 	cancel()
 	deadline := time.NewTimer(DefaultSettings().NodeStop)
 	defer deadline.Stop()
-	select {
-	case <-n.Done():
-	case <-deadline.C:
-		t.Fatal("node did not stop within NodeStop")
+	for _, n := range nodes {
+		select {
+		case <-n.Done():
+		case <-deadline.C:
+			t.Fatal("node did not stop within NodeStop")
+		}
 	}
+	// The accept loops belong to the test, so they end before the count.
+	for _, ln := range listeners {
+		_ = ln.Close()
+	}
+	accepting.Wait()
 
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		goroutines := tailnetGoroutines()
-		sockets := openSockets(t)
-		if len(goroutines) <= goroutinesBefore && (socketsBefore < 0 || sockets <= socketsBefore) {
+		var goroutines, sockets []string
+		for number, stack := range tailnetGoroutines() {
+			if _, ok := goroutinesBefore[number]; !ok {
+				goroutines = append(goroutines, stack)
+			}
+		}
+		for socket := range openSockets(t) {
+			if !socketsBefore[socket] {
+				sockets = append(sockets, socket)
+			}
+		}
+		if len(goroutines) == 0 && len(sockets) == 0 {
 			return
 		}
 		select {
 		case <-deadline.C:
-			t.Fatalf("after the stop: %d goroutines and %d sockets; before the start: %d and %d\n%s",
-				len(goroutines), sockets, goroutinesBefore, socketsBefore, strings.Join(goroutines, "\n\n"))
+			t.Fatalf("left after the stop: %d goroutines and sockets %v\n%s",
+				len(goroutines), sockets, strings.Join(goroutines, "\n\n"))
 		case <-tick.C:
 		}
 	}

@@ -144,6 +144,11 @@ func run(regionsPath string) (res result) {
 	}()
 	res.Stopped = true
 
+	// A node may report its addresses after its discovery key and region, and may
+	// change them later. The result holds every address of every report.
+	reports := watchReports(ctx, nodeA, nodeB)
+	defer reports.stop()
+
 	localA, err := waitLocal(ctx, nodeA)
 	if err != nil {
 		return fail(err)
@@ -180,20 +185,73 @@ func run(regionsPath string) (res result) {
 	res.UnloadedDialError = err.Error()
 
 	res.TunnelAddresses = []string{nodeA.Address().String(), nodeB.Address().String()}
-	for _, l := range []peer.Local{localA, localB} {
-		for _, ap := range l.Addresses {
-			res.ReportedAddresses = append(res.ReportedAddresses, ap.String())
-		}
-	}
+	res.ReportedAddresses = reports.stop()
 	res.OK = true
 	return res
 }
 
-// waitLocal waits until the node reports its discovery key and its home region.
+// reportLog collects the addresses that the nodes report while it runs.
+type reportLog struct {
+	nodes  []*peer.Node
+	cancel context.CancelFunc
+	done   sync.WaitGroup
+	mu     sync.Mutex
+	seen   map[string]bool
+}
+
+// watchReports starts to collect the reported addresses of the nodes.
+func watchReports(ctx context.Context, nodes ...*peer.Node) *reportLog {
+	ctx, cancel := context.WithCancel(ctx)
+	r := &reportLog{nodes: nodes, cancel: cancel, seen: map[string]bool{}}
+	for _, n := range nodes {
+		r.done.Go(func() {
+			for {
+				changed := r.add(n)
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+	}
+	return r
+}
+
+// add records the current report of the node and returns its change channel.
+func (r *reportLog) add(n *peer.Node) <-chan struct{} {
+	l, changed := n.Local()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, ap := range l.Addresses {
+		r.seen[ap.String()] = true
+	}
+	return changed
+}
+
+// stop ends the collection, adds the current reports and returns all addresses.
+// It may be called twice.
+func (r *reportLog) stop() []string {
+	r.cancel()
+	r.done.Wait()
+	for _, n := range r.nodes {
+		r.add(n)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for a := range r.seen {
+		out = append(out, a)
+	}
+	return out
+}
+
+// waitLocal waits until the node reports its discovery key, its home region and
+// its addresses.
 func waitLocal(ctx context.Context, n *peer.Node) (peer.Local, error) {
 	for {
 		l, changed := n.Local()
-		if l.DiscoveryKey != ([32]byte{}) && l.Region != 0 {
+		if l.DiscoveryKey != ([32]byte{}) && l.Region != 0 && len(l.Addresses) > 0 {
 			return l, nil
 		}
 		select {
