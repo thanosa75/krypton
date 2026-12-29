@@ -1191,6 +1191,21 @@ func (s *groupState) inForce() (chain, *signedBase) {
 	// Two recoveries that name the same link can take turns to replace each other.
 	// Each chain is walked once, so the walk ends.
 	seen := map[string]bool{}
+	// Each link is decoded and hashed once: a long chain is walked link by link.
+	type heldLink struct {
+		raw, prev, digest []byte
+		kind              uint8
+	}
+	var links []heldLink
+	for _, raw := range s.links {
+		body, _, err := openFixed(raw, linkSignedLength)
+		if err != nil {
+			continue
+		}
+		if l, err := decodeLink(body); err == nil {
+			links = append(links, heldLink{raw: raw, prev: l.PrevDigest, digest: digest(labelSignLink, body), kind: l.Kind})
+		}
+	}
 	var walk func(c chain)
 	walk = func(c chain) {
 		var key []byte
@@ -1216,14 +1231,16 @@ func (s *groupState) inForce() (chain, *signedBase) {
 				bestChain, bestBase = c, here
 			}
 		}
-		for _, raw := range s.links {
-			// A recovery may name any earlier link (take-over, R-02(a)); a handover
-			// names the last link only. A link already in the chain is not added again.
-			for j := len(c) - 1; j >= 0; j-- {
-				l, err := checkLink(c[:j+1], raw)
-				if err != nil || (j < len(c)-1 && l.Kind != linkKindRecovery) || c.index(l.digest) >= 0 {
-					continue
-				}
+		for _, p := range links {
+			// A link can follow only the link that it names, so it is checked at that
+			// place alone. A recovery may name any earlier link (take-over, R-02(a)); a
+			// handover names the last link only. A link already in the chain is not
+			// added again.
+			j := c.index(p.prev)
+			if j < 0 || (j < len(c)-1 && p.kind != linkKindRecovery) || c.index(p.digest) >= 0 {
+				continue
+			}
+			if l, err := checkLink(c[:j+1], p.raw); err == nil {
 				walk(append(slices.Clone(c[:j+1]), l))
 			}
 		}
