@@ -381,7 +381,11 @@ func TestExchangeMessages(t *testing.T) {
 	signature := vectorOf(t, vs, vecDeviceRecordSignature).output
 	addition := vectorOf(t, vs, vecMessageIntroduction).inputs[4]
 	removal := vectorOf(t, vs, vecMessageRemoval).inputs[2]
-	recordLength := binary16(uint16(len(record)))
+	length, err := uint16Length("device record", len(record))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordLength := binary16(length)
 
 	cases := []struct {
 		vec     string

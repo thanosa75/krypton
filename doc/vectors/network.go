@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net/netip"
 	"slices"
@@ -398,7 +399,10 @@ func deviceRecord(deviceID, keyNumber, sequence, networkKey, discoveryKey, regio
 	if err != nil {
 		return nil, err
 	}
-	count := byte(len(addresses) / addressLength)
+	count, err := byteLength("number of addresses", len(addresses)/addressLength)
+	if err != nil {
+		return nil, err
+	}
 	return join([]byte{recordVersion}, deviceID, keyNumber, sequence, networkKey, discoveryKey,
 		tunnel, regions, []byte{count}, addresses), nil
 }
@@ -409,6 +413,22 @@ func checkRecordLength(record []byte) error {
 		return fmt.Errorf("device record has %d bytes, want %d to %d", len(record), recordFixedLength, maxRecordLength)
 	}
 	return nil
+}
+
+// byteLength returns n as one byte. It refuses n outside 0 to 255.
+func byteLength(name string, n int) (byte, error) {
+	if n < 0 || n > math.MaxUint8 {
+		return 0, fmt.Errorf("%s is %d: want 0 to %d", name, n, math.MaxUint8)
+	}
+	return byte(n), nil
+}
+
+// uint16Length returns n as a 2-byte length. It refuses n outside 0 to 65,535.
+func uint16Length(name string, n int) (uint16, error) {
+	if n < 0 || n > math.MaxUint16 {
+		return 0, fmt.Errorf("%s is %d bytes: want 0 to %d", name, n, math.MaxUint16)
+	}
+	return uint16(n), nil
 }
 
 // signRecord signs a device record with the transport key, deterministically, over
@@ -439,7 +459,11 @@ func signedRecordPayload(record, signature, attachment []byte) ([]byte, error) {
 	if err := need("signature", signature, signatureLength); err != nil {
 		return nil, err
 	}
-	return join(binary.BigEndian.AppendUint16(nil, uint16(len(record))), record, signature, attachment), nil
+	length, err := uint16Length("device record", len(record))
+	if err != nil {
+		return nil, err
+	}
+	return join(binary.BigEndian.AppendUint16(nil, length), record, signature, attachment), nil
 }
 
 // exchangeMessage seals a payload with AES-256-GCM and returns version || kind ||
@@ -600,7 +624,11 @@ func relayWait(refusals uint32, random uint16) (uint32, error) {
 	if refusals <= relayFirstRefusal {
 		base = min(uint64(relayFirstMs)<<(refusals-1), relayMaxMs)
 	}
-	return uint32(base + base*uint64(random)/relayVariationScale), nil
+	total := base + base*uint64(random)/relayVariationScale
+	if total > math.MaxUint32 {
+		return 0, fmt.Errorf("relay wait of %d ms does not fit 32 bits", total)
+	}
+	return uint32(total), nil
 }
 
 // generateNetwork returns network.json: indented by two spaces, with a final newline.
