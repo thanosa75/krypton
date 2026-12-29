@@ -77,12 +77,21 @@ PROTECTED = ["dev/", ".github/", ".claude/", "Makefile", ".golangci.yml", "AGENT
 UNION_FILES = ["CHANGELOG.md", "doc/MEMORY.md"]
 SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore): \S.{2,80}")
 
-READ_TOOLS = ["--tools", "Read,Grep,Glob", "--permission-mode", "manual"]
+# Every role may read the web. --strict-mcp-config keeps all other MCP servers out; --chrome adds the user's own browser.
+WEB = ["WebFetch", "WebSearch", "mcp__claude-in-chrome__*"]
+# Read rules and not --add-dir, which would let implementers edit there as well.
+GO_SOURCE = ["Read(//usr/local/go/src/**)", "Read(~/go/pkg/mod/**)"]
+READ_TOOLS = ["--chrome", "--tools", "Read,Grep,Glob,WebFetch,WebSearch,ToolSearch", "--permission-mode", "manual", "--allowedTools", *WEB, *GO_SOURCE]
 # A hook of the user may put "rtk" before a command to shorten its output. These are commands that the agents may run without it too.
-RTK = [f"Bash(rtk {c} *)" for c in ("go", "gofmt", "make", "npm", "git status", "git diff", "git log", "git show", "ls", "grep", "read", "wc")] + ["Bash(rtk git status)", "Bash(rtk git diff)"]
-WRITE_TOOLS = ["--tools", "Read,Grep,Glob,Edit,Write,Bash,Skill", "--permission-mode", "acceptEdits",
-               "--allowedTools", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)", *RTK,
-               "--disallowedTools", "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)", "Bash(git checkout *)", "Bash(gh *)"]
+RTK = [f"Bash(rtk {c} *)" for c in ("go", "gofmt", "make", "npm", "curl", "git status", "git diff", "git log", "git show", "ls", "grep", "read", "wc")] + ["Bash(rtk git status)", "Bash(rtk git diff)"]
+RTK += ["Bash(rtk bypass go *)", "Bash(rtk golangci-lint *)", "Bash(rtk recall *)"] + [f"Bash(rtk git -C * {c}{end})" for c in ("status", "diff", "log") for end in ("", " *")]
+LINT = ["Bash(golangci-lint *)"] + [f"Bash(sh {up}dev/golangci-lint.sh *)" for up in ("", "../", "../../")]
+SMALL = [f"Bash({c}{end})" for c in ("nproc", "which", "mktemp") for end in ("", " *")]
+# The second form catches options before the command, such as git -C DIR push, which the rules above could let through.
+NO_GIT = [f"Bash({rtk}git {before}{c}{end})" for rtk in ("", "rtk ") for before in ("", "* ") for c in ("commit", "push", "reset", "checkout") for end in ("", " *")]
+WRITE_TOOLS = ["--chrome", "--tools", "Read,Grep,Glob,Edit,Write,Bash,Skill,WebFetch,WebSearch,ToolSearch", "--permission-mode", "acceptEdits",
+               "--allowedTools", *WEB, *GO_SOURCE, *LINT, *SMALL, "Bash(curl *)", "Bash(echo *)", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)", *RTK,
+               "--disallowedTools", *NO_GIT, "Bash(gh *)"]
 
 
 def obj(**props):
@@ -1272,7 +1281,7 @@ def activity(message, tree):
     for c in reversed(message.get("message", {}).get("content") or []):
         if c.get("type") == "tool_use":
             i = c.get("input") or {}
-            what = i.get("command") or i.get("file_path") or i.get("pattern") or i.get("skill") or ""
+            what = i.get("command") or i.get("file_path") or i.get("pattern") or i.get("skill") or i.get("url") or i.get("query") or ""
             name = "Report" if c["name"] == "StructuredOutput" else c["name"]
             return one_line(f"{name} {str(what).replace(str(tree) + '/', '')}", 160)
     return ""

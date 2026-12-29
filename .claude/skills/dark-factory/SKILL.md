@@ -137,6 +137,9 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 ## Limits
 
 - The implementers' tool list is not a sandbox. `go`, `make`, `npm` and `python3` can run any program with the user's rights.
+- All agents can use WebSearch, WebFetch and Claude in Chrome, and implementers `curl`. Chrome is the user's own browser with its accounts signed in. That agents
+  open only public pages there is a rule in `prompts/common.md`, not a technical limit. Without a connected browser the other tools still work.
+- A change to the tools reaches a running ticket only after `stop` and `start`.
 - The agents work on this computer only. A story that needs macOS, Windows, a phone or a real account cannot be proved here.
 - A runner that is killed with SIGKILL, or by a restart of the computer, sends no nudge. `status` shows it as stopped, and `start` resumes it.
 - A nudge is not typed while this session shows a question. It is tried again for about 5 minutes; after that only the page shows it.
