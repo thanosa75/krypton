@@ -20,7 +20,7 @@ stateDiagram-v2
   Offered --> Accepted : step 3, target sends accept
   Accepted --> Stored : step 4, A signs link, erases signing key
   Stored --> Stored : silence, sends stored link in every session
-  Stored --> Sent : step 5, link then LIST_DONE
+  Stored --> Sent : step 5, link, undelivered keys, LIST_DONE
   Sent --> Locked : target locked, keeps link
   Locked --> TargetBase : group opened, base signed
   Sent --> TargetBase : step 6, base, notices, keys, LIST_DONE

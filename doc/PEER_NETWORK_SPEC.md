@@ -7,7 +7,7 @@
 | Date | 2026-12-29 |
 | Story | KR-024, reviewed under KR-025 |
 | Test vectors | `doc/vectors/network.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file and checks this document |
-| Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, not yet written. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
+| Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, in the draft `PEER_GROUPS_SPEC.md`. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
 
 ## 0. Scope, status and conventions
 
