@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"unicode/utf8"
 )
@@ -424,6 +425,8 @@ func decodeBase(body []byte) (base, error) {
 		f.ascending(&prev, binary.BigEndian.AppendUint16(nil, r))
 		b.RelayRegions = append(b.RelayRegions, r)
 	}
+	b.RelayListAddress = f.text(maxRelayListAddr)
+	f.require(b.RelayListAddress == "" || strings.HasPrefix(b.RelayListAddress, "https://"), refusalMalformedObject, "relay list address does not start with https://")
 
 	people := map[string]bool{}
 	prev = nil
@@ -640,7 +643,13 @@ func checkLink(prev chain, raw []byte) (chainLink, error) {
 		if l.Kind != linkKindCreate || l.Serial != 1 {
 			return none, refuse(refusalBrokenChain, "a chain starts with a create link of serial 1")
 		}
-		return out, verifyObject(l.GroupSigningPublic, labelSignLink, body, sig)
+		if err := verifyObject(l.GroupSigningPublic, labelSignLink, body, sig); err != nil {
+			return none, err
+		}
+		if uint64(l.LastKeyNumber) > keyNumberCeiling(l.RecoveryNumber) {
+			return none, refuse(refusalLimitExceeded, "key number is over the ceiling of the recovery number")
+		}
+		return out, nil
 	}
 	if len(prev) >= maxLinks {
 		return none, refuse(refusalLimitExceeded, "a chain has at most 64 links")
@@ -663,6 +672,9 @@ func checkLink(prev chain, raw []byte) (chainLink, error) {
 		if err := verifyObject(last.GroupSigningPublic, labelSignLink, body, sig); err != nil {
 			return none, err
 		}
+		if uint64(l.LastKeyNumber) > keyNumberCeiling(l.RecoveryNumber) {
+			return none, refuse(refusalLimitExceeded, "key number is over the ceiling of the recovery number")
+		}
 		if !bytes.Equal(l.RecoverySigningPublic, last.RecoverySigningPublic) ||
 			!bytes.Equal(l.RecoveryReceivingPublic, last.RecoveryReceivingPublic) {
 			return none, refuse(refusalRecoveryKeyChanged, "a handover keeps the recovery keys")
@@ -679,6 +691,9 @@ func checkLink(prev chain, raw []byte) (chainLink, error) {
 			}
 		}
 		return none, err
+	}
+	if uint64(l.LastKeyNumber) > keyNumberCeiling(l.RecoveryNumber-1) {
+		return none, refuse(refusalLimitExceeded, "key number is over the ceiling of the previous recovery number")
 	}
 	if bytes.Equal(l.RecoverySigningPublic, last.RecoverySigningPublic) ||
 		bytes.Equal(l.RecoveryReceivingPublic, last.RecoveryReceivingPublic) {
@@ -772,6 +787,35 @@ type signedBase struct {
 	digest []byte
 }
 
+// keyNumberCeiling is the highest group or vault key number that a base may carry
+// under a link with recovery number r (G-04, G-05, R-24): 2^31 + r × 2^25. Its
+// value for 63 is below 2^32, so it fits the field of the key number.
+func keyNumberCeiling(recoveryNumber uint32) uint64 {
+	return 1<<31 + uint64(recoveryNumber)<<25
+}
+
+// writingPersonalKey chooses, from the keys with the highest number of one personal
+// vault, the key that is used for writing: the key whose SHA-256 is lowest, compared as
+// bytes (G-17, R-05). The order of the keys does not change the result. The other keys
+// stay for reading.
+func writingPersonalKey(keys [][]byte) ([]byte, error) {
+	if len(keys) == 0 {
+		return nil, errors.New("no key of the personal vault")
+	}
+	var best []byte
+	var bestHash [sha256.Size]byte
+	for i, k := range keys {
+		if err := need("personal vault key", k, 32); err != nil {
+			return nil, err
+		}
+		h := sha256.Sum256(k)
+		if i == 0 || bytes.Compare(h[:], bestHash[:]) < 0 {
+			best, bestHash = k, h
+		}
+	}
+	return best, nil
+}
+
 // minKeyNumber is the lowest key number of a base under the link (G-21).
 func minKeyNumber(l chainLink) (uint32, error) {
 	if l.Kind == linkKindRecovery {
@@ -806,6 +850,15 @@ func checkBase(c chain, raw []byte) (*signedBase, error) {
 	for _, r := range b.Removed {
 		if findDevice(b.Devices, r.Device) != nil {
 			return nil, refuse(refusalRemovedDevice, "a device is listed and removed")
+		}
+	}
+	ceiling := keyNumberCeiling(last.RecoveryNumber)
+	if uint64(b.KeyNumber) > ceiling {
+		return nil, refuse(refusalLimitExceeded, "group key number is over the ceiling")
+	}
+	for _, v := range b.Vaults {
+		if uint64(v.KeyNumber) > ceiling {
+			return nil, refuse(refusalLimitExceeded, "shared vault key number is over the ceiling")
 		}
 	}
 	lowest, err := minKeyNumber(last)

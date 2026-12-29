@@ -184,13 +184,13 @@ A device that has not synced since the removal still accepts the removed devices
 1. On another device, the user enters the recovery kit and chooses a master password for the group.
 2. The device fetches the latest member list from a remaining device, or opens the backup file with the kit.
 3. The user checks the list and removes the lost device and any device they do not recognise.
-4. The device creates a new group signing key pair, a new recovery key, a new group key and new vault keys. It signs the change with the recovery key from the kit.
+4. The device creates a new group signing key pair, a new recovery key and a new group key. It signs the change with the recovery key from the kit. A vault whose key it cannot open is marked `key pending` and keeps its key number, and the other vaults get new keys (G-26, G-35).
 5. The remaining devices accept the change and refuse the lost device. The app prints a new kit, and the old one no longer works.
 
 **Why the lost device cannot compete.** It still holds the old group signing key, and somebody who unlocks it could sign changes. Every
 member list therefore carries a recovery number, which only the recovery key can raise. A device always prefers the list with the higher
 recovery number. It ignores later changes signed with the old group signing key, including devices admitted by them. A device that has not yet
-received the recovery change still accepts the lost device, as with any removal. The external review must examine this rule (VD-41).
+received the recovery change still accepts the lost device, as with any removal. The rule has two limits. A holder of a replaced kit can still start a competing chain, and the app reports each such recovery (G-11, R-03). A kit whose check is postponed stays wrapped under the master password until the check is done (G-07, R-04). The external review must examine this rule (VD-41).
 
 **Assumed for recovery.** A device outside the group needs the backup file as well as the kit (Q-25). If the kit is used on two devices at the same time, both lists
 carry the same recovery number. The change with the lower SHA-256 hash then wins, and the other device is told (Q-26).

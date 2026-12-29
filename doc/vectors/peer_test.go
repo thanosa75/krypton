@@ -78,6 +78,45 @@ func TestSpecNamesAppear(t *testing.T) {
 	}
 }
 
+// specHeaderRow returns the value of the row of a header table whose first
+// cell is key, and reports whether the row exists.
+func specHeaderRow(spec, key string) (string, bool) {
+	for _, line := range strings.Split(spec, "\n") {
+		cells := strings.Split(line, "|")
+		if len(cells) >= 3 && strings.TrimSpace(cells[1]) == key {
+			return strings.TrimSpace(cells[2]), true
+		}
+	}
+	return "", false
+}
+
+// TestSpecHeader checks that PEER_SPEC.md states the version of the generator
+// and that it is reviewed, and that peer.json carries the same version.
+func TestSpecHeader(t *testing.T) {
+	spec := specText(t)
+	version, ok := specHeaderRow(spec, "Specification version")
+	if !ok || version != strconv.Itoa(specVersion) {
+		t.Errorf("PEER_SPEC.md says version %q, the generator says %d", version, specVersion)
+	}
+	status, ok := specHeaderRow(spec, "Status")
+	if !ok || !strings.Contains(status, "reviewed in KR-025") || strings.Contains(status, "draft") {
+		t.Errorf("PEER_SPEC.md status is %q, want it to say reviewed in KR-025", status)
+	}
+	raw, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", outputPath, err)
+	}
+	var f struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("parse %s: %v", outputPath, err)
+	}
+	if f.Version != specVersion {
+		t.Errorf("%s says version %d, the generator says %d", outputPath, f.Version, specVersion)
+	}
+}
+
 // vecNames lists the vector names as constants, in order.
 func vecNames() []string {
 	return []string{

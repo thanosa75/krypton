@@ -2,20 +2,20 @@
 
 | | |
 |---|---|
-| Status | **draft** until the review of KR-025 ends |
-| Specification version | 1 |
+| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md) |
+| Specification version | 2 |
 | Date | 2026-12-29 |
 | Story | KR-024, reviewed under KR-025 |
 | Test vectors | `doc/vectors/network.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file and checks this document |
-| Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, in the draft `PEER_GROUPS_SPEC.md`. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
+| Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, in `PEER_GROUPS_SPEC.md`. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
 
 ## 0. Scope, status and conventions
 
-This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. It describes planned behaviour. Nothing here is implemented.
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. It describes planned behaviour. Nothing here is implemented. The external security review (SEC-V13) follows in phase 5.
 
 - Every number is a proposed value.
-- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the choices that a trial could overturn. None is verified.
-- The answers to Q-08, Q-20, Q-24, Q-29 and Q-36 are the working answers recorded in `doc/stories/README.md`.
+- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. None is verified.
+- The review accepts the working answers to Q-08, Q-20, Q-24, Q-29 and Q-36 that `doc/stories/README.md` records, until the owner confirms them (B-11).
 
 Conventions:
 
@@ -48,7 +48,7 @@ Table 1. Terms.
 
 **N-04** A received device record whose tunnel address is not the one computed from its network key and identifier is refused.
 
-**N-05** Ports inside the tunnel are fixed. The session service listens on TCP 7410. The joining service listens on TCP 7411. The packet filter that `peer` gives to the node lets a member reach only 7410. A device that is not yet approved reaches only 7411.
+**N-05** Ports inside the tunnel are fixed. The session service listens on TCP 7410 and serves the ALPN names `krypton-peer` and `krypton-recovery` (N-25). The joining service listens on TCP 7411. The packet filter that `peer` gives to the node lets a member reach only 7410. A device that is not yet approved reaches only 7411.
 
 **N-06** Limit: every holder of a session part can compute the private key of every contact address of that key number. So a member, or a removed device for the old key number only, can occupy a contact address at a relay. This can delay messages. It cannot forge or replace them, because the device records are signed (N-16).
 
@@ -138,9 +138,9 @@ An address is written in IPv6 form. An IPv4 address is written as `::ffff:a.b.c.
 
 **N-16** Outside joining, a device record is signed with the transport key of the device. The signature is ML-DSA-65 in deterministic mode, over `info(device-record, record)` with an empty context. The signature has 3,309 bytes. A receiver applies a record only if the signature fits the transport key in the member list, or in a valid signed addition (KR-032 criterion 7, KR-144 criterion 6).
 
-**N-17** A device sends a new record to the members after each start of its node, because the discovery key changes at each start. It also sends one after each change of region or address.
+**N-17** A device sends a new record to the members after each start of its node, because the discovery key changes at each start. It also sends one after each change of region or address. In this version a device update of `PEER_GROUPS_SPEC.md` has a `contact length` of 0 and no `contact bytes`. A receiver ignores the content of `contact bytes`. A receiver takes addresses only from the signed device record (N-16). The record of the current key number is the one that the receiver gives to `tsnet`. A network key that comes in a device update serves only until the receiver holds the signed record of that key number.
 
-**N-18** A signed record payload has this form: the record length (2 bytes), the record, the signature (3,309 bytes) and an attachment. The attachment is the signed addition of KR-023 in `INTRODUCTION`. It is empty in `INTRODUCTION_ANSWER`.
+**N-18** A signed record payload has this form: the record length (2 bytes), the record, the signature (3,309 bytes) and an attachment. The attachment is the signed addition of KR-023 in `INTRODUCTION`, or the recovery attachment of N-25. It is empty in `INTRODUCTION_ANSWER`.
 
 **N-19** An exchange message has this form: version (1 byte, value 1), kind (1 byte), nonce (12 bytes), ciphertext and tag (16 bytes). The cipher is AES-256-GCM. The additional data is the version byte and the kind byte. The overhead is 30 bytes. A message has at most 65,536 bytes. Its payload is never empty. The nonce is random in real code, and a new one is used for each message. A receiver refuses a message whose tag does not verify.
 
@@ -150,11 +150,11 @@ Table 6. Kinds of exchange messages.
 |---|---|---|---|
 | `0x01` | `JOIN_REQUEST` | Device record, key number 0 | `join-request-key` |
 | `0x02` | `JOIN_ANSWER` | Device record, key number 0 | `join-answer-key` |
-| `0x03` | `INTRODUCTION` | Signed record payload with the signed addition | `contact-seal-key` of the recipient |
+| `0x03` | `INTRODUCTION` | Signed record payload with the signed addition, or with the recovery attachment (N-25) | `contact-seal-key` of the recipient |
 | `0x04` | `INTRODUCTION_ANSWER` | Signed record payload, no attachment | `contact-seal-key` of the recipient |
-| `0x05` | `REMOVAL` | Signed removal (KR-023) | `contact-seal-key` of the recipient |
+| `0x05` | `REMOVAL` | Signed removal with its links (G-19 of `PEER_GROUPS_SPEC.md`) | `contact-seal-key` of the recipient |
 
-The key for kinds `0x03` to `0x05` is `derive(session part, contact-seal-key, identifier of the recipient)`, an AES-256 key (vector 17). A receiver therefore opens a message with the key for its own identifier. An answer is sealed for the identifier of the device that asked. The signed addition and the signed removal are defined by KR-023. The vectors use placeholders of 34 and 33 bytes for them.
+The key for kinds `0x03` to `0x05` is `derive(session part, contact-seal-key, identifier of the recipient)`, an AES-256 key (vector 17). A receiver therefore opens a message with the key for its own identifier. An answer is sealed for the identifier of the device that asked. The signed addition and the signed removal are defined by KR-023. The vectors use placeholders of 34 and 33 bytes for them. The real `REMOVAL` payload is larger (N-25), so vector 20 is not the real size.
 
 **N-20** Carriers:
 
@@ -163,9 +163,9 @@ The key for kinds `0x03` to `0x05` is `derive(session part, contact-seal-key, id
 
 **N-21** A message that is damaged, too long, of an unknown version or kind, or wrongly signed is dropped without an answer. At most `ExchangeRate`, 20 messages per second, are processed for each address. The others are dropped.
 
-**N-22** KR-023 must keep the signed addition and the signed removal small enough to fit. The room left for the signed addition is 65,536 − 30 (header, nonce and tag) − 2 (length) − 420 (record) − 3,309 (signature) = 61,775 bytes.
+**N-22** KR-023 must keep the signed addition and the signed removal small enough to fit. The room left for the signed addition is 65,536 − 30 (header, nonce and tag) − 2 (length) − 420 (record) − 3,309 (signature) = 61,775 bytes. The recovery attachment of N-25 (at most 61,726 bytes) fits in this room. The signed removal with its links fits too (at most 63,226 bytes, N-25).
 
-Table 7. Sizes of the vectors, in bytes.
+Table 7. Sizes of the vectors and of the largest messages, in bytes.
 
 | Message or value | Size | Check |
 |---|---|---|
@@ -174,7 +174,9 @@ Table 7. Sizes of the vectors, in bytes.
 | Signature | 3,309 | ML-DSA-65 |
 | `INTRODUCTION` | 3,543 | 30 + 2 + 168 + 3,309 + 34 |
 | `INTRODUCTION_ANSWER` | 3,509 | 30 + 2 + 168 + 3,309 |
-| `REMOVAL` | 63 | 30 + 33 |
+| `REMOVAL`, vector 20 | 63 | 30 + 33 (placeholder) |
+| `REMOVAL`, largest | 63,226 | 30 + 3,422 + 1 + 7 × 8,539 (G-19) |
+| `INTRODUCTION` with recovery attachment, largest | 65,487 | 30 + 2 + 420 + 3,309 + 61,726 |
 
 ## 4. Procedures
 
@@ -196,18 +198,32 @@ A person who holds the code can also occupy the temporary address first. The pro
    - **member** of the group: it checks the signature, applies the record, and answers with `INTRODUCTION_ANSWER`;
    - **unknown** device: it checks the signed addition by the rules of KR-023, then the signature, then it does as for a member;
    - **removed** device: it checks the signature and then answers only with `REMOVAL`, as N-25 sets out.
-5. Only after the checks of the first two cases does the receiver give the device to its node. A removed device is never given to it.
+5. Only after the checks of the first two cases does the receiver give the device to its node. A removed device is given to a node only under the exception of N-25.
 
-**N-25** Removed device. A removed device is never given to a node, and its open connections end (KR-143 criterion 3). It learns of the removal only through the exchange:
+**N-25** Removed device. A removed device is not given to a node, and its open connections end (KR-143 criterion 3), except in the recovery session of the exception below. It learns of the removal only through the exchange:
 
 1. It introduces itself at the contact address of the old key number.
 2. An informed device first verifies the record signature of the `INTRODUCTION` with the transport key that it holds for the removed device, from the earlier member list or a valid signed addition. If the signature does not fit, or if it holds no such key, it drops the message without an answer (N-21). This check applies on a relay and on the local network. The record is not applied.
-3. If the signature fits, an informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds only the signed removal.
+3. If the signature fits, an informed device that still keeps the old session part answers with `REMOVAL`, sealed with `contact-seal-key` of the removed device under the old session part. The message holds the signed removal with its links (G-19 of `PEER_GROUPS_SPEC.md`): 3,422 bytes, a count of 1 byte (0 to 7), and the most recent signed links of 8,539 bytes each. It has at most 63,196 bytes, and with the 30 bytes of N-19 at most 63,226 bytes. It holds no key, no member list and no name (P-36 of `PEER_SPEC.md`).
 4. The answer holds no network key, no region and no address.
 
 The identifier in a record proves nothing until the signature is checked. Without this check, any holder of the old session part could name a removed device on the local network and receive its signed removal. For this check, the informed device keeps that transport key at least as long as it keeps the old session part.
 
-Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another connection, and to a session that is open when the removal arrives. Rule P-40 of `PEER_SPEC.md` gives the same rule.
+Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another connection, and to a session that is open when the removal arrives. Rule P-40 of `PEER_SPEC.md` gives the same rule, subject to the exception below.
+
+**Exception for a competing recovery.** Two devices that hold competing recoveries (G-45 of `PEER_GROUPS_SPEC.md`) may meet in a recovery session:
+
+- The session runs inside the tunnel on TCP 7410, with the ALPN name `krypton-recovery`. No other port or ALPN name is used for it.
+- Case (i) of G-45 needs nothing special.
+- In cases (ii) and (iii) of G-45, the sender introduces itself at the contact address of any key number that both devices keep.
+- The `INTRODUCTION` carries a recovery attachment: a count of 1 byte (1 to 7 links), then n × 8,539 bytes of links, then the 1,952-byte transport public key of the sender. Its length is 1 + n × 8,539 + 1,952 bytes, which is 10,492 to 61,726 bytes. A signed addition is 9,760 to 9,860 bytes, so the length tells the two apart. A length that does not match its count is dropped (N-21). The largest such message is 65,487 bytes (N-22).
+- The receiver checks, in this order: the SHA-256 hash of the transport key is the identifier in the record (P-03 of `PEER_SPEC.md`); the record signature fits that key; the links connect to a link that it holds and form a valid chain (G-04, G-10); the chain wins against its own chain (G-10); and the sender is in its member list, in `removed devices`, or is the administering device of the last link of that chain.
+- If all checks hold, the receiver gives the sender to its node for `krypton-recovery` only, and answers with `INTRODUCTION_ANSWER`. The links are not applied yet.
+- When the recovery session ends, or after 60 s without one, the receiver removes the sender from its node, unless the list now in force contains it.
+- If a check fails, a removed device whose record signature fits gets `REMOVAL`, as in step 3. Every other sender gets no answer.
+- The sender gives the receiver to its own node for this session only, after it has checked the signature of the answer with the transport key that it holds.
+- Two devices with no common session part cannot meet this way. Such a device joins again (N-23).
+- Limit: a holder of a replaced recovery kit can build a winning chain (R-03 of `PEER_REVIEW.md`).
 
 **N-26** Limit: once all remaining devices have confirmed the new key, the old session part and the old contact address are erased (Q-24). After that the removed device gets no notice. It is then simply not reachable. KR-038 criterion 2 holds over the exchange only while the old session part is kept.
 
@@ -217,7 +233,7 @@ Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another 
 
 **N-28** The default relay list is <https://controlplane.tailscale.com/derpmap/default> (VD-25). The app contains a copy of the list. It refreshes the list over HTTPS at most once in `ListRefresh`, 24 hours. A downloaded list has at most 1 MiB (1,048,576 bytes). The app stops reading a larger one at this limit and treats the refresh as failed. When a refresh fails for any reason, the last valid copy stays in use (NET-12) and the caller gets the reason (KR-045 criterion 3).
 
-**N-29** The address of the list is a signed setting of the group (Q-36). Only `https` addresses are accepted. A joining device whose group uses another address enters that address by hand, with the code. The first device stores the three nearest regions, in order, in the signed member list. Only the administering device changes them.
+**N-29** The address of the list is the field `relay list address` of the signed base of the group (Q-36, `PEER_GROUPS_SPEC.md`). The field has 0 to 200 bytes. An empty field means the default list of N-28. Only `https` addresses are accepted. A joining device whose group uses another address enters that address by hand. The first device stores the three nearest regions, in order, in the signed member list. Only the administering device changes them.
 
 **N-30** Relay order. Every device computes the same order of regions for a group:
 
@@ -320,8 +336,8 @@ Table 12. Destinations allowed by the function of N-42.
 | Address of the relay list (https) | Yes |
 | Addresses from valid device records | Yes |
 | Addresses with a valid local tag, and typed addresses | Yes |
-| Multicast, for local discovery | Yes. NET-15 does not name it (section 12) |
-| The local router, for port mapping | Yes. NET-15 does not name it (section 12) |
+| Multicast, for local discovery | Yes. Section 12 records that NET-15 is to name it |
+| The local router, for port mapping | Yes. Section 12 records that NET-15 is to name it |
 | Log and control servers of Tailscale, and everything else | No. Refused with an error |
 
 A tunnel address is dialled only after the device record has been loaded. Until then the call waits. It never goes to the ordinary network.
@@ -406,7 +422,7 @@ The other choice is an own list. The administering device changes the list addre
 - The length of a message shows the number of addresses in the record.
 - A removed device gets no notice of its removal once the old session part is erased (N-26).
 - An observer on the local network sees that the app runs, and sees the times and sizes of the announcements (N-37).
-- Multicast and the local router's port mapping are allowed by the one function of N-42, but NET-15 does not name them (section 12).
+- Multicast and the local router's port mapping are allowed by the one function of N-42. NET-15 is to name both (section 12).
 
 ## 10. Assumptions not verified
 
@@ -425,6 +441,8 @@ Table 15. Assumptions that have not been verified. Each choice is behind the set
 | B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes |
 | B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version |
 | B-11 | The owner answers Q-08, Q-20, Q-24, Q-29 and Q-36 as recorded in `doc/stories/README.md` | Owner decision | Sections 2, 4, 5, 7 and 8 change |
+
+The review accepts B-01 to B-11 in R-20 until the trials, the tests and the owner decisions are done. None is verified.
 
 ## 11. Test vectors
 
@@ -470,11 +488,15 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 
 | ID | Sections and obligations |
 |---|---|
+| NET-01 | N-16 (records signed by the transport key); `PEER_SPEC.md`, P-03 and P-08 (identifier and public key) |
+| NET-02 | N-30 to N-33 (relay order, meeting region, contact address in three regions) |
 | NET-03 | N-16 and N-19 (sealed messages, signed records); section 9 |
+| NET-04 | N-40, Table 10 (`tsnet` chooses the paths); Table 12 (router port mapping and multicast) |
 | NET-05 | Section 7 (`PathLost`, Table 10); N-44 |
 | NET-06 | N-19, N-21 and N-24 (messages that do not open or whose sender does not fit are dropped); N-23 (open invitation); N-41 (the node knows only the devices of the group) |
 | NET-07 | N-29 (the address of the list is a setting of the group); N-31 (local sessions continue without a relay); section 6 (local discovery); N-50 |
 | NET-08 | Section 1 (Table 2); N-02 |
+| NET-09 | N-07 to N-12 (joining code, reachable from any network); N-23 (joining) |
 | NET-10 | N-23 (temporary address left within 5 s) |
 | NET-11 | N-01 and N-02 (own key and addresses for each group); N-29 (own list address for each group) |
 | NET-12 | N-28 (default list, copy, daily refresh, size limit, last valid copy) |
@@ -489,12 +511,13 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 | GAP-55 | N-41 (requests of the control server); B-03 |
 | GAP-56 | N-24 (introduction) |
 | GAP-57 | N-42 (one function, log upload off); N-41 |
+| SEC-V09 | N-12 (the secret and derived values never reach logs or errors) |
 | Q-20 | N-46 and N-48 (the wait and the stop of the relay) |
 | Q-29 | N-47 (limit of 256 KiB/s in 10 s) |
 
 Check against a related requirement:
 
-- **NET-15.** It names only the group and the relay list as destinations. N-42 also allows multicast, for local discovery, and the local router, for port mapping. KR-025 decides whether NET-15 names them or N-42 drops them.
+- **NET-15.** It names only the group and the relay list as destinations. N-42 also allows multicast, for local discovery, and the local router, for port mapping. NET-15 is to name both, so that it matches N-42 (R-11 of `PEER_REVIEW.md`).
 
 Checks against related stories:
 
@@ -505,7 +528,7 @@ Checks against related stories:
 - **KR-046.** Devices meet in the same region within 60 s (N-31 to N-35, N-44). The replacement regions follow N-30 and vector 24.
 - **KR-047.** Joining from another network (N-07 to N-12, N-23).
 - **KR-048.** Local discovery (section 6). N-37 sends a new announcement after each change of address. Whether that meets the 2-minute limit is decided by the test of KR-048.
-- **KR-143.** The control server requests (N-41), the one function (N-42), and the open points of section 10.
+- **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
 Nothing in this document has been tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.

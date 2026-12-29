@@ -198,6 +198,10 @@ func TestSpecInputRules(t *testing.T) {
 		{"N-25", "verifies the record signature of the `INTRODUCTION` with the transport key that it holds for the removed device"},
 		{"N-25", "If the signature does not fit, or if it holds no such key, it drops the message without an answer (N-21)"},
 		{"N-25", "keeps that transport key at least as long as it keeps the old session part"},
+		{"N-25", "Exception for a competing recovery"},
+		{"N-25", "krypton-recovery"},
+		{"N-25", "61,726"},
+		{"N-25", "63,226"},
 		{"N-28", "at most 1 MiB (1,048,576 bytes)"},
 	} {
 		_, rest, found := strings.Cut(doc, "**"+c.obligation+"**")
@@ -209,6 +213,24 @@ func TestSpecInputRules(t *testing.T) {
 		if !strings.Contains(body, c.text) {
 			t.Errorf("obligation %s does not contain %q", c.obligation, c.text)
 		}
+	}
+}
+
+// TestNetworkSpecHeader checks that PEER_NETWORK_SPEC.md states the version of
+// the generator and that it is reviewed, and that network.json carries the
+// same version.
+func TestNetworkSpecHeader(t *testing.T) {
+	doc := readSpecDoc(t)
+	version, ok := specHeaderRow(doc, "Specification version")
+	if !ok || version != strconv.Itoa(networkSpecVersion) {
+		t.Errorf("PEER_NETWORK_SPEC.md says version %q, the generator says %d", version, networkSpecVersion)
+	}
+	status, ok := specHeaderRow(doc, "Status")
+	if !ok || !strings.Contains(status, "reviewed in KR-025") || strings.Contains(status, "draft") {
+		t.Errorf("PEER_NETWORK_SPEC.md status is %q, want it to say reviewed in KR-025", status)
+	}
+	if f := readVectorFile(t); f.Version != networkSpecVersion {
+		t.Errorf("network.json says version %d, the generator says %d", f.Version, networkSpecVersion)
 	}
 }
 

@@ -1368,7 +1368,7 @@ Stories KR-065 to KR-131. The form, the assumptions (Q numbers) and the owner ac
 1. Given another device that is already in the group and can reach a group device, when the user enters the kit on screen 1.11, then the app asks for a master password for this group and fetches the latest member list.
 2. Given a new device, or no group device in reach, when the user enters the kit, then the app asks for the backup file and restores the group from it (WALKTHROUGH.md, section 9).
 3. Given the fetched or restored member list, when it is shown, then the user removes the lost device and any device they do not know before the takeover is finished.
-4. Given a finished takeover, when the remaining devices sync, then the group signing key, recovery key, group key and vault keys are new, and they accept the change and refuse the lost device.
+4. Given a finished takeover, when the remaining devices sync, then the group signing key, recovery key and group key are new, a vault whose key the device cannot open is marked `key pending` and keeps its key number (G-26), the other vault keys are new (G-35), and the devices accept the change and refuse the lost device.
 5. Given the finished takeover, when the new kit has been printed and checked, then devices that know the change refuse the old kit.
 6. Given a later change signed with the old group signing key, when a device that knows the recovery receives it, then it ignores the change.
 7. Given a wrong kit, or neither a reachable device nor a backup, when the user tries to take over, then a message appears and nothing changes. A vault whose key has not arrived is shown as waiting until a device that holds the key syncs.

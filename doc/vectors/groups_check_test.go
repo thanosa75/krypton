@@ -1504,3 +1504,190 @@ func TestCheckerRefusesTruncatedBodies(t *testing.T) {
 	check(s.leave.encode, func(b []byte) error { _, err := decodeLeaveNotice(b); return err })
 	check(s.accept.encode, func(b []byte) error { _, err := decodeHandoverAccept(b); return err })
 }
+
+// signedBy encodes a body with encode and signs it with seed under label.
+func signedBy(t *testing.T, seed []byte, label string, encode func() ([]byte, error)) []byte {
+	t.Helper()
+	body, err := encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := signObject(seed, label, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestKeyNumberCeilingValues checks the ceiling 2^31 + r × 2^25 (G-04, R-24) at the
+// recovery numbers of the rule.
+func TestKeyNumberCeilingValues(t *testing.T) {
+	if got := keyNumberCeiling(0); got != 1<<31 {
+		t.Errorf("ceiling(0) is %d, want %d", got, uint64(1)<<31)
+	}
+	if got := keyNumberCeiling(63); got != 4261412864 {
+		t.Errorf("ceiling(63) is %d, want 4261412864", got)
+	}
+	if got := keyNumberCeiling(63); got >= 1<<32 || uint64(uint32(got)) != got {
+		t.Errorf("ceiling(63) is %d and does not fit uint32", got)
+	}
+	if keyNumberCeiling(62)+1<<24+1 > keyNumberCeiling(63) {
+		t.Error("ceiling(62) + 2^24 + 1 is above ceiling(63)")
+	}
+}
+
+// TestKeyNumberCeilingAtLimit checks that a key number at the ceiling is accepted, and
+// one above it is LIMIT_EXCEEDED, for the group key number and the vault key number of
+// a base, and for the create, handover and recovery links (G-04, R-24).
+func TestKeyNumberCeilingAtLimit(t *testing.T) {
+	s := mustScenario(t)
+	createRaw := signedBy(t, s.groupSeed0, labelSignLink, s.create.encode)
+	prev, err := checkChain([][]byte{createRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := uint32(keyNumberCeiling(0))
+
+	withKey := func(l link, n uint32) link {
+		l.LastKeyNumber = n
+		return l
+	}
+	// A create link has no last key number: its field must be zero (section 3.1), so
+	// the ceiling cannot be reached through it and only handover and recovery links are
+	// tested here.
+	links := []struct {
+		name string
+		prev chain
+		raw  func(n uint32) []byte
+	}{
+		{"handover", prev, func(n uint32) []byte {
+			return signedBy(t, s.groupSeed0, labelSignLink, withKey(s.handover, n).encode)
+		}},
+		{"recovery", prev, func(n uint32) []byte {
+			return signedBy(t, s.recoverySeed0, labelSignLink, withKey(s.recovery, n).encode)
+		}},
+	}
+	for _, c := range links {
+		if _, err := checkLink(c.prev, c.raw(limit)); err != nil {
+			t.Errorf("%s link with key number at the ceiling: %v", c.name, err)
+		}
+		_, err := checkLink(c.prev, c.raw(limit+1))
+		expectRefusal(t, err, refusalLimitExceeded)
+	}
+
+	baseErr := func(c chain, seed []byte, b base) error {
+		_, err := checkBase(c, signedBy(t, seed, labelSignBase, b.encode))
+		return err
+	}
+	group := s.base
+	group.KeyNumber = limit
+	if err := baseErr(prev, s.groupSeed0, group); err != nil {
+		t.Errorf("base with group key number at the ceiling: %v", err)
+	}
+	group.KeyNumber = limit + 1
+	expectRefusal(t, baseErr(prev, s.groupSeed0, group), refusalLimitExceeded)
+
+	vault := s.base
+	vault.Vaults = slices.Clone(s.base.Vaults)
+	vault.Vaults[0].KeyNumber = limit
+	if err := baseErr(prev, s.groupSeed0, vault); err != nil {
+		t.Errorf("base with vault key number at the ceiling: %v", err)
+	}
+	vault.Vaults[0].KeyNumber = limit + 1
+	expectRefusal(t, baseErr(prev, s.groupSeed0, vault), refusalLimitExceeded)
+
+	// Under the recovery link with recovery number 1 the ceiling is 2^31 + 2^25.
+	afterRecovery, err := checkChain([][]byte{createRaw, signedBy(t, s.recoverySeed0, labelSignLink, s.recovery.encode)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	high := uint32(keyNumberCeiling(1))
+	under := s.base
+	under.LinkDigest, under.Version, under.KeyNumber = s.recoveryDigest, 2, high
+	if err := baseErr(afterRecovery, s.groupSeed2, under); err != nil {
+		t.Errorf("base under a recovery with key number at its ceiling: %v", err)
+	}
+	under.KeyNumber = high + 1
+	expectRefusal(t, baseErr(afterRecovery, s.groupSeed2, under), refusalLimitExceeded)
+}
+
+// TestWritingPersonalKeyOrderFree checks that every order of the keys of one personal
+// vault gives the same key for writing, that it has the lowest SHA-256, and that an
+// empty list or a key of the wrong length is refused (R-05).
+func TestWritingPersonalKeyOrderFree(t *testing.T) {
+	keys := [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)}
+	want, err := writingPersonalKey(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range permutations(len(keys)) {
+		shuffled := make([][]byte, len(keys))
+		for i, j := range p {
+			shuffled[i] = keys[j]
+		}
+		got, err := writingPersonalKey(shuffled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("order %v gives a different key for writing", p)
+		}
+	}
+	chosen := sha256.Sum256(want)
+	for _, k := range keys {
+		if h := sha256.Sum256(k); bytes.Compare(h[:], chosen[:]) < 0 {
+			t.Error("the key for writing does not have the lowest SHA-256")
+		}
+	}
+	if _, err := writingPersonalKey(nil); err == nil {
+		t.Error("an empty list of keys was accepted")
+	}
+	if _, err := writingPersonalKey([][]byte{make([]byte, 31)}); err == nil {
+		t.Error("a key of 31 bytes was accepted")
+	}
+}
+
+// TestRelayListAddressRules checks the relay list address of a base (R-06): empty, an
+// https address, a wrong scheme, and a length of 200 and 201 bytes.
+func TestRelayListAddressRules(t *testing.T) {
+	s := mustScenario(t)
+	decode := func(addr string) error {
+		b := s.base
+		b.RelayListAddress = addr
+		body, err := b.encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = decodeBase(body)
+		return err
+	}
+	if err := decode(""); err != nil {
+		t.Errorf("empty address: %v", err)
+	}
+	if err := decode("https://relays.example.org/derpmap.json"); err != nil {
+		t.Errorf("https address: %v", err)
+	}
+	expectRefusal(t, decode("http://relays.example.org/derpmap.json"), refusalMalformedObject)
+	at := "https://" + string(bytes.Repeat([]byte{'r'}, maxRelayListAddr-len("https://")))
+	if len(at) != maxRelayListAddr {
+		t.Fatalf("test address has %d bytes, want %d", len(at), maxRelayListAddr)
+	}
+	if err := decode(at); err != nil {
+		t.Errorf("address of %d bytes: %v", maxRelayListAddr, err)
+	}
+
+	// The encoder refuses 201 bytes, so the body is spliced: the field is written by hand
+	// after the group name and the relay regions.
+	body, err := s.base.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := 1 + 3*identifierLength + 8 + 4 + 2 + len(s.base.GroupName) + 2 + 2*len(s.base.RelayRegions)
+	over := at + "r"
+	spliced := slices.Concat(body[:pos], binary.BigEndian.AppendUint16(nil, uint16(len(over))), []byte(over), body[pos+2:])
+	if _, err := decodeBase(spliced); err == nil {
+		t.Fatal("an address of 201 bytes was accepted")
+	} else {
+		expectRefusal(t, err, refusalLimitExceeded)
+	}
+}

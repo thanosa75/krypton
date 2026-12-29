@@ -61,6 +61,37 @@ func groupsSpecText(t *testing.T) string {
 	return string(raw)
 }
 
+// TestGroupSpecVersionAndStatus checks that the header of the specification, the constant
+// and groups.json carry version 2, and that the status says the document is reviewed.
+func TestGroupSpecVersionAndStatus(t *testing.T) {
+	if groupsSpecVersion != 2 {
+		t.Errorf("groupsSpecVersion is %d, want 2", groupsSpecVersion)
+	}
+	spec := groupsSpecText(t)
+	if !strings.Contains(spec, "| Specification version | 2 |") {
+		t.Error("the header of the specification does not say version 2")
+	}
+	if !strings.Contains(spec, "**reviewed in KR-025**") || !strings.Contains(spec, "[PEER_REVIEW.md](PEER_REVIEW.md)") {
+		t.Error("the status of the specification does not say that it is reviewed, with a link to PEER_REVIEW.md")
+	}
+	if strings.Contains(strings.ToLower(spec), "draft") {
+		t.Error("the specification still calls itself a draft")
+	}
+	raw, err := os.ReadFile("groups.json")
+	if err != nil {
+		t.Fatalf("read groups.json: %v", err)
+	}
+	var doc struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode groups.json: %v", err)
+	}
+	if doc.Version != groupsSpecVersion {
+		t.Errorf("groups.json has version %d, want %d", doc.Version, groupsSpecVersion)
+	}
+}
+
 // groupVectorNames lists the names of the valid vectors in the order of section 17.
 func groupVectorNames() []string {
 	return []string{
@@ -143,6 +174,7 @@ func TestGroupLimitsAppear(t *testing.T) {
 		{"maxSharedVaults", maxSharedVaults, 64},
 		{"maxAccess", maxAccess, 64},
 		{"maxRelayRegions", maxRelayRegions, 16},
+		{"maxRelayListAddr", maxRelayListAddr, 200},
 		{"maxRemoved", maxRemoved, 256},
 		{"maxUnknownSigners", maxUnknownSigners, 256},
 		{"maxCutoffs", maxCutoffs, 512},
@@ -591,6 +623,7 @@ func expectedBaseLength(b base) int {
 	n := 1 + identifierLength + identifierLength + 8 + 4 + identifierLength
 	n += 2 + len(b.GroupName)
 	n += 2 + 2*len(b.RelayRegions)
+	n += 2 + len(b.RelayListAddress)
 	n += 2
 	for _, p := range b.People {
 		n += personLength + 2 + len(p.Name)
@@ -688,6 +721,7 @@ func TestGroupEncodeRefuses(t *testing.T) {
 		{"base with 513 cut-offs", baseWith(func(b *base) {
 			b.Cutoffs = slices.Repeat([]vaultCutoff{{Vault: s.sharedVault, Device: s.member.id}}, maxCutoffs+1)
 		})},
+		{"base with a relay list address of 201 bytes", baseWith(func(b *base) { b.RelayListAddress = "https://" + strings.Repeat("r", maxRelayListAddr-7) })},
 		{"base with a group name of 201 bytes", baseWith(func(b *base) { b.GroupName = strings.Repeat("g", maxGroupName+1) })},
 		{"opening with a name of 101 bytes", opening{Nonce: s.newcomerNonce, Name: strings.Repeat("o", maxDeviceName+1), Transport: s.further.transport, Record: s.further.record, Receiving1: s.further.receiving1, Receiving2: s.further.receiving2}.encode},
 		{"removal notice payload with 8 links", func() ([]byte, error) {

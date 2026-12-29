@@ -111,7 +111,7 @@ None remain here. They belong to esync.
 | GAP-53 | With a master password for each group, users may forget one or use the same one everywhere. If the passwords are the same, knowing one opens every group on the device. | Say so when the password is chosen; offer unlock by face or fingerprint for each group. The app cannot compare the passwords without all groups being open, and does not try | S |
 | GAP-54 | A member who forgets the master password on their only device loses their personal vault. The administrator can let them join again, but cannot open that vault and must not be able to. | Offer members a recovery kit of their own, which opens the backup of their personal vault (VLT-19). Replacing the key of a personal vault after a device is removed is an open point (Q-40) | S |
 | GAP-20 | Nobody independent has reviewed the design. | External review before real use | L |
-| GAP-34 | There is no shared group key. Go's TLS and HPKE packages expose no mode for adding an external shared key. | Mix it in above them with HMAC and HKDF from the standard library; include this in the external review. Draft: [PEER_SPEC.md](PEER_SPEC.md). | M |
+| GAP-34 | There is no shared group key. Go's TLS and HPKE packages expose no mode for adding an external shared key. | Mix it in above them with HMAC and HKDF from the standard library; include this in the external review. Specification: [PEER_SPEC.md](PEER_SPEC.md), version 2, in review under KR-025. | M |
 | GAP-35 | A joining code that is seen by others or stays valid could admit a stranger. | QR display and scanning; single use, expiry and approval in `peer`. Draft: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 12 | M |
 
 ## 4. Platform gaps

@@ -332,6 +332,19 @@ func invalidCases(s *scenario) ([]invalidCase, error) {
 	add("base-after-recovery-with-a-low-key-number", refusalKeyNumberTooLow, checkLastBase, create, recovery,
 		fixed("base", g.sign(s.groupSeed2, labelSignBase, tooLow.encode)))
 
+	// Key numbers over the ceiling of the recovery number 0 (G-04, R-24): correctly
+	// signed bases under the create link.
+	overKey := s.base
+	overKey.KeyNumber = 1<<31 + 1
+	add("base-key-number-over-limit", refusalLimitExceeded, checkLastBase, create,
+		fixed("base", g.sign(s.groupSeed0, labelSignBase, overKey.encode)))
+
+	overVault := s.base
+	overVault.Vaults = slices.Clone(s.base.Vaults)
+	overVault.Vaults[0].KeyNumber = 1<<31 + 1
+	add("base-vault-key-number-over-limit", refusalLimitExceeded, checkLastBase, create,
+		fixed("base", g.sign(s.groupSeed0, labelSignBase, overVault.encode)))
+
 	noAdmin := s.base
 	noAdmin.Devices = []deviceEntry{s.member.entry()}
 	add("base-without-the-admin", refusalAdminMissing, checkLastBase, create,
