@@ -11,11 +11,15 @@ import "time"
 // Settings holds the settings of this package (N-43, Table 13). It has a field for each setting that code uses so far.
 type Settings struct {
 	CodeLifetime time.Duration // validity of a joining code (N-10)
+	ListRefresh  time.Duration // interval for refreshing the relay list (N-28)
 }
 
 // DefaultSettings returns the proposed defaults of Table 13. The code lifetime is the working default Q-08.
 func DefaultSettings() Settings {
-	return Settings{CodeLifetime: 10 * time.Minute}
+	return Settings{
+		CodeLifetime: 10 * time.Minute,
+		ListRefresh:  24 * time.Hour,
+	}
 }
 
 // Clock gives the time and starts timers. Tests use a simulated one.
