@@ -102,7 +102,7 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 | `uv run $F view KR-026` | Address of the page, also after the end of the run |
 | `uv run $F wake` | Ends the pause of all tickets at a usage limit |
 | `uv run $F stop KR-026` | Stops the runner and its agents. `start KR-026` resumes at the same phase |
-| `uv run .claude/skills/dark-factory/test_factory.py` | Tests, in about 35 seconds, with stand-ins for claude, gh and herdr |
+| `uv run .claude/skills/dark-factory/test_factory.py` | Tests, in about 35 seconds, with stand-ins for claude, rtk, gh and herdr |
 
 ## What a run does
 
@@ -144,4 +144,5 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 - A runner that is killed with SIGKILL, or by a restart of the computer, sends no nudge. `status` shows it as stopped, and `start` resumes it.
 - A nudge is not typed while this session shows a question. It is tried again for about 5 minutes; after that only the page shows it.
   For tmux the question is recognised from its text on the screen.
+- Every agent is started with `rtk claude`, or with `claude` where rtk is not installed.
 - The amount on the page is the API price reported by `claude`. A subscription is not billed that way.
