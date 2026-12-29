@@ -78,8 +78,8 @@ func TestRecoveryPublicKeysMatchVectors(t *testing.T) {
 func TestDeriveRefusesWrongSecretLength(t *testing.T) {
 	for _, n := range []int{0, 31, 33} {
 		secret := pattern(0x6b, n)
-		if _, err := derive(secret, labelGroupSessionPart, nil); codeOf(err) != CodeInvalidArgument {
-			t.Errorf("derive of %d bytes: error = %v, want %s", n, err, CodeInvalidArgument)
+		if _, err := deriveSecret(secret, labelGroupSessionPart, nil); codeOf(err) != CodeInvalidArgument {
+			t.Errorf("deriveSecret of %d bytes: error = %v, want %s", n, err, CodeInvalidArgument)
 		}
 		if _, err := sessionPart(secret); codeOf(err) != CodeInvalidArgument {
 			t.Errorf("sessionPart of %d bytes: error = %v, want %s", n, err, CodeInvalidArgument)

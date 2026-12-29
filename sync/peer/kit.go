@@ -44,10 +44,10 @@ const (
 // errKitText is the cause of every CodeWrongKit error. Its text never holds the typed text.
 var errKitText = errors.New("recovery kit text is not valid")
 
-// KitText is the recovery kit as text, ready for printing on paper. It holds the
-// recovery secret, so it is shown only for the paper kit (G-06, G-07). Its String
-// and Format methods print only a placeholder, so that it does not reach a log by
-// accident. Erase clears it once it is printed or no longer needed.
+// KitText is the recovery kit as text, ready for printing on paper. It is the one
+// secret that this package hands out in printable form, because it is meant for
+// the paper kit (G-06, G-07). Format prints only a placeholder, so that it does not
+// reach a log by accident. Erase clears it once it is printed or no longer needed.
 type KitText struct {
 	text []byte
 }
@@ -103,7 +103,7 @@ func decodeKitText(typed []byte) ([]byte, error) {
 		return nil, wrongKit()
 	}
 	chars := make([]byte, 0, kitTextLength)
-	defer clear(chars)
+	defer func() { clear(chars) }() // a plain defer would clear the empty slice of this moment
 	for _, c := range typed {
 		switch c {
 		case ' ', '\t', '\r', '\n', '-':
