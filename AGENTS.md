@@ -156,6 +156,7 @@ Only what no hook checks:
 | [doc/DECISIONS.md](doc/DECISIONS.md) | Decisions, working defaults, actions for the owner |
 | [doc/GAPS.md](doc/GAPS.md) | Known gaps and the rule for each |
 | [doc/PEER_SPEC.md](doc/PEER_SPEC.md) | Identities, sessions and keys of `peer`; draft until KR-025 |
+| [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery of `peer`; draft until KR-025 |
 | [doc/WALKTHROUGH.md](doc/WALKTHROUGH.md) | Processes step by step |
 | [doc/SCREENS.md](doc/SCREENS.md) | The 54 approved screens |
 | [doc/stories/README.md](doc/stories/README.md) | Stories, order, dependencies, assumptions |

@@ -1,0 +1,32 @@
+stateDiagram-v2
+  direction LR
+  state "old key k" as Old
+  state "base k+1 without keys, KEYS_MISSING" as Missing
+  state "new base stored" as Stored
+  state "keys delivered" as Delivered
+  state "session part in use while locked" as Session
+  state "group key checked at opening" as Checked
+  state "confirmed" as Confirmed
+  state "all confirmed" as AllConfirmed
+  state "old keys erased" as Erased
+  state "old-key session, device was offline" as OldKeySession
+  state "new administrator writes keys again" as Rewritten
+  state "key refused, reported" as KeyRefused
+
+  [*] --> Old
+  Old --> Stored : base k+1 with its keys
+  Old --> Missing : base k+1 without keys
+  Missing --> Old : old state stays
+  Missing --> Stored : keys arrive, base applied
+  Missing --> Rewritten : handover before delivery, link under new admin
+  Rewritten --> Delivered : base under new link, keys delivered
+  Old --> OldKeySession : old-key session, 0x11 to 0x14 only
+  OldKeySession --> Stored : list and wrapped keys received
+  Stored --> Delivered : keys opened
+  Delivered --> Session : locked, session part used at once
+  Session --> Checked : group opened, key check passes
+  Session --> KeyRefused : KEY_CHECK_FAILED
+  Checked --> Confirmed : CONFIRM sent
+  Confirmed --> AllConfirmed : every listed device confirmed
+  AllConfirmed --> Erased : session parts, network keys, addresses
+  Erased --> [*]

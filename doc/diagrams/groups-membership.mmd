@@ -1,0 +1,25 @@
+stateDiagram-v2
+  direction LR
+  state "not in the group" as NotInGroup
+  state "further device, addition held" as Added
+  state "member" as Member
+  state "member, cut off from one vault" as CutOff
+  state "leave notice sent, data deleted" as Leaving
+  state "removed, data deleted" as Removed
+
+  [*] --> NotInGroup
+  NotInGroup --> Member : base takes the device in
+  NotInGroup --> Added : addition by a member of the same person
+  Added --> Member : next base takes it in
+  Added --> NotInGroup : signer removed, base lacks device, void
+  Member --> CutOff : access to one vault removed, cut-off for each device
+  CutOff --> Member : editor access given again, resume number
+  Member --> Leaving : leave notice
+  Leaving --> Removed : removal signed, notice received
+  Member --> Removed : removal notice received and checked
+  Removed --> NotInGroup : joins again with new keys only
+  Member --> [*]
+  note right of Removed
+    Additions by this device count only
+    if its device is already in the base.
+  end note

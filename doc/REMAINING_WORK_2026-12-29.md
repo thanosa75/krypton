@@ -19,6 +19,7 @@ The push gate and CI are in place. The first module, `sync/`, and the vector gen
 | 12 | Draw both receiving key pairs (Q-30) and the two parts of the group key in `doc/diagrams/vault-keys.mmd`, and render the PNG again. [PEER_SPEC.md](PEER_SPEC.md) already has two pairs | KR-027 |
 | 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
 | 15 | Decide how a removed device still reaches the notice of its removal. KR-038 requires the notice, but KR-143 criterion 3 refuses connections of devices taken off the list. [PEER_SPEC.md](PEER_SPEC.md) section 3.6 names the open point | KR-024, KR-143 |
+| 16 | Decide the open points handed to KR-025, in this order. First, a replaced recovery kit can still start a competing recovery (G-11), so the rule for destroying it is open. Second, a recovery by a device that did not know of a removal can list the removed device again (G-40). [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) section 20 lists all 17 points | KR-025 |
 
 ## Dark factory
 

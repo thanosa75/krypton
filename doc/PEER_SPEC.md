@@ -7,7 +7,7 @@
 | Date | 2026-12-29 |
 | Story | KR-022, reviewed under KR-025 |
 | Test vectors | `doc/vectors/peer.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file |
-| Not included | Joining, membership, removal and recovery: KR-023, in `PEER_GROUPS_SPEC.md`. Relays and addresses: KR-024, in `PEER_NETWORK_SPEC.md`. Neither file exists yet |
+| Not included | Joining, membership, removal and recovery: KR-023, in `PEER_GROUPS_SPEC.md`, a draft. Relays and addresses: KR-024, in `PEER_NETWORK_SPEC.md`, which does not exist yet |
 
 ## 0. Scope, status and conventions
 
@@ -130,7 +130,7 @@ An identifier in both sets counts as `removed`.
 
 **P-17** A dialler that is refused in the handshake gets only a TLS alert. It may return from its own handshake call before the alert arrives. It then reports `HANDSHAKE_FAILED` and may introduce itself (KR-032, KR-144).
 
-**P-18** How long a device keeps `removed` belongs to KR-023.
+**P-18** A device keeps `removed` for the life of the group. The rule is in `PEER_GROUPS_SPEC.md`, G-18.
 
 ### 3.3 Frames
 
@@ -153,7 +153,7 @@ Table 2. Message types.
 | 0x04 | `REFUSE` | error code (2) | exactly 2 bytes | any |
 | 0x05 | `DATA` | bytes of the caller | 1 to 65,536 bytes | 4 |
 | 0x10 | `REMOVAL_NOTICE` | the signed removal | 1 to 65,536 bytes | any after the first `PROOF` of the other side (P-35) |
-| 0x11 to 0x1f | reserved for KR-023: member list and key delivery | defined by KR-023 | at most 65,536 bytes; KR-023 splits longer objects | 2 |
+| 0x11 to 0x1f | member list and key delivery: 0x11 to 0x16 are defined in `PEER_GROUPS_SPEC.md`, G-48; 0x17 to 0x1f are reserved | as defined there | at most 65,536 bytes; `PEER_GROUPS_SPEC.md` splits longer objects into `LIST_PART` | 2 |
 
 **P-20** The payload length is checked against the limit of the type before memory is reserved for the payload.
 
@@ -183,7 +183,7 @@ Table 3. Session kinds.
 | Kind | Condition | May carry |
 |---|---|---|
 | `normal` | Both sides have the same newest key number, and both proofs are valid | Stages 1 to 4 (3.5) |
-| `old-key` | One side has a newer key number, and both sides have proved the older number (5.2) | Stage 1, then `REMOVAL_NOTICE` and types 0x11 to 0x1f only. `CLOCK_REQUEST`, `CLOCK_RESPONSE` and `DATA` are `MESSAGE_OUT_OF_ORDER`. Types 0x11 to 0x1f are defined by KR-023 |
+| `old-key` | One side has a newer key number, and both sides have proved the older number (5.2) | Stage 1, then `REMOVAL_NOTICE` and types 0x11 to 0x1f only. `CLOCK_REQUEST`, `CLOCK_RESPONSE` and `DATA` are `MESSAGE_OUT_OF_ORDER`. Types 0x11 to 0x1f are defined in `PEER_GROUPS_SPEC.md`, which allows only 0x11 to 0x14 here (G-24, G-48) |
 | `removal-notice` | The identifier of the other side is in `removed` | Only what section 3.6 says |
 
 **P-26** When an `old-key` exchange ends, both sides close. The device that was behind stores its new keys and opens a new session, which is `normal`. A locked device can do so at once with the new session part (section 4.4).
@@ -197,7 +197,7 @@ Table 4. Stages of a `normal` session.
 | Stage | Begins | Types accepted | Ends when |
 |---|---|---|---|
 | 1. Proof | Both sides send their first `PROOF` at once after the handshake, without waiting | `PROOF` (first, and a second one only as in 5.2); `REFUSE`; `REMOVAL_NOTICE` once the first `PROOF` of the other side has arrived | The side has checked a proof of the other side under the session key number and has sent its own under that number (P-31). The whole stage, including a second `PROOF`, ends within 10 s after the handshake |
-| 2. Member list | After stage 1 | Types 0x11 to 0x1f (KR-023 decides which), `REFUSE`, `REMOVAL_NOTICE` | KR-023 |
+| 2. Member list | After stage 1 | Types 0x11 to 0x16 (`PEER_GROUPS_SPEC.md`, G-48), `REFUSE`, `REMOVAL_NOTICE` | Both sides have sent and received `LIST_DONE` and `CONFIRM`, and both confirmations name the same link digest, base digest and key number (G-49) |
 | 3. Clock | After stage 2 | `CLOCK_REQUEST`, `CLOCK_RESPONSE`, `REFUSE`, `REMOVAL_NOTICE` | The side has its clock response and has answered the request of the other side (section 6) |
 | 4. Data | After stage 3 | `DATA`, `REFUSE`, `REMOVAL_NOTICE` | The session closes (3.7) |
 
@@ -223,11 +223,13 @@ Each rule below applies in both directions of dialling.
 
 **P-33** The informed device never sends to that device the member list, a key, a clock message, `DATA` or a second `PROOF`. It reads and discards what arrives from that device, and does not evaluate it.
 
+A device that holds a competing recovery uses the separate recovery session of `PEER_GROUPS_SPEC.md` (G-45). P-33 itself is unchanged.
+
 **P-34** The removed device sends its first `PROOF` under the newest key number it holds, as in any session. It cannot prove a newer number, because no new key is wrapped for it. The informed device ignores this proof (P-33).
 
 **P-35** The notice does not depend on the proof of the removed device. The informed device may already have erased the old session part (Q-24), and the notice must still arrive (KR-038). TLS keeps the order of messages in one direction, so the notice always arrives after the first `PROOF` of the informed device. The notice is safe to send for three reasons: it is signed by the group signing key, it goes only to the holder of the removed device's transport key, and it reveals only the removal.
 
-**P-36** Obligation for KR-023: the signed removal contains no key, no member list and no name. The text of KR-023 states how a removed device checks the signature after a handover that it has not seen.
+**P-36** Obligation for `PEER_GROUPS_SPEC.md` (G-19): the signed removal contains no key, no member list and no name. G-19 states how a removed device checks the signature after a handover that it has not seen.
 
 **P-37** `REFUSE` with `DEVICE_REMOVED` without a valid signed removal has no effect except ending the session. In particular, nothing is deleted because of it.
 
@@ -281,7 +283,7 @@ Table 6. Other secrets.
 
 **P-45** The session part reveals neither the group key nor the entry part. HKDF is one-way, and the labels differ.
 
-**P-46** Rule for KR-023 and KR-024: every derivation that a locked device needs, such as the contact address and its sealing key, takes the session part as input, uses `derive`, and has a label that Table 5 does not use. This settles item 11 of section 9 of SECURITY-BULLETIN.md.
+**P-46** Rule for KR-023 and KR-024: every derivation that a locked device needs, such as the contact address and its sealing key, takes the session part as input, uses `derive`, and has a label that Table 5 does not use. This settles item 11 of section 9 of SECURITY-BULLETIN.md. `PEER_GROUPS_SPEC.md` follows it: its `key check` (section 3.3) is derived from the session part.
 
 ### 4.3 Key numbers
 
@@ -289,7 +291,7 @@ Table 6. Other secrets.
 
 **P-48** A device keeps the session parts of older numbers until all remaining devices have confirmed the newest number (Q-24). Then it erases them.
 
-**P-49** Obligation for KR-023: two different group keys of one group never have the same number, also after two recoveries. If this happens, the proofs fail with `WRONG_GROUP_KEY` (4).
+**P-49** Obligation for KR-023: two different group keys of one group never have the same number, also after two recoveries. If this happens, the proofs fail with `WRONG_GROUP_KEY` (4). `PEER_GROUPS_SPEC.md` gives the number rule after a recovery (G-21). Its recovery session (G-45) covers the rest.
 
 ### 4.4 Delivery of new keys (Q-30)
 
@@ -316,7 +318,7 @@ Table 6. Other secrets.
 
 **P-52** The info binds each message to its label, its recipient and its key number. A message cannot be opened under another label, by another recipient or for another key number.
 
-**P-53** HPKE base mode does not prove the sender. KR-023 requires a signature on each key message.
+**P-53** HPKE base mode does not prove the sender. `PEER_GROUPS_SPEC.md` requires a signature on each key message (G-03, label `sign-key`).
 
 **P-54** The KEM and the key schedule are as follows. Only the first message of a context uses the nonce `base_nonce`.
 
@@ -493,9 +495,9 @@ Table 10. Error codes.
 
 ### 8.3 Open points not decided here
 
-- A device that never returns keeps its old session part until all remaining devices confirm (Q-24). No rule here ends that wait (section 9, item 1 of SECURITY-BULLETIN.md).
+- A device that never returns keeps its old session part until all remaining devices confirm (Q-24). `PEER_GROUPS_SPEC.md` (G-25) ends that wait only when the device is removed (section 9, item 1 of SECURITY-BULLETIN.md).
 - Whether a removed device can reach the notice, which is P-40.
-- When stage 2 ends. KR-023 decides this.
+- When stage 2 ends: `PEER_GROUPS_SPEC.md`, G-49.
 
 ## 9. Assumptions not verified
 
@@ -542,7 +544,7 @@ Table 12. Vectors.
 | 18 | `message-data` | content (1 to 65,536 bytes) | the frame, 6 bytes plus the length of the content |
 | 19 | `clock-difference` | own time (8), round trip (4), peer time (8) | signed 64-bit two's complement, 8 bytes |
 
-A second `PROOF` has the same format as the first one, with another key number. It therefore needs no vector of its own. The types 0x10 to 0x1f get their vectors in KR-023, which defines their payloads.
+A second `PROOF` has the same format as the first one, with another key number. It therefore needs no vector of its own. The types 0x10 to 0x16 and 0x20 to 0x26 have their vectors in `doc/vectors/groups.json`, which `PEER_GROUPS_SPEC.md` (section 17) defines.
 
 ## 11. Trace and checks
 

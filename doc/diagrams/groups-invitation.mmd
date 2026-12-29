@@ -1,0 +1,45 @@
+stateDiagram-v2
+  direction LR
+  state "invitation open" as Open
+  state "code proved" as CodeProved
+  state "commitments exchanged" as Committed
+  state "numbers shown" as NumbersShown
+  state "approved" as Approved
+  state "ready" as Ready
+  state "package sent" as PackageSent
+  state "member" as Member
+  state "not completed" as NotCompleted
+  state "removed" as Removed
+  state "rejected" as REJECTED
+  state "numbers differ" as NUMBERS_DIFFER
+  state "expired" as INVITATION_EXPIRED
+  state "too many attempts" as TOO_MANY_ATTEMPTS
+  state "cancelled" as INVITATION_CANCELLED
+
+  [*] --> Open : code made
+  Open --> Open : failed proof, 5 at most
+  Open --> CodeProved : JOIN_PROOF ok
+  Open --> TOO_MANY_ATTEMPTS : 5 failed proofs
+  Open --> INVITATION_EXPIRED : 10 minutes
+  Open --> INVITATION_CANCELLED : cancel or app closes
+  CodeProved --> CodeProved : second use, INVITATION_USED
+  CodeProved --> Open : lost before JOIN_OPEN
+  CodeProved --> Committed : JOIN_COMMIT both sides
+  Committed --> Open : lost before JOIN_OPEN
+  Committed --> NumbersShown : JOIN_OPEN, invitation ends
+  NumbersShown --> NUMBERS_DIFFER : JOIN_DECISION 2
+  NumbersShown --> REJECTED : JOIN_DECISION 3
+  NumbersShown --> Approved : JOIN_DECISION 1
+  Approved --> Ready : JOIN_READY
+  Ready --> NotCompleted : lost before JOIN_PACKAGE
+  Ready --> PackageSent : JOIN_PACKAGE
+  PackageSent --> NotCompleted : lost before JOIN_DONE
+  PackageSent --> Member : JOIN_DONE, all stored
+  NotCompleted --> Removed : administrator removes entry
+  Member --> [*]
+  Removed --> [*]
+  NUMBERS_DIFFER --> [*]
+  REJECTED --> [*]
+  TOO_MANY_ATTEMPTS --> [*]
+  INVITATION_EXPIRED --> [*]
+  INVITATION_CANCELLED --> [*]
