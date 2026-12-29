@@ -1,11 +1,13 @@
 package peer
 
-// Inputs: the Store that the caller passes to Create and Load, the names and
-// items that identity.go builds, and the Key and Name values of the caller.
-// Outputs: Name, Item, Availability and the errors ErrLocked, ErrNotFound and
-// ErrExists, returned to the caller; secret values are read or written only
-// through readItem and putItems. Calls: the Put and Get methods of the caller's
-// Store and nothing else. Nothing in this file writes to a log.
+// Inputs: the Store that the caller passes to Create, Load and CreateGroup, the
+// names and items that identity.go and group.go build, and the Key and Name
+// values of the caller. Outputs: Name, Item, Availability and the errors
+// ErrLocked, ErrNotFound and ErrExists, returned to the caller; secret values are
+// read or written only through readItem, readItemMax and putItems, and the public
+// items of the member list only through replaceItems. Calls: the Put, Replace,
+// Get and Delete methods of the caller's Store and nothing else. Nothing in this
+// file writes to a log.
 
 import (
 	"context"
@@ -24,13 +26,27 @@ const (
 	KeyReceiving2    Key = "receiving-2"
 	KeyNetwork       Key = "network"
 	KeySessionPart   Key = "session-part"
+	// KeyGroup, KeyGroupSigning and KeyRecovery are made by CreateGroup.
+	KeyGroup        Key = "group-key"
+	KeyGroupSigning Key = "group-signing"
+	KeyRecovery     Key = "recovery-secret"
+	// KeyLink and KeyBase name signed public objects, not keys, and always have Public=true.
+	KeyLink Key = "link"
+	KeyBase Key = "base"
+	// KeyChanges names the signed changes of the member list besides the base, one public item, not numbered.
+	KeyChanges Key = "changes"
 )
+
+// numbered reports whether the name of a key carries a group key number.
+func numbered(key Key) bool {
+	return key == KeyNetwork || key == KeySessionPart || key == KeyGroup
+}
 
 // Name names one item in the store of one group.
 type Name struct {
 	Key       Key
 	Public    bool   // public half; false for a secret
-	KeyNumber uint32 // group key number for KeyNetwork and KeySessionPart, 0 for the others
+	KeyNumber uint32 // group key number for KeyNetwork, KeySessionPart and KeyGroup, 0 for the others
 }
 
 // String returns a stable text such as transport/secret, or network/secret/5.
@@ -39,7 +55,7 @@ func (n Name) String() string {
 	if n.Public {
 		kind = "public"
 	}
-	if n.Key == KeyNetwork || n.Key == KeySessionPart {
+	if numbered(n.Key) {
 		return fmt.Sprintf("%s/%s/%d", string(n.Key), kind, n.KeyNumber)
 	}
 	return string(n.Key) + "/" + kind
@@ -110,15 +126,27 @@ var (
 //   - S-1 One Store value holds the items of exactly one group on one device. The caller gives each group its own.
 //   - S-2 Put stores all items or none, also when the process ends in between.
 //   - S-3 Put never replaces: if any name exists it stores nothing and returns an error that matches ErrExists.
+//     Only Replace (S-9) replaces an item.
 //   - S-4 Put copies the values. peer overwrites the secret ones when Put returns.
 //   - S-5 Get returns a new slice that belongs to peer, which overwrites it if it is a secret.
-//   - S-6 Get returns an error matching ErrNotFound if there is no item, and one matching ErrLocked if the item
-//     is OnlyOpen and the group is locked. Items marked Public and WhileLocked stay readable while locked.
-//     Put of an OnlyOpen item while locked returns ErrLocked.
+//   - S-6 Get returns an error matching ErrNotFound if there is no item, also while the group is locked, and one
+//     matching ErrLocked if the item is OnlyOpen and the group is locked. Items marked Public and WhileLocked stay
+//     readable while locked. Put of an OnlyOpen item while locked returns ErrLocked. peer relies on the ErrNotFound
+//     of a locked group to know whether the recovery kit was checked.
 //   - S-7 A Store is safe for concurrent use.
+//   - S-8 Delete removes the item for good, including every wrapped copy that the store keeps, or leaves it
+//     unchanged, also when the process ends in between. An absent item is not an error, so a repeated Delete
+//     succeeds. Delete of an OnlyOpen item while the group is locked returns an error matching ErrLocked and
+//     removes nothing. peer deletes only the recovery secret today.
+//   - S-9 Replace stores all items or none, also when the process ends in between. It replaces an item that
+//     exists and adds one that does not. It accepts only items marked Public; for any other item it returns an
+//     error and changes nothing. It copies the values, and it works while the group is locked. peer uses it
+//     only for the base and the changes of the member list.
 type Store interface {
 	Put(ctx context.Context, items []Item) error
+	Replace(ctx context.Context, items []Item) error
 	Get(ctx context.Context, name Name) ([]byte, error)
+	Delete(ctx context.Context, name Name) error
 }
 
 // storeError is the cause that the store's error becomes in an *Error. Its
@@ -165,6 +193,18 @@ func storeFailure(op string, name Name, cause error) *Error {
 // bytes are overwritten. A wrong length gives CodeKeyMismatch; its text names the
 // item and the lengths, never the value.
 func readItem(ctx context.Context, store Store, name Name, length int) ([]byte, error) {
+	return readValue(ctx, store, name, length, length)
+}
+
+// readItemMax gets a public item of variable length, which has from 1 to maximum
+// bytes. Otherwise it behaves as readItem.
+func readItemMax(ctx context.Context, store Store, name Name, maximum int) ([]byte, error) {
+	return readValue(ctx, store, name, 1, maximum)
+}
+
+// readValue is the code that readItem and readItemMax share: it accepts a value of
+// minimum to maximum bytes.
+func readValue(ctx context.Context, store Store, name Name, minimum, maximum int) ([]byte, error) {
 	value, err := store.Get(ctx, name)
 	if err != nil {
 		if !name.Public {
@@ -172,13 +212,41 @@ func readItem(ctx context.Context, store Store, name Name, length int) ([]byte, 
 		}
 		return nil, storeFailure("get", name, err)
 	}
-	if len(value) != length {
+	if len(value) < minimum || len(value) > maximum {
 		if !name.Public {
 			clear(value)
 		}
-		return nil, &Error{Code: CodeKeyMismatch, Err: fmt.Errorf("item %s has %d bytes, want %d", name.String(), len(value), length)}
+		want := fmt.Sprintf("want %d", maximum)
+		if minimum != maximum {
+			want = fmt.Sprintf("want %d to %d", minimum, maximum)
+		}
+		return nil, &Error{Code: CodeKeyMismatch, Err: fmt.Errorf("item %s has %d bytes, %s", name.String(), len(value), want)}
 	}
 	return value, nil
+}
+
+// deleteItem removes one item from the store (S-8). An absent item is no error.
+// A failure gets the code of storeFailure, for example CodeLocked.
+func deleteItem(ctx context.Context, store Store, name Name) error {
+	if err := store.Delete(ctx, name); err != nil {
+		return storeFailure("delete", name, err)
+	}
+	return nil
+}
+
+// replaceItems passes public items to Replace (S-9). An item that is not public, or
+// whose name is not public, gives CodeInvalidArgument before the store is called. A
+// failure of the store gets the code of storeFailure.
+func replaceItems(ctx context.Context, store Store, items []Item) error {
+	for _, it := range items {
+		if it.Availability != Public || !it.Name.Public {
+			return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("item %s is not a public item", it.Name.String())}
+		}
+	}
+	if err := store.Replace(ctx, items); err != nil {
+		return storeFailure("replace", Name{}, err)
+	}
+	return nil
 }
 
 // putItems passes the items to the store. Whatever the outcome, it then

@@ -1,7 +1,10 @@
-// Package peer identifies devices and opens encrypted sessions between them. It
-// is the only package of this module that may import tailscale.com. Today it
-// creates, stores and loads the keys of a device in a group, holds the joining
-// code and the invitation, and opens sessions over a connection of the caller.
+// Package peer will identify devices, join them and open encrypted sessions
+// between them. It is the only package of this module that may import
+// tailscale.com. Today it creates, stores and loads the keys of a device in a
+// group, creates a group with its shared secrets, holds the error type, the
+// settings, the relay list, the joining code and the invitation, decodes and
+// checks the signed objects of the member list, and keeps the signed list of
+// members and devices. It also opens sessions over a connection of the caller.
 // The joining protocol and the group key proof (KR-030) do not exist yet.
 package peer
 
@@ -29,6 +32,29 @@ const (
 	InvalidSettings        Code = "INVALID_SETTINGS"
 )
 
+// The refusals of section 14 of PEER_GROUPS_SPEC.md for the signed objects of the member list.
+// Each value is the name of the refusal in that table.
+const (
+	UnknownFormat           Code = "UNKNOWN_FORMAT"
+	MalformedObject         Code = "MALFORMED_OBJECT"
+	LimitExceeded           Code = "LIMIT_EXCEEDED"
+	WrongGroup              Code = "WRONG_GROUP"
+	BadSignature            Code = "BAD_SIGNATURE"
+	StaleLink               Code = "STALE_LINK"
+	OlderVersion            Code = "OLDER_VERSION"
+	SameVersionLost         Code = "SAME_VERSION_LOST"
+	KeyNumberTooLow         Code = "KEY_NUMBER_TOO_LOW"
+	AdminMissing            Code = "ADMIN_MISSING"
+	DeviceRemoved           Code = "REMOVED_DEVICE"
+	UnknownSigner           Code = "UNKNOWN_SIGNER"
+	AdditionByRemovedDevice Code = "ADDITION_BY_REMOVED_DEVICE"
+	OtherPerson             Code = "OTHER_PERSON"
+	AdditionConflict        Code = "ADDITION_CONFLICT"
+	OldCounter              Code = "OLD_COUNTER"
+	WrongKeyNumber          Code = "WRONG_KEY_NUMBER"
+	KeysMissing             Code = "KEYS_MISSING"
+)
+
 // The codes below are local to the store and the keys of this package. They are
 // never sent to another device, and they are not the numeric refusal codes of
 // PEER_SPEC.md, Table 10.
@@ -47,6 +73,9 @@ const (
 	CodeInvalidArgument Code = "INVALID_ARGUMENT"
 	// CodeKeyGeneration: the random source failed.
 	CodeKeyGeneration Code = "KEY_GENERATION_FAILED"
+	// CodeWrongKit: the typed kit text is malformed, its check value is wrong, or it is the kit of
+	// another group or of an older kit. The code is local and is never sent.
+	CodeWrongKit Code = "WRONG_KIT"
 )
 
 // The codes below are the names of PEER_SPEC.md, Table 10. A code that a REFUSE

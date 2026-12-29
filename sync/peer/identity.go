@@ -83,17 +83,39 @@ func create(ctx context.Context, store Store, keyNumber uint32, random io.Reader
 	if store == nil {
 		return nil, &Error{Code: CodeInvalidArgument, Err: errNilStore}
 	}
-	seeds := make([][]byte, 0, len(identityKeys))
+	seeds, public, err := newIdentityKeys(random)
+	if err != nil {
+		return nil, err
+	}
 	defer func() {
 		for _, s := range seeds {
 			clear(s)
+		}
+	}()
+	if err := putItems(ctx, store, identityItems(keyNumber, seeds, public)); err != nil {
+		return nil, err
+	}
+	return newIdentity(store, keyNumber, public), nil
+}
+
+// newIdentityKeys reads the five seeds of a device from random, in the order of
+// identityKeys, and derives their public halves. On an error it overwrites the
+// seeds it has read and returns none. The caller overwrites the seeds it gets.
+func newIdentityKeys(random io.Reader) ([][]byte, map[Key][]byte, error) {
+	seeds := make([][]byte, 0, len(identityKeys))
+	done := false
+	defer func() {
+		if !done {
+			for _, s := range seeds {
+				clear(s)
+			}
 		}
 	}()
 	for range identityKeys {
 		seed := make([]byte, seedLength)
 		seeds = append(seeds, seed)
 		if _, err := io.ReadFull(random, seed); err != nil {
-			return nil, &Error{Code: CodeKeyGeneration, Err: fmt.Errorf("random seed: %w", err)}
+			return nil, nil, &Error{Code: CodeKeyGeneration, Err: fmt.Errorf("random seed: %w", err)}
 		}
 	}
 
@@ -101,11 +123,17 @@ func create(ctx context.Context, store Store, keyNumber uint32, random io.Reader
 	for i, key := range identityKeys {
 		pub, err := publicHalf(key, seeds[i])
 		if err != nil {
-			return nil, &Error{Code: CodeKeyGeneration, Err: fmt.Errorf("public half of %s: %w", string(key), err)}
+			return nil, nil, &Error{Code: CodeKeyGeneration, Err: fmt.Errorf("public half of %s: %w", string(key), err)}
 		}
 		public[key] = pub
 	}
+	done = true
+	return seeds, public, nil
+}
 
+// identityItems returns the ten items of the identity of a group key number: the
+// five secrets, which take over the seeds, and the five public halves, which are copies.
+func identityItems(keyNumber uint32, seeds [][]byte, public map[Key][]byte) []Item {
 	items := make([]Item, 0, 2*len(identityKeys))
 	for i, key := range identityKeys {
 		items = append(items, Item{Name: nameOf(key, false, keyNumber), Availability: secretAvailability(key), value: seeds[i]})
@@ -113,10 +141,7 @@ func create(ctx context.Context, store Store, keyNumber uint32, random io.Reader
 	for _, key := range identityKeys {
 		items = append(items, Item{Name: nameOf(key, true, keyNumber), Availability: Public, value: bytes.Clone(public[key])})
 	}
-	if err := putItems(ctx, store, items); err != nil {
-		return nil, err
-	}
-	return newIdentity(store, keyNumber, public), nil
+	return items
 }
 
 // Load reads the identity of the group from the store and checks that each
@@ -202,8 +227,8 @@ func (i *Identity) SignRecord(ctx context.Context, message []byte) ([]byte, erro
 // StoreSessionPart stores the session part of a group key number, usable while
 // the group is locked. keyNumber 0 (P-47) and a part of another length than 32
 // bytes give CodeInvalidArgument; the text holds no value. The caller's slice is
-// not changed: the method stores and overwrites a copy. Deriving the part from
-// the group key belongs to KR-029.
+// not changed: the method stores and overwrites a copy. CreateGroup stores the
+// part of the first group key itself.
 func (i *Identity) StoreSessionPart(ctx context.Context, keyNumber uint32, part []byte) error {
 	if i == nil || i.store == nil {
 		return &Error{Code: CodeInvalidArgument, Err: errNotCreated}
@@ -260,7 +285,7 @@ func (i *Identity) signingKey(ctx context.Context, key Key) (*mldsa.PrivateKey, 
 // MLKEM768-X25519 as in step 1 of P-54, and X25519 for the network key (N-01).
 func publicHalf(key Key, private []byte) ([]byte, error) {
 	switch key {
-	case KeyTransport, KeyRecordSigning:
+	case KeyTransport, KeyRecordSigning, KeyGroupSigning:
 		priv, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), private)
 		if err != nil {
 			return nil, fmt.Errorf("ML-DSA-65 seed: %w", err)
@@ -286,7 +311,7 @@ func publicHalf(key Key, private []byte) ([]byte, error) {
 // publicLength returns the length of the public half of a key.
 func publicLength(key Key) int {
 	switch key {
-	case KeyTransport, KeyRecordSigning:
+	case KeyTransport, KeyRecordSigning, KeyGroupSigning:
 		return signingPublicKeyLength
 	case KeyReceiving1, KeyReceiving2:
 		return receivingPublicKeyLength
@@ -300,17 +325,17 @@ func publicLength(key Key) int {
 // readable while locked. The record signing key and receiving pair 2 only while open.
 func secretAvailability(key Key) Availability {
 	switch key {
-	case KeyRecordSigning, KeyReceiving2:
+	case KeyRecordSigning, KeyReceiving2, KeyGroup, KeyGroupSigning, KeyRecovery:
 		return OnlyOpen
 	default:
 		return WhileLocked
 	}
 }
 
-// nameOf returns the name of an item. The group key number is part of the name only for the network key and the session part.
+// nameOf returns the name of an item. The group key number is part of the name only for the keys that numbered reports.
 func nameOf(key Key, public bool, keyNumber uint32) Name {
 	n := Name{Key: key, Public: public}
-	if key == KeyNetwork || key == KeySessionPart {
+	if numbered(key) {
 		n.KeyNumber = keyNumber
 	}
 	return n

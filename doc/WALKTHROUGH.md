@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for owner review.** This describes the proposed design. Only the device keys (KR-027), the joining code and the invitation (KR-034) are implemented, without a connection. |
+| Status | **Draft for owner review.** This describes the proposed design. Only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029) and the signed list of members and devices (KR-031) are implemented, without a connection. |
 | Version | 0.15, 2026-12-28 |
 | Audience | Project owner |
 | Companions | [README.md](README.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SCREENS.md](SCREENS.md) · [stories](stories/README.md) |

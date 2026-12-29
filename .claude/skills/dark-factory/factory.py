@@ -72,17 +72,27 @@ COLUMNS = {"Todo": ("GREEN", "This item hasn't been started"), "Planning": ("BLU
            "Done": ("PURPLE", "This has been completed")}
 NEEDED_ON_BASE = ["AGENTS.md", "CLAUDE.md", "Makefile", "dev/gates.sh", "dev/githooks/pre-push", ".github/workflows/ci.yml"]
 # These switch the checks on or off, so a change to them must be named in the approved plan.
-PROTECTED = ["dev/", ".github/", ".claude/", "Makefile", ".golangci.yml", "AGENTS.md", "CLAUDE.md"]
+# AGENTS.md is left out by a decision of the owner: a ticket may correct facts in it, and the verifiers refuse a change to its rules.
+PROTECTED = ["dev/", ".github/", ".claude/", "Makefile", ".golangci.yml", "CLAUDE.md"]
 # Every ticket adds lines to these; both sides are kept when two tickets collide.
 UNION_FILES = ["CHANGELOG.md", "doc/MEMORY.md"]
 SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore): \S.{2,80}")
 
-READ_TOOLS = ["--tools", "Read,Grep,Glob", "--permission-mode", "manual"]
+# Every role may read the web. --strict-mcp-config keeps all other MCP servers out; --chrome adds the user's own browser.
+WEB = ["WebFetch", "WebSearch", "mcp__claude-in-chrome__*"]
+# Read rules and not --add-dir, which would let implementers edit there as well.
+GO_SOURCE = ["Read(//usr/local/go/src/**)", "Read(~/go/pkg/mod/**)"]
+READ_TOOLS = ["--chrome", "--tools", "Read,Grep,Glob,WebFetch,WebSearch,ToolSearch", "--permission-mode", "manual", "--allowedTools", *WEB, *GO_SOURCE]
 # A hook of the user may put "rtk" before a command to shorten its output. These are commands that the agents may run without it too.
-RTK = [f"Bash(rtk {c} *)" for c in ("go", "gofmt", "make", "npm", "git status", "git diff", "git log", "git show", "ls", "grep", "read", "wc")] + ["Bash(rtk git status)", "Bash(rtk git diff)"]
-WRITE_TOOLS = ["--tools", "Read,Grep,Glob,Edit,Write,Bash,Skill", "--permission-mode", "acceptEdits",
-               "--allowedTools", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)", *RTK,
-               "--disallowedTools", "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)", "Bash(git checkout *)", "Bash(gh *)"]
+RTK = [f"Bash(rtk {c} *)" for c in ("go", "gofmt", "make", "npm", "curl", "git status", "git diff", "git log", "git show", "ls", "grep", "read", "wc")] + ["Bash(rtk git status)", "Bash(rtk git diff)"]
+RTK += ["Bash(rtk bypass go *)", "Bash(rtk golangci-lint *)", "Bash(rtk recall *)"] + [f"Bash(rtk git -C * {c}{end})" for c in ("status", "diff", "log") for end in ("", " *")]
+LINT = ["Bash(golangci-lint *)"] + [f"Bash(sh {up}dev/golangci-lint.sh *)" for up in ("", "../", "../../")]
+SMALL = [f"Bash({c}{end})" for c in ("nproc", "which", "mktemp") for end in ("", " *")]
+# The second form catches options before the command, such as git -C DIR push, which the rules above could let through.
+NO_GIT = [f"Bash({rtk}git {before}{c}{end})" for rtk in ("", "rtk ") for before in ("", "* ") for c in ("commit", "push", "reset", "checkout") for end in ("", " *")]
+WRITE_TOOLS = ["--chrome", "--tools", "Read,Grep,Glob,Edit,Write,Bash,Skill,WebFetch,WebSearch,ToolSearch", "--permission-mode", "acceptEdits",
+               "--allowedTools", *WEB, *GO_SOURCE, *LINT, *SMALL, "Bash(curl *)", "Bash(echo *)", "Bash(go *)", "Bash(gofmt *)", "Bash(make *)", "Bash(npm *)", "Bash(python3 *)", "Bash(mmdc *)", *RTK,
+               "--disallowedTools", *NO_GIT, "Bash(gh *)"]
 
 
 def obj(**props):
@@ -524,6 +534,12 @@ def finding(problem, task="", file="", fix=""):
     return {"task": task, "file": file, "problem": problem, "fix": fix}
 
 
+def tidy_ids(plan):
+    """Writes the task ids in the form that check_plan asks for. A plan is not rejected for a capital letter."""
+    tidy = lambda i: re.sub(r"[^a-z0-9]+", "-", i.lower()).strip("-")[:20]
+    return {**plan, "tasks": [{**t, "id": tidy(t["id"]), "depends_on": [tidy(d) for d in t["depends_on"]]} for t in plan["tasks"]]}
+
+
 def check_plan(plan):
     """Rules a plan must meet before a reviewer reads it."""
     out, tasks = [], plan["tasks"]
@@ -753,7 +769,7 @@ class Runner(Journal):
     def agent(self, role, lane, label, prompt, task=None):
         """Runs one headless claude process and returns its structured result."""
         model = rung(self.state, lane if role != "implementer" else f"implementer-{task}")["model"]
-        cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+        cmd = [*claude(), "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
                "--strict-mcp-config", "--permission-prompts", "none", "--add-dir", str(self.dir),
                "--json-schema", json.dumps(SCHEMAS[role]), *(WRITE_TOOLS if role == "implementer" else READ_TOOLS)]
         # The pane and session variables would make the child report its state as the orchestrator's.
@@ -912,6 +928,7 @@ class Runner(Journal):
             return "plan"
         if plan["question"].strip():
             raise Blocked(f"The planner asks: {plan['question']}")
+        plan = tidy_ids(plan)
         self.emit("plan", plan=plan)
         if problems := check_plan(plan):
             self.judge("plan rules", "planner", problems)
@@ -974,6 +991,10 @@ class Runner(Journal):
     def changed(self):
         return [f for f in self.git("diff", "--name-only", f"origin/{BASE}...HEAD").stdout.split("\n") if f]
 
+    def as_base(self, path):
+        """True if the file is the same as on the base branch now, which can be newer than the commit that this branch started from."""
+        return not self.git("diff", "--quiet", f"origin/{BASE}", "HEAD", "--", path, check=False).returncode
+
     def gate(self):
         log = self.dir / "gate.log"
         with open(log, "w") as f:
@@ -994,7 +1015,7 @@ class Runner(Journal):
         changed = self.changed()
         problems = [] if changed else [finding("The branch has no change.")]
         problems += [finding(f"'{f}' controls the checks or the rules, and the approved plan does not name it. Restore it to its state on origin/{BASE}.", file=f)
-                     for f in changed if owns(PROTECTED, f) and not owns(planned, f)]
+                     for f in changed if owns(PROTECTED, f) and not owns(planned, f) and not self.as_base(f)]
         now = gate_floor((self.tree / "dev/gate.env").read_text())
         for k, v in gate_floor(self.git("show", f"origin/{BASE}:dev/gate.env").stdout).items():
             if now.get(k, 0) < v:
@@ -1113,17 +1134,25 @@ class Runner(Journal):
     def manual_checks(self):
         return "\n".join(f"- [ ] {one_line(c, 600)}".replace("@", "@\u200b") for c in (self.state["plan"] or {}).get("manual_checks") or [])
 
+    def behind(self):
+        """True if the base branch has commits that this branch lacks."""
+        fetch()
+        return bool(self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode)
+
     def do_checks(self):
         s, n = self.state, str(self.state["pr"]["number"])
         sha, end = self.head(), time.time() + CHECKS_TIMEOUT
         required = self.config["checks"]
-        shown = None
+        shown, entered = None, True
         while time.time() < end:
             pr = json.loads(online("gh", "pr", "view", n, "--json", "state,headRefOid,statusCheckRollup").stdout)
             if pr["state"] == "MERGED":
                 return self.finish(pr["headRefOid"])
             if pr["state"] == "CLOSED":
                 raise Blocked(f"Pull request #{n} was closed without a merge")
+            if entered and self.behind():  # after a wait: GitHub starts no checks while the branch conflicts with the base
+                return "publish"
+            entered = False
             checks = [c for c in pr["statusCheckRollup"] or [] if c["__typename"] == "CheckRun"]
             if pr["headRefOid"] == sha and checks:
                 ended = {c["name"]: c["conclusion"] for c in checks if c["status"] == "COMPLETED"}
@@ -1134,8 +1163,7 @@ class Runner(Journal):
                     return self.back_to_work()
                 passed = {name for name, end_state in ended.items() if end_state == "SUCCESS"}
                 if set(required) <= passed and all(c["status"] == "COMPLETED" for c in checks):
-                    fetch()
-                    if self.git("merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode:
+                    if self.behind():
                         return "publish"  # someone else merged meanwhile
                     self.emit("status", text="All checks passed; merging")
                     sh("gh", "pr", "merge", n, "--merge", "--match-head-commit", sha)
@@ -1253,6 +1281,11 @@ class Runner(Journal):
         os._exit(0)
 
 
+def claude():
+    """Every agent is started through rtk where it is installed, as the owner requires. rtk replaces itself with claude, under the same process id."""
+    return ["rtk", "claude"] if shutil.which("rtk") else ["claude"]
+
+
 def kill_group(pid):
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, signal.SIGKILL)
@@ -1272,7 +1305,7 @@ def activity(message, tree):
     for c in reversed(message.get("message", {}).get("content") or []):
         if c.get("type") == "tool_use":
             i = c.get("input") or {}
-            what = i.get("command") or i.get("file_path") or i.get("pattern") or i.get("skill") or ""
+            what = i.get("command") or i.get("file_path") or i.get("pattern") or i.get("skill") or i.get("url") or i.get("query") or ""
             name = "Report" if c["name"] == "StructuredOutput" else c["name"]
             return one_line(f"{name} {str(what).replace(str(tree) + '/', '')}", 160)
     return ""
