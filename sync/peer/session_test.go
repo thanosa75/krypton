@@ -10,6 +10,16 @@ package peer
 //	6  the session works over any net.Conn
 //	7  cancelling the context, or a time limit, ends the session at once
 //
+// The tests also pin the acceptance criteria of KR-030 (doc/stories/phase-2.md):
+//
+//	1  two devices with the same group key open a session (every session test; the vectors are in proof_test.go)
+//	2  different group keys are refused by both sides with WRONG_GROUP_KEY, not WRONG_DEVICE_KEY (TestOtherGroupKey)
+//	3  a proof of another session, or one sent back to its author, is refused (TestReplayedProof, TestReflectedProof)
+//	4  a peer whose first message is not PROOF gets MESSAGE_OUT_OF_ORDER, and a silent peer is cut after 10 s
+//	   (TestFirstMessageIsProof, TestSilentPeer)
+//	5  a locked group opens a session with the session part (TestSessionWhileLocked)
+//	6  the comparison is constant-time (crypto/hmac.Equal in proof.go); a review check, not a test
+//
 // Other tests name the rule of PEER_SPEC.md that they pin.
 
 import (
@@ -42,14 +52,69 @@ import (
 // instead of hanging it. A passing test does not reach it.
 const networkLimit = 20 * time.Second
 
-// freshIdentity returns the identity of a new device of a new group.
+// freshIdentity returns the identity of a new device of a new group, with key number 1 and
+// the test session part.
 func freshIdentity(t *testing.T) *Identity {
 	t.Helper()
-	id, err := Create(t.Context(), newMemoryStore(), 1)
+	return identityWithKey(t, 1, testSessionPart())
+}
+
+// identityWithKey returns the identity of a new device whose group key number is keyNumber,
+// with part as the session part of that number. keyNumber must not be 0.
+func identityWithKey(t *testing.T, keyNumber uint32, part []byte) *Identity {
+	t.Helper()
+	ctx := t.Context()
+	id, err := Create(ctx, newMemoryStore(), keyNumber)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := id.StoreSessionPart(ctx, keyNumber, part); err != nil {
+		t.Fatal(err)
+	}
 	return id
+}
+
+// testSessionPart is the session part of the test groups. Devices that are meant to talk to each
+// other hold the same one, so that their proofs match.
+func testSessionPart() []byte {
+	return pattern(0x21, sessionPartLength)
+}
+
+// rawProof returns the PROOF frame that id sends on a connection with the TLS state cs, in the
+// role of dialler or listener, to the device other (P-57). It is for raw peers of the tests.
+func rawProof(ctx context.Context, id *Identity, cs tls.ConnectionState, dialler bool, other DeviceID) ([]byte, error) {
+	key, err := id.sessionProofKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	exporter, err := exporterValue(cs)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(exporter)
+	p := &groupProof{key: key, keyNumber: id.keyNumber, exporter: exporter}
+	label := labelProofListener
+	if dialler {
+		p.dialler, p.listener = id.DeviceID(), other
+		label = labelProofDialler
+	} else {
+		p.dialler, p.listener = other, id.DeviceID()
+	}
+	return encodeFrame(frameProof, p.payload(label)), nil
+}
+
+// dialProof returns the proof function of acceptRawPeer for a raw dialler with identity id that
+// proves to the listener other. It must be called on the test goroutine.
+func dialProof(t *testing.T, id *Identity, other DeviceID) func(tls.ConnectionState) []byte {
+	return func(cs tls.ConnectionState) []byte {
+		frame, err := rawProof(t.Context(), id, cs, true, other)
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		return frame
+	}
 }
 
 // memPipe holds the two directions of an in-memory connection.
@@ -549,15 +614,16 @@ func rawClientConfig(certs []tls.Certificate, protos []string) *tls.Config {
 	}
 }
 
-// acceptRawPeer runs Accept over memory pipes while a raw TLS client with cfg runs its handshake.
-// It returns the result of Accept.
-func acceptRawPeer(t *testing.T, cfg *tls.Config, accepted []DeviceID) (*Session, error) {
+// acceptRawPeer runs Accept of listenID over memory pipes while a raw TLS client with cfg runs its
+// handshake. After a successful handshake, the client writes the frame that proof returns for its
+// connection state, if proof is not nil. It returns the result of Accept. It must be called on the
+// test goroutine, because proof may call t.
+func acceptRawPeer(t *testing.T, cfg *tls.Config, listenID *Identity, accepted []DeviceID, proof func(tls.ConnectionState) []byte) (*Session, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), networkLimit)
 	t.Cleanup(cancel)
 	dconn, lconn := pipeConns()
 	t.Cleanup(func() { _ = dconn.Close() })
-	listenID := freshIdentity(t)
 	type outcome struct {
 		s   *Session
 		err error
@@ -567,7 +633,11 @@ func acceptRawPeer(t *testing.T, cfg *tls.Config, accepted []DeviceID) (*Session
 		return outcome{s: s, err: err}
 	})
 	client := tls.Client(dconn, cfg)
-	_ = client.HandshakeContext(ctx)
+	if err := client.HandshakeContext(ctx); err == nil && proof != nil {
+		if frame := proof(client.ConnectionState()); frame != nil {
+			_, _ = client.Write(frame)
+		}
+	}
 	got := within(t, accepting, networkLimit)
 	if got.s != nil {
 		t.Cleanup(func() { _ = got.s.Close() })
@@ -717,6 +787,9 @@ func TestSessionWhileLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := a.StoreSessionPart(ctx, 1, testSessionPart()); err != nil {
+		t.Fatal(err)
+	}
 	storeA.lock()
 	b := freshIdentity(t)
 	d, l := mustConnect(t, a, b, []DeviceID{a.DeviceID()})
@@ -771,13 +844,12 @@ func TestAcceptedList(t *testing.T) {
 				return
 			}
 			checkCode(t, c.acceptErr, CodeWrongDeviceKey)
-			if c.dialErr != nil {
-				return
+			// TLS 1.3 lets the dialler finish the handshake before the listener checks it. The
+			// dialler then sends its PROOF and gets no answer, so Dial fails with HANDSHAKE_FAILED (P-17).
+			checkCode(t, c.dialErr, CodeHandshakeFailed)
+			if c.dialer != nil {
+				t.Error("the dialler got a session with a listener that refused it")
 			}
-			// TLS 1.3 lets the dialler finish before the listener checks it, so the refusal
-			// shows on the first Receive of the dialler, as HANDSHAKE_FAILED (P-17).
-			_, err := c.dialer.Receive()
-			checkCode(t, err, CodeHandshakeFailed)
 		})
 	}
 }
@@ -973,13 +1045,25 @@ func TestClassicalServers(t *testing.T) {
 			cfg.NextProtos = []string{alpn}
 			dconn, sconn := tcpConns(t)
 			ctx := t.Context()
-			served := async(func() error {
-				tc := tls.Server(sconn, cfg)
-				err := tc.HandshakeContext(ctx)
-				_ = sconn.Close()
-				return err
-			})
 			client := freshIdentity(t)
+			// The raw listener sends its own PROOF after the handshake, and then reads until
+			// the dialler closes, so that the control session can finish.
+			served := async(func() error {
+				defer func() { _ = sconn.Close() }()
+				tc := tls.Server(sconn, cfg)
+				if err := tc.HandshakeContext(ctx); err != nil {
+					return err
+				}
+				proof, err := rawProof(ctx, server, tc.ConnectionState(), false, client.DeviceID())
+				if err != nil {
+					return err
+				}
+				if _, err := tc.Write(proof); err != nil {
+					return err
+				}
+				_, _ = io.Copy(io.Discard, tc)
+				return nil
+			})
 			s, err := Dial(ctx, dconn, client, server.DeviceID())
 			if tt.want == "" {
 				if err != nil {
@@ -990,6 +1074,9 @@ func TestClassicalServers(t *testing.T) {
 				}
 				if err := s.Close(); err != nil {
 					t.Error(err)
+				}
+				if err := within(t, served, networkLimit); err != nil {
+					t.Errorf("the raw listener failed: %v", err)
 				}
 				return
 			}
@@ -1009,6 +1096,7 @@ func TestClassicalServers(t *testing.T) {
 // the right certificate gets a session.
 func TestRawPeers(t *testing.T) {
 	peer := freshIdentity(t)
+	listenID := freshIdentity(t)
 	good := transportCertificate(t, peer)
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -1044,7 +1132,7 @@ func TestRawPeers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, err := acceptRawPeer(t, rawClientConfig(tt.certs, tt.protos), accepted)
+			s, err := acceptRawPeer(t, rawClientConfig(tt.certs, tt.protos), listenID, accepted, dialProof(t, peer, listenID.DeviceID()))
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("the listener refused the control: %v", err)
@@ -1199,8 +1287,8 @@ func TestChangedOrCutStream(t *testing.T) {
 			t.Fatalf("Receive = %q, %v; want \"good\"", got, err)
 		}
 		cw.armed.Store(true)
-		// The dialler has had no valid frame, so it reports HANDSHAKE_FAILED (P-17).
-		checkCode(t, c.dialer.Send(bytes.Repeat([]byte("m"), 100)), CodeHandshakeFailed)
+		// The dialler has had a valid frame (the PROOF of the listener), so a failed write is CONNECTION_FAILED.
+		checkCode(t, c.dialer.Send(bytes.Repeat([]byte("m"), 100)), CodeConnectionFailed)
 		got, first := c.listener.Receive()
 		if got != nil {
 			t.Errorf("half a record delivered %d bytes", len(got))
@@ -1239,7 +1327,7 @@ func TestOutOfOrderAndMalformed(t *testing.T) {
 		answered bool
 	}{
 		{name: "DATA without payload", raw: encodeFrame(frameData, nil), code: CodeMalformedMessage, answered: true},
-		{name: "PROOF after the handshake", raw: encodeFrame(frameProof, make([]byte, 36)), code: CodeMessageOutOfOrder, answered: true},
+		{name: "second PROOF", raw: encodeFrame(frameProof, make([]byte, 36)), code: CodeMessageOutOfOrder, answered: true},
 		{name: "unknown type", raw: encodeFrame(0x20, nil), code: CodeMalformedMessage, answered: true},
 		{name: "DATA above the limit", raw: []byte{frameVersion, byte(frameData), 0, 1, 0, 1}, code: CodeMessageTooLong, answered: true},
 		{name: "REFUSE with one byte", raw: encodeFrame(frameRefuse, []byte{0}), code: CodeMalformedMessage, answered: false},
@@ -1608,12 +1696,45 @@ func TestSessionInvalidArguments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := made.StoreSessionPart(ctx, 1, testSessionPart()); err != nil {
+			t.Fatal(err)
+		}
 		store.remove(nameOf(KeyTransport, false, 1))
 		dconn, lconn := pipeConns()
 		defer func() { _ = lconn.Close() }()
 		rec := &closeRecorder{Conn: dconn}
 		s, err := Dial(ctx, rec, made, DeviceID{1})
 		checkCode(t, err, CodeKeyMissing)
+		if s != nil || !rec.closed.Load() {
+			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
+		}
+	})
+
+	t.Run("session part missing", func(t *testing.T) {
+		made, err := Create(ctx, newMemoryStore(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dconn, lconn := pipeConns()
+		defer func() { _ = lconn.Close() }()
+		rec := &closeRecorder{Conn: dconn}
+		s, err := Dial(ctx, rec, made, DeviceID{1})
+		checkCode(t, err, CodeKeyMissing)
+		if s != nil || !rec.closed.Load() {
+			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
+		}
+	})
+
+	t.Run("key number 0", func(t *testing.T) {
+		made, err := Create(ctx, newMemoryStore(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dconn, lconn := pipeConns()
+		defer func() { _ = lconn.Close() }()
+		rec := &closeRecorder{Conn: dconn}
+		s, err := Dial(ctx, rec, made, DeviceID{1})
+		checkCode(t, err, CodeInvalidArgument)
 		if s != nil || !rec.closed.Load() {
 			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
 		}
@@ -1672,8 +1793,14 @@ func TestSessionMatchesSpec(t *testing.T) {
 	if !strings.Contains(text, "until 2 s have passed") {
 		t.Error("PEER_SPEC.md does not give the 2 s drain limit of P-41")
 	}
+	if !strings.Contains(text, "within 10 s after the handshake") {
+		t.Error("PEER_SPEC.md does not give the 10 s limit of the proof stage (Table 4)")
+	}
 	if handshakeLimit != 10*time.Second {
 		t.Errorf("handshakeLimit = %v, want 10s", handshakeLimit)
+	}
+	if proofLimit != 10*time.Second {
+		t.Errorf("proofLimit = %v, want 10s", proofLimit)
 	}
 	if closeLimit != 2*time.Second {
 		t.Errorf("closeLimit = %v, want 2s", closeLimit)
@@ -1681,4 +1808,210 @@ func TestSessionMatchesSpec(t *testing.T) {
 	if alpn != "krypton-peer" {
 		t.Errorf("alpn = %q, want krypton-peer", alpn)
 	}
+}
+
+// TestOtherGroupKey pins criterion 2 of KR-030: devices with different group keys refuse each other
+// with WRONG_GROUP_KEY (4). That is not WRONG_DEVICE_KEY, which an unknown identifier gives.
+func TestOtherGroupKey(t *testing.T) {
+	a := freshIdentity(t)
+	tests := []struct {
+		name string
+		b    *Identity
+	}{
+		{name: "other session part", b: identityWithKey(t, 1, pattern(0x55, sessionPartLength))},
+		{name: "other key number", b: identityWithKey(t, 2, testSessionPart())},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dconn, lconn := pipeConns()
+			c := connectConns(t.Context(), dconn, lconn, a, tt.b, tt.b.DeviceID(), []DeviceID{a.DeviceID()})
+			t.Cleanup(func() { closeSessions(c) })
+			checkCode(t, c.dialErr, CodeWrongGroupKey)
+			checkCode(t, c.acceptErr, CodeWrongGroupKey)
+			if c.dialer != nil || c.listener != nil {
+				t.Error("a session with another group key")
+			}
+		})
+	}
+}
+
+// TestReplayedProof pins criterion 3 of KR-030: a PROOF recorded in one session is refused in another,
+// because the TLS exporter of each connection differs (P-56, P-57).
+func TestReplayedProof(t *testing.T) {
+	peer := freshIdentity(t)
+	listenID := freshIdentity(t)
+	cfg := rawClientConfig([]tls.Certificate{transportCertificate(t, peer)}, []string{alpn})
+	accepted := []DeviceID{peer.DeviceID()}
+	prove := dialProof(t, peer, listenID.DeviceID())
+	var recorded []byte
+	first, err := acceptRawPeer(t, cfg, listenID, accepted, func(cs tls.ConnectionState) []byte {
+		recorded = prove(cs)
+		return recorded
+	})
+	if err != nil || first == nil {
+		t.Fatalf("the control session was refused: %v", err)
+	}
+	s, err := acceptRawPeer(t, cfg, listenID, accepted, func(tls.ConnectionState) []byte { return recorded })
+	checkCode(t, err, CodeWrongGroupKey)
+	if s != nil {
+		t.Error("a session with a replayed proof")
+	}
+}
+
+// TestReflectedProof pins criterion 3 of KR-030 for the dialler: a listener that sends back the PROOF
+// of the dialler instead of its own is refused, because the labels of the two roles differ (P-57).
+func TestReflectedProof(t *testing.T) {
+	server := freshIdentity(t)
+	client := freshIdentity(t)
+	cert := transportCertificate(t, server)
+	ctx := t.Context()
+	dconn, sconn := pipeConns()
+	t.Cleanup(func() { _ = sconn.Close() })
+	echoed := async(func() error {
+		tc := tls.Server(sconn, &tls.Config{
+			Certificates:     []tls.Certificate{cert},
+			MinVersion:       tls.VersionTLS13,
+			MaxVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			NextProtos:       []string{alpn},
+		})
+		if err := tc.HandshakeContext(ctx); err != nil {
+			return err
+		}
+		f, err := readFrame(tc, proofOnly)
+		if err != nil {
+			return err
+		}
+		_, err = tc.Write(encodeFrame(frameProof, f.payload))
+		return err
+	})
+	s, err := Dial(ctx, dconn, client, server.DeviceID())
+	checkCode(t, err, CodeWrongGroupKey)
+	if s != nil {
+		t.Error("a session with a reflected proof")
+	}
+	if err := within(t, echoed, networkLimit); err != nil {
+		t.Errorf("the raw listener failed: %v", err)
+	}
+}
+
+// TestFirstMessageIsProof pins P-27 and P-62 for a raw dialler: the first message after the handshake
+// must be a PROOF of the right length and key number. Any other first message is refused.
+func TestFirstMessageIsProof(t *testing.T) {
+	peer := freshIdentity(t)
+	listenID := freshIdentity(t)
+	cfg := rawClientConfig([]tls.Certificate{transportCertificate(t, peer)}, []string{alpn})
+	accepted := []DeviceID{peer.DeviceID()}
+	tests := []struct {
+		name string
+		raw  []byte
+		want Code
+	}{
+		{name: "DATA first", raw: encodeFrame(frameData, []byte("early")), want: CodeMessageOutOfOrder},
+		{name: "PROOF with key number 0", raw: encodeFrame(frameProof, make([]byte, proofLength)), want: CodeMalformedMessage},
+		{name: "PROOF of 35 bytes", raw: encodeFrame(frameProof, make([]byte, proofLength-1)), want: CodeMalformedMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := acceptRawPeer(t, cfg, listenID, accepted, func(tls.ConnectionState) []byte { return tt.raw })
+			checkCode(t, err, tt.want)
+			if s != nil {
+				t.Error("a session with a peer whose first message is not a valid PROOF")
+			}
+		})
+	}
+}
+
+// silentResult is the outcome of silentPeerAccept.
+type silentResult struct {
+	err  error
+	took time.Duration // the time that Accept took, on the clock of the bubble
+	read []byte        // what the raw peer read, when it reads
+}
+
+// silentPeerAccept runs Accept of a new listener with ctx, against a raw peer that completes the TLS
+// handshake and then sends nothing. A raw peer that reads reads until the listener closes, and then
+// closes. One that does not read waits until Accept has returned. It must run in a synctest bubble.
+func silentPeerAccept(t *testing.T, ctx context.Context, reads bool) silentResult {
+	t.Helper()
+	peer := freshIdentity(t)
+	listenID := freshIdentity(t)
+	cert := transportCertificate(t, peer)
+	dconn, lconn := pipeConns()
+	stop := make(chan struct{})
+	read := make(chan []byte, 1)
+	go func() {
+		tc := tls.Client(dconn, rawClientConfig([]tls.Certificate{cert}, []string{alpn}))
+		if err := tc.Handshake(); err != nil {
+			read <- nil
+			return
+		}
+		if !reads {
+			<-stop
+			read <- nil
+			return
+		}
+		data, _ := io.ReadAll(tc)
+		_ = tc.Close()
+		read <- data
+	}()
+	start := time.Now()
+	s, err := Accept(ctx, lconn, listenID, []DeviceID{peer.DeviceID()})
+	took := time.Since(start)
+	if s != nil {
+		_ = s.Close()
+	}
+	close(stop)
+	return silentResult{err: err, took: took, read: <-read}
+}
+
+// TestSilentPeer pins P-31 and criterion 4 of KR-030: a peer that sends nothing after the handshake
+// gets REFUSE with TIMED_OUT (8) when proofLimit has passed. A peer that reads the REFUSE and closes
+// lets the listener return at once. A peer that never closes is cut closeLimit later (P-41).
+func TestSilentPeer(t *testing.T) {
+	number, ok := wireCode(CodeTimedOut)
+	if !ok {
+		t.Fatal("TIMED_OUT has no number on the wire")
+	}
+	tests := []struct {
+		name  string
+		reads bool
+		want  time.Duration
+	}{
+		{name: "peer reads REFUSE and closes", reads: true, want: proofLimit},
+		{name: "peer never closes", reads: false, want: proofLimit + closeLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				got := silentPeerAccept(t, t.Context(), tt.reads)
+				checkCode(t, got.err, CodeTimedOut)
+				if !errors.Is(got.err, errNoProof) {
+					t.Errorf("error %v does not wrap errNoProof", got.err)
+				}
+				if got.took != tt.want {
+					t.Errorf("the listener returned after %v, want %v", got.took, tt.want)
+				}
+				// The listener sends its own PROOF first (P-27), and then REFUSE.
+				if tt.reads && (len(got.read) < frameHeaderLength || got.read[1] != byte(frameProof) || !bytes.HasSuffix(got.read, encodeRefuse(number))) {
+					t.Errorf("the peer read % x, want a PROOF and then the REFUSE % x", got.read, encodeRefuse(number))
+				}
+			})
+		})
+	}
+}
+
+// TestCancelDuringProof pins criterion 7 for the proof stage: cancelling the context while the
+// listener waits for the PROOF ends the wait at once, with CANCELED.
+func TestCancelDuringProof(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(time.Second, cancel)
+		got := silentPeerAccept(t, ctx, false)
+		checkCanceled(t, got.err)
+		if got.took != time.Second {
+			t.Errorf("the listener returned after %v, want 1s", got.took)
+		}
+	})
 }

@@ -4,8 +4,9 @@
 // group, creates a group with its shared secrets, holds the error type, the
 // settings, the relay list, the joining code and the invitation, decodes and
 // checks the signed objects of the member list, and keeps the signed list of
-// members and devices. It also opens sessions over a connection of the caller.
-// The joining protocol and the group key proof (KR-030) do not exist yet.
+// members and devices. It also opens sessions over a connection of the caller, and
+// a session proves the group key before it carries data. The joining protocol does
+// not exist yet.
 package peer
 
 import (

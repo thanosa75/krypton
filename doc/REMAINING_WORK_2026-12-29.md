@@ -25,6 +25,8 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 22 | Pass the one function of N-42 as the dial function of the relay list (`RelayListsConfig.Dial` in `sync/peer`). Until then the refresh uses an ordinary connection | KR-143 |
 | 23 | Download the built-in copy of the relay list again (`sync/peer/relaylist_default.json`) and change its date in `relaylist.go`, so that the release does not start with an old list | First release, phase 5 |
 | 24 | Run the session tests over a real `tsnet` connection. [PEER_SPEC.md](PEER_SPEC.md) and VD-54 name this as not verified | KR-143 or KR-043, whichever comes first with both parts |
+| 25 | Build the `old-key` session: the rules of Table 7 of [PEER_SPEC.md](PEER_SPEC.md) for a lower and a higher key number, and the second `PROOF`. `sync/peer/proof.go` refuses every other key number until then (VD-55) | KR-039 |
+| 26 | Accept `REMOVAL_NOTICE` after the first `PROOF` of the other side (P-35). Stage 1 refuses it as out of order until then | KR-038 |
 
 ## Dark factory
 
