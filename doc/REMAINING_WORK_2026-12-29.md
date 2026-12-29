@@ -22,6 +22,7 @@ The push gate and CI are in place. The first module, `sync/`, and the vector gen
 | 17 | Check the list of requests to the control server, the discovery key and the use of several regions against the pinned `tsnet` version. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) was written without reading that source | KR-143 |
 | 18 | Decide whether NET-15 names the local router (port mapping) and multicast (local discovery) as allowed destinations. Its text allows only the group and the relay list | KR-025 |
 | 19 | KR-049 criterion 1 expects a time in the specification within which a direct path must answer. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) gives none, because `tsnet` chooses the path (N-40). Decide at the review of KR-025 whether to add a value or reword the criterion | KR-049 |
+| 20 | Decide the open points handed to KR-025, in this order. First, a replaced recovery kit can still start a competing recovery (G-11), so the rule for destroying it is open. Second, a recovery by a device that did not know of a removal can list the removed device again (G-40). [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md) section 20 lists all 17 points | KR-025 |
 
 ## Dark factory
 

@@ -1,0 +1,40 @@
+stateDiagram-v2
+  direction LR
+  state "administrator in office" as Office
+  state "HANDOVER_OFFER sent" as Offered
+  state "HANDOVER_ACCEPT checked, link signed" as Accepted
+  state "link stored, signing key erased" as Stored
+  state "link sent, LIST_DONE" as Sent
+  state "target locked, holds link" as Locked
+  state "base, notices and keys under new link, LIST_DONE" as TargetBase
+  state "CONFIRM on both sides" as Confirmed
+  state "administrator device lost" as Lost
+  state "recovery link, base and keys in one transaction" as RecoveryLinked
+  state "two recoveries" as Fork
+  state "winning recovery in force" as Winner
+  state "losing recovery" as Loser
+
+  [*] --> Office
+  Office --> Offered : step 2, normal session, equal LIST_STATE
+  Offered --> Office : declined, locked or silent before accept, nothing changes
+  Offered --> Accepted : step 3, target sends accept
+  Accepted --> Stored : step 4, A signs link, erases signing key
+  Stored --> Stored : silence, sends stored link in every session
+  Stored --> Sent : step 5, link, undelivered keys, LIST_DONE
+  Sent --> Locked : target locked, keeps link
+  Locked --> TargetBase : group opened, base signed
+  Sent --> TargetBase : step 6, base, notices, keys, LIST_DONE
+  TargetBase --> Confirmed : step 7, A stores all
+  Confirmed --> Office : target administers
+  Office --> Lost : device lost
+  Lost --> RecoveryLinked : recovery with the kit
+  RecoveryLinked --> Office : recovery in force
+  RecoveryLinked --> Fork : competing recovery arrives
+  Fork --> Winner : higher recovery number, then lower SHA-256
+  Fork --> Loser : other recovery
+  Loser --> Winner : normal, old-key or recovery session, moves over
+  Winner --> Office : its administrator in office
+  note right of Fork
+    No settled state.
+    Confirmations never decide a fork.
+  end note
