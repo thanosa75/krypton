@@ -217,14 +217,15 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	return next, m.refusals(), nil
 }
 
-// collect returns the objects of the call: the held ones, then the new ones that
-// differ from them (M-10). A link is refused (M-12), and an addition or update of
+// collect returns the objects of the call: the held ones, then the new ones that are
+// not copies of them (M-10). A copy is one with the same kind and bytes (step 0), so a
+// copy with the same digest and another signature is judged as well: a bad one must
+// not hide a good one (M-8). A link is refused (M-12), and an addition or update of
 // another group is an error (M-1).
 func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
 	s := m.s
 	var pool []*signedObject
 	seen := map[string]bool{}
-	heldDigest := map[string]bool{}
 	held := slices.Clone(s.changes)
 	if s.base != nil {
 		held = append([]*signedObject{s.base}, held...)
@@ -232,7 +233,6 @@ func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
 	for _, o := range held {
 		m.held[o] = true
 		seen[identityKey(o)] = true
-		heldDigest[digestKey(o)] = true
 		pool = append(pool, o)
 	}
 	for _, o := range objects {
@@ -246,7 +246,7 @@ func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
 		default:
 			return nil, invalid("object kind %d is not known", o.kind)
 		}
-		if seen[identityKey(o)] || heldDigest[digestKey(o)] {
+		if seen[identityKey(o)] {
 			continue
 		}
 		seen[identityKey(o)] = true
@@ -687,11 +687,6 @@ func hasCopy(survivors []*signedObject, o *signedObject) bool {
 func identityKey(o *signedObject) string {
 	sum := sha256.Sum256(o.raw)
 	return string(append([]byte{byte(o.kind)}, sum[:]...))
-}
-
-// digestKey names an object by its kind and digest, so that copies with other signatures match.
-func digestKey(o *signedObject) string {
-	return string(append([]byte{byte(o.kind)}, o.digest[:]...))
 }
 
 // byDigest orders objects by digest, then by their bytes.

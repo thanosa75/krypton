@@ -114,6 +114,19 @@ func (v vectorEntry) output(t testing.TB) []byte {
 	return decodeHex(t, v.Output)
 }
 
+// signedBytes returns the signed object of a vector. The output of a vector is the signed object, except
+// for a device record: its output is the signature, and the record is its input named "record".
+func signedBytes(t testing.TB, load func() (vectorDocument, error), name string) []byte {
+	t.Helper()
+	v := vectorOf(t, load, name)
+	for _, in := range v.Inputs {
+		if in.Name == "record" {
+			return slices.Concat(decodeHex(t, in.Hex), v.output(t))
+		}
+	}
+	return v.output(t)
+}
+
 // publicOf returns the public key of an ML-DSA-65 seed.
 func publicOf(t *testing.T, seed []byte) []byte {
 	t.Helper()
@@ -496,6 +509,7 @@ func TestUpdateAndAdditionRefusals(t *testing.T) {
 			{"format is not known", func(b []byte) []byte { b[0] = 9; return b }, UnknownFormat},
 			{"device identifier is not the digest of the transport key", func(b []byte) []byte { b[65] ^= 1; return b }, MalformedObject},
 			{"device name is over its limit", func(b []byte) []byte { binary.BigEndian.PutUint16(b[113:], maxDeviceName+1); return b }, LimitExceeded},
+			{"device name is not valid UTF-8", func(b []byte) []byte { b[115] = 0xff; return b }, MalformedObject},
 			{"trailing byte", func(b []byte) []byte { return append(b, 0) }, MalformedObject},
 		}
 		for _, tt := range tests {
@@ -511,6 +525,7 @@ func TestUpdateAndAdditionRefusals(t *testing.T) {
 		}{
 			{"contact is over its limit", func(b []byte) []byte { binary.BigEndian.PutUint16(b[107:], maxContact+1); return b }, LimitExceeded},
 			{"counter is zero", func(b []byte) []byte { clear(b[65:73]); return b }, MalformedObject},
+			{"body is truncated", func(b []byte) []byte { return b[:100] }, MalformedObject},
 			{"trailing byte", func(b []byte) []byte { return append(b, 0) }, MalformedObject},
 		}
 		for _, tt := range tests {
@@ -565,8 +580,7 @@ func TestDeviceRecordVectors(t *testing.T) {
 	})
 	t.Run("record signature", func(t *testing.T) {
 		v := vectorOf(t, networkDocument, "device-record-signature")
-		signed := slices.Concat(v.input(t, "record"), v.output(t))
-		o, err := parseObject(ObjectDeviceRecord, signed)
+		o, err := parseObject(ObjectDeviceRecord, signedBytes(t, networkDocument, "device-record-signature"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -696,22 +710,75 @@ func TestVerifyChecksTheSignerOnce(t *testing.T) {
 	}
 }
 
-// TestOversizedObjectReservesNoMemory checks that an object over the limit of its kind is
-// refused before memory is reserved for it. The smallest of five measurements is kept, so that
-// a garbage collection during one of them does not fail the test.
-func TestOversizedObjectReservesNoMemory(t *testing.T) {
-	raw := make([]byte, maxBaseSigned+1)
+// leastGrowth calls the parser five times, checks each refusal against want, and returns the
+// smallest growth of the total allocation. The smallest of five keeps a garbage collection during
+// one of them from failing the test.
+func leastGrowth(t *testing.T, want Code, call func() error) uint64 {
+	t.Helper()
 	least := uint64(math.MaxUint64)
 	for range 5 {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		_, err := parseObject(ObjectBase, raw)
+		err := call()
 		runtime.ReadMemStats(&after)
-		wantRefusal(t, err, LimitExceeded)
+		wantRefusal(t, err, want)
 		least = min(least, after.TotalAlloc-before.TotalAlloc)
 	}
-	if least >= 64<<10 {
-		t.Errorf("refusing an oversized base allocated %d bytes", least)
+	return least
+}
+
+// TestOversizedObjectReservesNoMemory checks that an object one byte over the limit of each kind
+// is refused as LIMIT_EXCEEDED before memory is reserved for it. It also checks that a short base
+// whose count fields hold 65,535 is refused in the same way, because a count does not size an allocation.
+func TestOversizedObjectReservesNoMemory(t *testing.T) {
+	const bound = 64 << 10
+	for _, kind := range []ObjectKind{ObjectLink, ObjectBase, ObjectAddition, ObjectUpdate, ObjectDeviceRecord} {
+		t.Run(kind.String(), func(t *testing.T) {
+			raw := make([]byte, kindLimit(kind)+1)
+			least := leastGrowth(t, LimitExceeded, func() error {
+				_, err := parseObject(kind, raw)
+				return err
+			})
+			if least >= bound {
+				t.Errorf("refusing an oversized %s allocated %d bytes", kind, least)
+			}
+		})
+	}
+
+	full, err := fixtureSharedBase(t).encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(full)
+	vaults := n - (2 + 2008 + 2 + 128) - 59 // the vault count, with its vault section of 59 bytes after it
+	head := full[:baseHeadLength]
+	// count appends the count 65,535 to a prefix.
+	count := func(prefix []byte) []byte { return slices.Concat(prefix, []byte{0xff, 0xff}) }
+	zeros := func(n int) []byte { return make([]byte, n) }
+	shorts := []struct {
+		name string
+		body []byte
+	}{
+		{"group name length", count(head)},
+		{"relay regions", count(slices.Concat(head, zeros(2)))},
+		{"relay list address length", count(slices.Concat(head, zeros(4)))},
+		{"people", count(slices.Concat(head, zeros(6)))},
+		{"devices", count(slices.Concat(head, zeros(8)))},
+		{"shared vaults", count(full[:vaults])},
+		{"vault access", count(full[:vaults+23])},
+		{"removed devices", count(full[:n-(2+2008+2+128)])},
+		{"vault cut-offs", count(full[:n-(2+128)])},
+	}
+	for _, s := range shorts {
+		t.Run("short base, "+s.name, func(t *testing.T) {
+			least := leastGrowth(t, LimitExceeded, func() error {
+				_, err := parseBase(s.body)
+				return err
+			})
+			if least >= bound {
+				t.Errorf("refusing a short base allocated %d bytes", least)
+			}
+		})
 	}
 }
 
@@ -739,32 +806,214 @@ func TestTruncatedObjectsAreRefused(t *testing.T) {
 	}
 }
 
-// TestObjectLimitsMatchSpec checks the limits of the code against section 21 and the signed
-// sizes of table G-03 of PEER_GROUPS_SPEC.md.
-func TestObjectLimitsMatchSpec(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "doc", "PEER_GROUPS_SPEC.md"))
+// rawBase writes the body of a base without any check, so that a test can build a base that
+// encode refuses. The counts are the lengths of the lists.
+func rawBase(b baseBody) []byte {
+	out := []byte{objectFormat}
+	out = append(out, b.head.group[:]...)
+	out = append(out, b.head.link[:]...)
+	out = binary.BigEndian.AppendUint64(out, b.head.version)
+	out = binary.BigEndian.AppendUint32(out, b.head.keyNumber)
+	out = append(out, b.head.keyCheck...)
+	out = appendRawText(out, b.groupName)
+	out = appendRawCount(out, len(b.relayRegions))
+	for _, r := range b.relayRegions {
+		out = binary.BigEndian.AppendUint16(out, r)
+	}
+	out = appendRawText(out, b.relayListAddress)
+	out = appendRawCount(out, len(b.people))
+	for _, p := range b.people {
+		out = append(out, p.id...)
+		out = appendRawText(out, p.name)
+	}
+	out = appendRawCount(out, len(b.devices))
+	for _, d := range b.devices {
+		out = append(out, d.id[:]...)
+		out = append(out, d.person...)
+		out = appendRawText(out, d.name)
+		out = append(out, d.transport...)
+		out = append(out, d.recordSigning...)
+		out = append(out, d.receiving1...)
+		out = append(out, d.receiving2...)
+	}
+	out = appendRawCount(out, len(b.vaults))
+	for _, v := range b.vaults {
+		out = append(out, v.id...)
+		out = binary.BigEndian.AppendUint32(out, v.keyNumber)
+		out = append(out, boolByte(v.keyPending))
+		out = appendRawCount(out, len(v.access))
+		for _, a := range v.access {
+			out = append(out, a.person...)
+			out = append(out, byte(a.role))
+		}
+	}
+	out = appendRawCount(out, len(b.removed))
+	for _, r := range b.removed {
+		out = append(out, r.id[:]...)
+		out = append(out, r.person...)
+		out = append(out, r.recordSigning...)
+		out = binary.BigEndian.AppendUint64(out, r.lastRecord)
+	}
+	out = appendRawCount(out, len(b.cutoffs))
+	for _, c := range b.cutoffs {
+		out = append(out, c.vault...)
+		out = append(out, c.device[:]...)
+		out = binary.BigEndian.AppendUint64(out, c.lastRecord)
+		out = binary.BigEndian.AppendUint64(out, c.resume)
+	}
+	return out
+}
+
+// appendRawText appends a text as a u16 length and its bytes, without checks.
+func appendRawText(dst []byte, text string) []byte {
+	dst = binary.BigEndian.AppendUint16(dst, uint16(len(text))) // #nosec G115 -- test texts are far below 2^16 bytes
+	return append(dst, text...)
+}
+
+// appendRawCount appends a count as u16, without checks.
+func appendRawCount(dst []byte, n int) []byte {
+	return binary.BigEndian.AppendUint16(dst, uint16(n)) // #nosec G115 -- test lists are far below 2^16 entries
+}
+
+// TestRawBaseMatchesEncode checks that rawBase writes a valid base as encode does, so that the
+// refusal tests change only the rule they name.
+func TestRawBaseMatchesEncode(t *testing.T) {
+	b := fixtureSharedBase(t)
+	want, err := b.encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := string(data)
+	if !bytes.Equal(rawBase(b), want) {
+		t.Error("rawBase differs from encode on a valid base")
+	}
+}
+
+// TestBaseParserRules changes one field of the vector base, writes it with rawBase, and checks
+// that parseBase refuses it with the code of the rule. Each rule is one that parseBase enforces itself.
+func TestBaseParserRules(t *testing.T) {
+	base := fixtureBase(t)
+	people := make([]personEntry, 0, maxPeople+1)
+	for i := range byte(maxPeople + 1) {
+		people = append(people, personEntry{id: pattern(i, personLength), name: "p"})
+	}
+	var devices []deviceEntry
+	for d := range byte(maxDevices + 1) {
+		entry := base.devices[0]
+		entry.id = DeviceID{}
+		entry.id[0] = d
+		devices = append(devices, entry)
+	}
+	regions := make([]uint16, maxRelayRegions+1)
+	for i := range regions {
+		regions[i] = uint16(i + 1)
+	}
+	person1 := pattern(0xf1, personLength)
+	person2 := pattern(0xf3, personLength)
+	tests := []struct {
+		name   string
+		mutate func(*baseBody)
+		want   Code
+	}{
+		{"people are not ascending", func(b *baseBody) { slices.Reverse(b.people) }, MalformedObject},
+		{"people are over the limit", func(b *baseBody) { b.people = people }, LimitExceeded},
+		{"person name is over its limit", func(b *baseBody) { b.people[0].name = strings.Repeat("a", maxPersonName+1) }, LimitExceeded},
+		{"group name is over its limit", func(b *baseBody) { b.groupName = strings.Repeat("a", maxGroupName+1) }, LimitExceeded},
+		{"relay list address is over its limit", func(b *baseBody) {
+			b.relayListAddress = relayListScheme + strings.Repeat("a", maxRelayListAddress+1-len(relayListScheme))
+		}, LimitExceeded},
+		{"relay regions are over the limit", func(b *baseBody) { b.relayRegions = regions }, LimitExceeded},
+		{"no device", func(b *baseBody) { b.devices = nil }, MalformedObject},
+		{"devices are over the limit", func(b *baseBody) { b.devices = devices }, LimitExceeded},
+		{"device entries are not ascending", func(b *baseBody) { slices.Reverse(b.devices) }, MalformedObject},
+		{"device name is not valid UTF-8", func(b *baseBody) { b.devices[0].name = "\xff" }, MalformedObject},
+		{"shared vaults are not ascending", func(b *baseBody) {
+			b.vaults = []sharedVault{
+				{id: pattern(0xa2, vaultLength), keyNumber: 1},
+				{id: pattern(0xa1, vaultLength), keyNumber: 1},
+			}
+		}, MalformedObject},
+		{"vault access is not ascending", func(b *baseBody) {
+			b.vaults = []sharedVault{{id: pattern(0xa1, vaultLength), keyNumber: 1, access: []vaultAccess{
+				{person: person2, role: RoleEditor},
+				{person: person1, role: RoleEditor},
+			}}}
+		}, MalformedObject},
+		{"removed devices are not ascending", func(b *baseBody) {
+			b.removed = []removedDevice{
+				{id: DeviceID(pattern(0xb2, identifierLength)), person: person2, recordSigning: pattern(0x31, signingPublicKeyLength), lastRecord: 1},
+				{id: DeviceID(pattern(0xb1, identifierLength)), person: person2, recordSigning: pattern(0x31, signingPublicKeyLength), lastRecord: 1},
+			}
+		}, MalformedObject},
+		{"cut-offs are not ascending", func(b *baseBody) {
+			device := DeviceID(pattern(0xb1, identifierLength))
+			b.cutoffs = []vaultCutoff{
+				{vault: pattern(0xa1, vaultLength), device: device, lastRecord: 7},
+				{vault: pattern(0xa1, vaultLength), device: device, lastRecord: 5},
+			}
+		}, MalformedObject},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := cloneBase(base)
+			tt.mutate(&b)
+			_, err := parseBase(rawBase(b))
+			wantRefusal(t, err, tt.want)
+		})
+	}
+}
+
+// readSpec returns the text of a document of doc/, read from the test directory.
+func readSpec(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "doc", name)) // #nosec G304 -- a fixed document of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// TestObjectLimitsMatchSpec checks the limits of the code against the text of PEER_GROUPS_SPEC.md
+// and PEER_NETWORK_SPEC.md. Each phrase must be in the text and must carry the value of its limit.
+// The signed sizes of table G-03 are checked on their own lines.
+func TestObjectLimitsMatchSpec(t *testing.T) {
+	groups := readSpec(t, "PEER_GROUPS_SPEC.md")
+	network := readSpec(t, "PEER_NETWORK_SPEC.md")
+	spec := groups + "\n" + network
 	limits := []struct {
 		phrase string
 		value  int
 	}{
 		{"64 devices", maxDevices},
+		{"`device entries`, a list of 1 to 64", maxDevices},
 		{"64 people", maxPeople},
+		{"`people`, a list of at most 64", maxPeople},
 		{"63 recoveries", maxRecoveries},
 		{"256 removed devices", maxRemoved},
+		{"`removed devices`, a list of at most 256", maxRemoved},
 		{"512 cut-offs", maxCutoffs},
+		{"`vault cut-offs`, a list of at most 512", maxCutoffs},
+		{"`shared vaults`, a list of at most 64", maxSharedVaults},
+		{"`access`, a list of at most 64", maxAccess},
+		{"`relay regions`, a list of at most 16", maxRelayRegions},
+		{"At most 16 addresses are allowed", maxRecordAddresses},
 		{"100 bytes for a device name", maxDeviceName},
 		{"200 bytes for a group name", maxGroupName},
+		{"`group name`, a text of 0 to 200 bytes", maxGroupName},
+		{"`name`, a text of 0 to 200 bytes", maxPersonName},
 		{"200 bytes for a relay list address", maxRelayListAddress},
 		{"1,024 bytes for contact", maxContact},
+		{"signature of 3,309 bytes", signatureLength},
+		{"It has 132 bytes, plus 18 bytes for each address", recordHeadLength},
+		{"It has 132 bytes, plus 18 bytes for each address", recordAddressLength},
+		{"at most 420 bytes", recordHeadLength + maxRecordAddresses*recordAddressLength},
 	}
 	for _, l := range limits {
 		if !strings.Contains(spec, l.phrase) || !strings.Contains(l.phrase, thousands(int64(l.value))) {
 			t.Errorf("spec does not state %q for the value %d", l.phrase, l.value)
 		}
+	}
+	if !strings.Contains(network, "Three relay regions") || recordRegions != 3 {
+		t.Errorf("network spec does not state three relay regions for the value %d", recordRegions)
 	}
 	signed := []struct {
 		label string
@@ -776,7 +1025,7 @@ func TestObjectLimitsMatchSpec(t *testing.T) {
 	}
 	for _, s := range signed {
 		found := false
-		for line := range strings.SplitSeq(spec, "\n") {
+		for line := range strings.SplitSeq(groups, "\n") {
 			if strings.Contains(line, s.label) && strings.Contains(line, thousands(int64(s.value))) {
 				found = true
 			}
@@ -787,8 +1036,11 @@ func TestObjectLimitsMatchSpec(t *testing.T) {
 	}
 }
 
-// FuzzParseObject feeds any bytes of any kind to parseObject. It must not panic; a refusal must
-// carry a code; an accepted object must split into a body and a signature that join back to the input.
+// FuzzParseObject feeds any bytes of any kind to parseObject. It must not panic. A refusal must
+// carry a non-empty code. An accepted object keeps its input, splits into a body and a signature
+// that join back to it, and has the digest of its labelled body. An accepted base encodes back to
+// exactly its body. Each vector has three seeds: the object, a truncated copy and a copy with one
+// changed byte.
 func FuzzParseObject(f *testing.F) {
 	seeds := []struct {
 		kind   ObjectKind
@@ -802,35 +1054,39 @@ func FuzzParseObject(f *testing.F) {
 		{ObjectDeviceRecord, networkDocument, "device-record-signature"},
 	}
 	for _, s := range seeds {
-		doc, err := s.doc()
-		if err != nil {
-			f.Fatal(err)
-		}
-		for _, v := range doc.Vectors {
-			if v.Name != s.vector {
-				continue
-			}
-			raw, err := hex.DecodeString(v.Output)
-			if err != nil {
-				f.Fatal(err)
-			}
-			f.Add(uint8(s.kind), raw)
-		}
+		raw := signedBytes(f, s.doc, s.vector)
+		f.Add(uint8(s.kind), raw)
+		f.Add(uint8(s.kind), raw[:len(raw)/2])
+		changed := slices.Clone(raw)
+		changed[len(changed)/3] ^= 0x01
+		f.Add(uint8(s.kind), changed)
 	}
 	f.Fuzz(func(t *testing.T, kind uint8, raw []byte) {
 		o, err := parseObject(ObjectKind(kind), raw)
 		if err != nil {
 			var e *Error
-			if !errors.As(err, &e) {
+			if !errors.As(err, &e) || e.Code == "" {
 				t.Fatalf("refusal without a code: %v", err)
 			}
 			return
+		}
+		if !bytes.Equal(o.raw, raw) {
+			t.Fatal("the object does not keep its input")
 		}
 		if !bytes.Equal(slices.Concat(o.body, o.signature), raw) {
 			t.Fatal("body and signature do not join back to the input")
 		}
 		if o.digest != objectDigest(kindLabel(o.kind), o.body) {
 			t.Fatal("digest is not that of the labelled body")
+		}
+		if o.kind == ObjectBase {
+			again, err := o.base.encode()
+			if err != nil {
+				t.Fatalf("encode of an accepted base: %v", err)
+			}
+			if !bytes.Equal(again, o.body) {
+				t.Fatal("encode of an accepted base differs from its body")
+			}
 		}
 	})
 }

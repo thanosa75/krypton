@@ -533,25 +533,31 @@ var listCasesOnce = sync.OnceValues(func() (map[string]listCase, error) {
 	return out, nil
 })
 
-// invalidListNames are the cases of groups.json that the member list must refuse with their rule.
-var invalidListNames = []string{
-	"base-of-another-group",
-	"base-signed-with-another-key",
-	"base-key-number-over-limit",
-	"base-vault-key-number-over-limit",
-	"base-without-the-admin",
-	"base-lists-a-removed-device",
-	"base-with-a-lower-version",
-	"base-with-the-same-version-and-higher-digest",
-	"addition-of-a-removed-device",
-	"addition-by-an-unknown-signer",
-	"addition-by-a-removed-device",
-	"addition-by-a-removed-device-with-a-lower-digest",
-	"addition-for-another-person",
-	"two-additions-for-one-device",
-	"update-with-an-old-counter",
-	"base-under-the-old-key-after-handover",
-	"base-after-recovery-with-a-low-key-number",
+// invalidListForms are the cases of groups.json that the member list must refuse with their
+// rule, and whether the rule closes (section 14): true gives an error, false a Refusal.
+// "closes" rules are returned as an error and nothing is applied; "ignored" and "reported" rules
+// are a Refusal. The effect of a removed device in a base closes; the same rule for an addition is ignored.
+var invalidListForms = []struct {
+	name   string
+	closes bool
+}{
+	{"base-of-another-group", true},
+	{"base-signed-with-another-key", true},
+	{"base-key-number-over-limit", true},
+	{"base-vault-key-number-over-limit", true},
+	{"base-without-the-admin", true},
+	{"base-lists-a-removed-device", true},
+	{"base-after-recovery-with-a-low-key-number", true},
+	{"base-with-a-lower-version", false},
+	{"base-with-the-same-version-and-higher-digest", false},
+	{"base-under-the-old-key-after-handover", false},
+	{"addition-of-a-removed-device", false},
+	{"addition-by-an-unknown-signer", false},
+	{"addition-by-a-removed-device", false},
+	{"addition-by-a-removed-device-with-a-lower-digest", false},
+	{"addition-for-another-person", false},
+	{"two-additions-for-one-device", false},
+	{"update-with-an-old-counter", false},
 }
 
 // listKindOf returns the kind of the object that an input names.
@@ -572,9 +578,10 @@ func listKindOf(t testing.TB, name string) ObjectKind {
 }
 
 // checkInvalidCase runs a case: the link inputs give the chain, the inputs that are not
-// next_* are merged first, and the next_* inputs in a second call. The case passes when the
-// rule is the code of an error or of a refusal of either call (M-1 to M-8).
-func checkInvalidCase(t *testing.T, c listCase) {
+// next_* are merged first, and the next_* inputs in a second call. A closing rule must be
+// the code of the error of a call, and an ignored or reported rule must be the code of a
+// Refusal and no error (M-1 to M-8, section 14).
+func checkInvalidCase(t *testing.T, c listCase, closes bool) {
 	t.Helper()
 	var (
 		group    [identifierLength]byte
@@ -602,7 +609,8 @@ func checkInvalidCase(t *testing.T, c listCase) {
 		t.Fatal("the case has no link_create")
 	}
 	s := newListState(group, last.digest, *last.link)
-	got := map[Code]bool{}
+	var closed Code
+	refused := map[Code]bool{}
 	for _, objs := range [][]*signedObject{held, next} {
 		if len(objs) == 0 {
 			continue
@@ -613,31 +621,38 @@ func checkInvalidCase(t *testing.T, c listCase) {
 			if !errors.As(err, &e) {
 				t.Fatalf("merge: %v", err)
 			}
-			got[e.Code] = true
+			closed = e.Code
 			break
 		}
 		for _, r := range refusals {
-			got[r.Code] = true
+			refused[r.Code] = true
 		}
 		s = n
 	}
-	if !got[Code(c.Rule)] {
-		t.Errorf("rule %s: the member list gave %v", c.Rule, got)
+	rule := Code(c.Rule)
+	switch {
+	case closes && closed != rule:
+		t.Errorf("rule %s closes: the member list gave the error %q and refusals %v", c.Rule, closed, refused)
+	case !closes && closed != "":
+		t.Errorf("rule %s is ignored: the member list gave the error %q", c.Rule, closed)
+	case !closes && !refused[rule]:
+		t.Errorf("rule %s is ignored: the member list gave the refusals %v", c.Rule, refused)
 	}
 }
 
-// TestInvalidListVectors runs the 17 invalid cases of the member list of groups.json. A missing
-// case fails the test (M-1 to M-8).
+// TestInvalidListVectors runs the 17 invalid cases of the member list of groups.json. Each case
+// gives the code of its rule as an error when the rule closes, and as a Refusal otherwise, as
+// section 14 sets (M-1 to M-8). A missing case fails the test.
 func TestInvalidListVectors(t *testing.T) {
 	cases, err := listCasesOnce()
 	check(t, err)
-	for _, name := range invalidListNames {
-		c, ok := cases[name]
+	for _, form := range invalidListForms {
+		c, ok := cases[form.name]
 		if !ok {
-			t.Errorf("invalid case %s is missing from groups.json", name)
+			t.Errorf("invalid case %s is missing from groups.json", form.name)
 			continue
 		}
-		t.Run(name, func(t *testing.T) { checkInvalidCase(t, c) })
+		t.Run(form.name, func(t *testing.T) { checkInvalidCase(t, c, form.closes) })
 	}
 }
 
@@ -706,6 +721,11 @@ func TestAnyOrderGivesOneList(t *testing.T) {
 	if ref.list == nil {
 		t.Fatal("the reference list is nil")
 	}
+	// The version 3 base that wins by digest decides whether the watch is listed (objs[2] is version 3, A).
+	hasWatch := slices.ContainsFunc(ref.list.Devices, func(d Device) bool { return d.Name == "Watch" })
+	if hasWatch != (ref.base.digest == objs[2].digest) {
+		t.Errorf("the watch is listed = %v under the base with digest %x", hasWatch, ref.base.digest)
+	}
 
 	rng := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- fixed seed, a test needs repeatable orders
 	for i := 0; i < 1000; i++ {
@@ -741,13 +761,17 @@ func TestAnyOrderGivesOneList(t *testing.T) {
 }
 
 // orderObjects returns the objects of the order test: bases of versions 1 and 2, two bases of
-// version 3 of which one removes the phone, additions by both devices, updates of the phone with
-// the same counter, and records under two key numbers.
+// version 3 of which one removes the phone and the other adds a watch that only it lists, and
+// these additions: an effective one, a second one for the same device with other content, one by
+// an unknown signer, one by the removed phone, one for another person, and one by the watch.
+// It also has updates of the phone with the same counter, and records under two key numbers.
 func orderObjects(t testing.TB, f *listFixture) []*signedObject {
 	t.Helper()
 	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
 	v2 := f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry))
-	a := f.baseOf(3, 1, f.admin.entry, f.phone.entry)
+	watch, err := newListDevice("Watch", f.person1, 0x37)
+	check(t, err)
+	a := f.baseOf(3, 1, f.admin.entry, f.phone.entry, watch.entry)
 	a.groupName = "Family A"
 	b := f.baseOf(3, 1, f.admin.entry)
 	b.groupName = "Family B"
@@ -757,16 +781,29 @@ func orderObjects(t testing.TB, f *listFixture) []*signedObject {
 
 	tablet, err := newListDevice("Tablet", f.person1, 0x31)
 	check(t, err)
+	tabletAlt := tablet.entry
+	tabletAlt.name = "Tablet alternative"
 	other, err := newListDevice("Phone tablet", f.person2, 0x33)
 	check(t, err)
-	addTablet := f.addition(t, f.admin, tablet.entry)
-	addOther := f.addition(t, f.phone, other.entry)
+	stranger, err := newListDevice("Stranger", f.person1, 0x51)
+	check(t, err)
+	guest, err := newListDevice("Guest", f.person1, 0x53)
+	check(t, err)
+	helper, err := newListDevice("Watch helper", f.person1, 0x39)
+	check(t, err)
+	foreign, err := newListDevice("Foreign", f.person2, 0x35)
+	check(t, err)
 
 	addrs := []netip.AddrPort{addrPort(t, "2001:db8::1", 443)}
 	addrs2 := []netip.AddrPort{addrPort(t, "2001:db8::9", 8443)}
 	return []*signedObject{
 		v1, v2, v3a, v3b,
-		addTablet, addOther,
+		f.addition(t, f.admin, tablet.entry),
+		f.addition(t, f.admin, tabletAlt),
+		f.addition(t, f.phone, other.entry),
+		f.addition(t, stranger, guest.entry),
+		f.addition(t, f.admin, foreign.entry),
+		f.addition(t, watch, helper.entry),
 		f.update(t, f.admin, 1, pattern(0x94, networkKeyLength), 1),
 		f.update(t, f.phone, 1, pattern(0x95, networkKeyLength), 1),
 		f.update(t, f.phone, 2, pattern(0x96, networkKeyLength), 4),
@@ -788,10 +825,13 @@ func TestRepeatedAndOlderChanges(t *testing.T) {
 	u2 := f.update(t, f.phone, 2, pattern(0x96, networkKeyLength), 4)
 	s1 := mergeAll(t, f.state(), []*signedObject{v2, u2})
 
-	again, refusals, err := s1.merge([]*signedObject{v2, u2})
+	again, refusals, err := s1.merge([]*signedObject{v1, v2, u1, u2})
 	check(t, err)
-	if len(refusals) != 0 || !reflect.DeepEqual(again.list, s1.list) {
-		t.Errorf("a repeated object gave refusals %v or another list", refusals)
+	if want := []Refusal{{Code: OlderVersion, Kind: ObjectBase, Digest: v1.digest}, {Code: OldCounter, Kind: ObjectUpdate, Digest: u1.digest}}; !slices.Equal(refusals, want) {
+		t.Errorf("everything again gave refusals %v, want %v", refusals, want)
+	}
+	if !reflect.DeepEqual(again.list, s1.list) || !sameChanges(again, s1) {
+		t.Error("the same objects again changed the list or the kept changes")
 	}
 
 	older, refusals, err := s1.merge([]*signedObject{v1})
@@ -799,8 +839,8 @@ func TestRepeatedAndOlderChanges(t *testing.T) {
 	if want := []Refusal{{Code: OlderVersion, Kind: ObjectBase, Digest: v1.digest}}; !slices.Equal(refusals, want) {
 		t.Errorf("older base refusals = %v, want %v", refusals, want)
 	}
-	if !reflect.DeepEqual(older.list, s1.list) {
-		t.Error("an older base changed the list")
+	if !reflect.DeepEqual(older.list, s1.list) || !sameChanges(older, s1) {
+		t.Error("an older base changed the list or the kept changes")
 	}
 
 	older, refusals, err = s1.merge([]*signedObject{u1})
@@ -808,9 +848,22 @@ func TestRepeatedAndOlderChanges(t *testing.T) {
 	if want := []Refusal{{Code: OldCounter, Kind: ObjectUpdate, Digest: u1.digest}}; !slices.Equal(refusals, want) {
 		t.Errorf("older update refusals = %v, want %v", refusals, want)
 	}
-	if !reflect.DeepEqual(older.list, s1.list) {
-		t.Error("an older update changed the list")
+	if !reflect.DeepEqual(older.list, s1.list) || !sameChanges(older, s1) {
+		t.Error("an older update changed the list or the kept changes")
 	}
+}
+
+// sameChanges reports whether two states keep the same objects, byte for byte, in the same order.
+func sameChanges(a, b *listState) bool {
+	if len(a.changes) != len(b.changes) {
+		return false
+	}
+	for i := range a.changes {
+		if !bytes.Equal(a.changes[i].raw, b.changes[i].raw) {
+			return false
+		}
+	}
+	return true
 }
 
 // TestSameVersionIsReported: two bases of one version give one SAME_VERSION_LOST, for the
@@ -907,7 +960,8 @@ func TestSixtyFourDevicesRefuseAnother(t *testing.T) {
 }
 
 // TestKeptAsideIsCapped: 257 additions from a signer that is in no base keep the 256 lowest
-// digests and refuse the highest. Once the signer is in a base, the kept ones are BAD_SIGNATURE (M-9).
+// digests and refuse the highest, in one call and in split calls, in any order (M-9, M-10).
+// Once the signer is in a base, the kept ones are BAD_SIGNATURE (M-8).
 func TestKeptAsideIsCapped(t *testing.T) {
 	f := fixtures(t)
 	signer := fillerDevice(1000, f.person1)
@@ -921,26 +975,36 @@ func TestKeptAsideIsCapped(t *testing.T) {
 		check(t, err)
 		adds = append(adds, o)
 	}
-
-	next, refusals, err := f.state().merge(adds)
-	check(t, err)
 	sorted := slices.Clone(adds)
 	slices.SortFunc(sorted, byDigest)
-	if len(next.changes) != maxKeptAside {
-		t.Fatalf("%d objects kept aside, want %d", len(next.changes), maxKeptAside)
-	}
-	for i, o := range next.changes {
-		if o.digest != sorted[i].digest {
-			t.Fatalf("kept object %d is not among the lowest digests", i)
+	highest := sorted[len(sorted)-1]
+
+	rng := rand.New(rand.NewPCG(5, 6)) // #nosec G404 -- fixed seed, a test needs repeatable orders
+	for i := 0; i < 5; i++ {
+		order := slices.Clone(adds)
+		rng.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] }) // #nosec G404 -- fixed seed, a test needs repeatable orders
+		cut := rng.IntN(len(order))
+		s, first, err := f.state().merge(order[:cut])
+		check(t, err)
+		next, second, err := s.merge(order[cut:])
+		check(t, err)
+		if len(next.changes) != maxKeptAside {
+			t.Fatalf("order %d: %d objects kept aside, want %d", i, len(next.changes), maxKeptAside)
+		}
+		for k, o := range next.changes {
+			if o.digest != sorted[k].digest {
+				t.Fatalf("order %d: kept object %d is not among the lowest digests", i, k)
+			}
+		}
+		refusals := append(first, second...)
+		if !slices.Contains(refusals, Refusal{Code: UnknownSigner, Kind: ObjectAddition, Digest: highest.digest}) {
+			t.Errorf("order %d: the highest digest is not refused as UNKNOWN_SIGNER", i)
 		}
 	}
-	highest := sorted[len(sorted)-1]
-	if !slices.Contains(refusals, Refusal{Code: UnknownSigner, Kind: ObjectAddition, Digest: highest.digest}) {
-		t.Error("the highest digest is not refused as UNKNOWN_SIGNER")
-	}
 
+	next := mergeAll(t, f.state(), adds)
 	withSigner := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry, signer))
-	_, refusals, err = next.merge([]*signedObject{withSigner})
+	_, refusals, err := next.merge([]*signedObject{withSigner})
 	check(t, err)
 	bad := 0
 	for _, r := range refusals {
@@ -984,5 +1048,191 @@ func TestCloneIsIndependent(t *testing.T) {
 	}
 	if reflect.DeepEqual(c, l) {
 		t.Error("the clone did not change")
+	}
+}
+
+// mergeOneByOne merges the objects, one call each, and returns the last state and every refusal.
+func mergeOneByOne(t testing.TB, s *listState, objs []*signedObject) (*listState, []Refusal) {
+	t.Helper()
+	var all []Refusal
+	for _, o := range objs {
+		next, refusals, err := s.merge([]*signedObject{o})
+		check(t, err)
+		all = append(all, refusals...)
+		s = next
+	}
+	return s, all
+}
+
+// resigned returns the object with the body of o, signed with key. Its digest is the same as that of o.
+func resigned(t testing.TB, o *signedObject, key *mldsa.PrivateKey) *signedObject {
+	t.Helper()
+	raw, err := signObject(key, kindLabel(o.kind), o.body)
+	check(t, err)
+	c, err := parseObject(o.kind, raw)
+	check(t, err)
+	return c
+}
+
+// TestForgedCopyDoesNotHideGenuineCopy: a copy with a bad signature and a genuine copy with the
+// same body (same digest) arrive first while the signer is unknown, so both are kept aside. Once
+// the base brings the signer, the genuine copy takes effect in both orders, the list is the one of
+// the genuine copy alone, and a call that holds the base and both copies is no error (M-8, M-10).
+// It runs for an addition, a device update and a device record.
+func TestForgedCopyDoesNotHideGenuineCopy(t *testing.T) {
+	f := fixtures(t)
+	tablet, err := newListDevice("Tablet", f.person1, 0x31)
+	check(t, err)
+	key := pattern(0x91, networkKeyLength)
+	addrs := []netip.AddrPort{addrPort(t, "2001:db8::1", 443)}
+	base := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+
+	addition := f.addition(t, f.admin, tablet.entry)
+	update := f.update(t, f.phone, 1, key, 4)
+	record := f.record(t, f.phone, 1, 1, key, []uint16{4}, addrs)
+	cases := []struct {
+		name            string
+		genuine, forged *signedObject
+	}{
+		{"addition", addition, resigned(t, addition, f.phone.record)},
+		{"update", update, resigned(t, update, f.admin.transport)},
+		{"record", record, resigned(t, record, f.admin.transport)},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if bytes.Equal(c.forged.signature, c.genuine.signature) || c.forged.digest != c.genuine.digest {
+				t.Fatal("the forged copy must differ in its signature only")
+			}
+			ref := mergeAll(t, f.state(), []*signedObject{base, c.genuine}).list
+			if ref == nil {
+				t.Fatal("the reference list is nil")
+			}
+			for _, order := range [][]*signedObject{{c.forged, c.genuine}, {c.genuine, c.forged}} {
+				// The copies come first, while the signer is unknown, each in its own call.
+				s, _ := mergeOneByOne(t, f.state(), order)
+				s = mergeAll(t, s, []*signedObject{base})
+				if !reflect.DeepEqual(s.list, ref) {
+					t.Error("separate calls: the list differs from the one of the genuine copy")
+				}
+				// The base and both copies in one call.
+				one := mergeAll(t, f.state(), append([]*signedObject{base}, order...))
+				if !reflect.DeepEqual(one.list, ref) {
+					t.Error("one call: the list differs from the one of the genuine copy")
+				}
+			}
+		})
+	}
+}
+
+// TestRecordsOfTheHighestSequenceWin: of two records of one device and key number, the higher
+// sequence gives the addresses, and the lower one is refused as OLD_COUNTER, in one call and
+// one at a time, in both orders (M-7, N-15).
+func TestRecordsOfTheHighestSequenceWin(t *testing.T) {
+	f := fixtures(t)
+	base := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+	oldAddrs := []netip.AddrPort{addrPort(t, "2001:db8::1", 443)}
+	newAddrs := []netip.AddrPort{addrPort(t, "2001:db8::2", 8443)}
+	first := f.record(t, f.phone, 1, 1, pattern(0x9b, networkKeyLength), []uint16{4}, oldAddrs)
+	second := f.record(t, f.phone, 1, 2, pattern(0x9c, networkKeyLength), []uint16{1}, newAddrs)
+	want := Refusal{Code: OldCounter, Kind: ObjectDeviceRecord, Digest: first.digest}
+
+	for _, order := range [][]*signedObject{{base, first, second}, {base, second, first}} {
+		whole, refusals, err := f.state().merge(order)
+		check(t, err)
+		if !slices.Contains(refusals, want) {
+			t.Errorf("one call: refusals %v do not hold the old record", refusals)
+		}
+		if d := deviceIn(t, whole.list, f.phone.entry.id); !slices.Equal(d.Addresses, newAddrs) {
+			t.Errorf("one call: the phone has addresses %v, want those of sequence 2", d.Addresses)
+		}
+
+		one, refusals := mergeOneByOne(t, f.state(), order)
+		if !slices.Contains(refusals, want) {
+			t.Errorf("one at a time: refusals %v do not hold the old record", refusals)
+		}
+		if d := deviceIn(t, one.list, f.phone.entry.id); !slices.Equal(d.Addresses, newAddrs) {
+			t.Errorf("one at a time: the phone has addresses %v, want those of sequence 2", d.Addresses)
+		}
+	}
+}
+
+// TestRecordsWithTheSameSequenceLowerDigestWins: two records of one device, key number and
+// sequence with other content: the lower digest counts, in both orders, and the other is
+// refused as OLD_COUNTER (M-7, N-15).
+func TestRecordsWithTheSameSequenceLowerDigestWins(t *testing.T) {
+	f := fixtures(t)
+	base := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+	addrsA := []netip.AddrPort{addrPort(t, "2001:db8::a", 443)}
+	addrsB := []netip.AddrPort{addrPort(t, "2001:db8::b", 443)}
+	a := f.record(t, f.phone, 1, 1, pattern(0x9d, networkKeyLength), []uint16{4}, addrsA)
+	b := f.record(t, f.phone, 1, 1, pattern(0x9e, networkKeyLength), []uint16{1}, addrsB)
+	loser, winnerAddrs := b, addrsA // a has the lower digest unless b has
+	if bytes.Compare(b.digest[:], a.digest[:]) < 0 {
+		loser, winnerAddrs = a, addrsB
+	}
+	want := Refusal{Code: OldCounter, Kind: ObjectDeviceRecord, Digest: loser.digest}
+
+	for _, order := range [][]*signedObject{{base, a, b}, {base, b, a}} {
+		whole, refusals, err := f.state().merge(order)
+		check(t, err)
+		if !slices.Contains(refusals, want) {
+			t.Errorf("one call: refusals %v do not hold the record with the higher digest", refusals)
+		}
+		if d := deviceIn(t, whole.list, f.phone.entry.id); !slices.Equal(d.Addresses, winnerAddrs) {
+			t.Errorf("one call: addresses %v, want those of the lower digest", d.Addresses)
+		}
+
+		one, refusals := mergeOneByOne(t, f.state(), order)
+		if !slices.Contains(refusals, want) {
+			t.Errorf("one at a time: refusals %v do not hold the record with the higher digest", refusals)
+		}
+		if d := deviceIn(t, one.list, f.phone.entry.id); !slices.Equal(d.Addresses, winnerAddrs) {
+			t.Errorf("one at a time: addresses %v, want those of the lower digest", d.Addresses)
+		}
+	}
+}
+
+// TestRecordOfAnotherKeyNumberWaitsForItsBase: a record with a key number other than the base's is
+// WRONG_KEY_NUMBER, is not shown, and is applied when a base with that key number is in force (M-7, N-17).
+func TestRecordOfAnotherKeyNumberWaitsForItsBase(t *testing.T) {
+	f := fixtures(t)
+	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+	addrs := []netip.AddrPort{addrPort(t, "2001:db8::1", 443)}
+	rec := f.record(t, f.phone, 2, 1, pattern(0x9f, networkKeyLength), []uint16{4}, addrs)
+
+	s1, refusals, err := f.state().merge([]*signedObject{v1, rec})
+	check(t, err)
+	if want := []Refusal{{Code: WrongKeyNumber, Kind: ObjectDeviceRecord, Digest: rec.digest}}; !slices.Equal(refusals, want) {
+		t.Fatalf("refusals = %v, want %v", refusals, want)
+	}
+	if d := deviceIn(t, s1.list, f.phone.entry.id); d.Addresses != nil || d.NetworkKey != nil {
+		t.Errorf("the record of key number 2 is shown under key number 1: %+v", d)
+	}
+	if !slices.Contains(s1.changes, rec) {
+		t.Error("the record of key number 2 is not kept for a later base")
+	}
+
+	v2 := f.sealBase(t, f.baseOf(2, 2, f.admin.entry, f.phone.entry))
+	s2, refusals, err := s1.merge([]*signedObject{v2})
+	check(t, err)
+	if want := []Refusal{{Code: OlderVersion, Kind: ObjectBase, Digest: v1.digest}}; !slices.Equal(refusals, want) {
+		t.Errorf("refusals = %v, want %v", refusals, want)
+	}
+	d := deviceIn(t, s2.list, f.phone.entry.id)
+	if !slices.Equal(d.Addresses, addrs) || !bytes.Equal(d.NetworkKey, pattern(0x9f, networkKeyLength)) {
+		t.Errorf("under key number 2 the phone has addresses %v, want those of the record", d.Addresses)
+	}
+}
+
+// TestLinkIsNotMerged: a link given to merge is CodeInvalidArgument, and nothing is applied (M-12).
+func TestLinkIsNotMerged(t *testing.T) {
+	f := fixtures(t)
+	link, err := parseObject(ObjectLink, vectorOf(t, groupsDocument, "link-create").output(t))
+	check(t, err)
+	next, refusals, err := f.state().merge([]*signedObject{link})
+	wantRefusal(t, err, CodeInvalidArgument)
+	if next != nil || refusals != nil {
+		t.Error("a refused merge returned a state or refusals")
 	}
 }

@@ -1007,7 +1007,12 @@ func TestWrongKit(t *testing.T) {
 func TestDamagedGroup(t *testing.T) {
 	ctx := t.Context()
 	intact := newMemoryStore()
-	newScenarioGroup(t, intact)
+	// The intact group holds a stored changes item, an addition of a further device, so that the damage
+	// cases below reach the changes item too.
+	f := fixtures(t)
+	laptop, err := newListDevice("Laptop 2", f.person1, 0x31)
+	check(t, err)
+	mustApply(t, newScenarioGroup(t, intact), asObject(f.addition(t, f.admin, laptop.entry)))
 	if _, err := LoadGroup(ctx, intact); err != nil {
 		t.Fatalf("intact group: %v", err)
 	}
@@ -1016,6 +1021,7 @@ func TestDamagedGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessionName := nameOf(KeySessionPart, false, 1)
+	otherChanges := otherGroupChanges(t)
 
 	tests := []struct {
 		name   string
@@ -1052,6 +1058,15 @@ func TestDamagedGroup(t *testing.T) {
 		}, CodeKeyMismatch, nil},
 		{"record signing public half removed", func(s, f *memoryStore) { s.remove(nameOf(KeyRecordSigning, true, 1)) }, CodeKeyMissing, nil},
 		{"receiving 2 seed removed", func(s, f *memoryStore) { s.remove(nameOf(KeyReceiving2, false, 1)) }, CodeKeyMissing, nil},
+		{"changes flipped", func(s, f *memoryStore) {
+			c := s.raw(changesName)
+			s.set(changesName, flipByte(c, len(c)-1))
+		}, CodeKeyMismatch, nil},
+		{"changes cut", func(s, f *memoryStore) {
+			c := s.raw(changesName)
+			s.set(changesName, c[:len(c)-1])
+		}, CodeKeyMismatch, nil},
+		{"changes of another group", func(s, f *memoryStore) { s.set(changesName, otherChanges) }, CodeKeyMismatch, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

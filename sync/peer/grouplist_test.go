@@ -9,7 +9,10 @@ package peer
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"net/netip"
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -174,10 +177,11 @@ func TestOlderBaseIsRefusedWithoutWrite(t *testing.T) {
 	}
 }
 
-// TestApplyParseErrorChangesNothing checks L-1 and L-2: a damaged object is parsed before anything is compared,
-// and its parse error is returned at once. The valid object of the same call is not taken, and neither the
-// store nor the list in memory changes.
-func TestApplyParseErrorChangesNothing(t *testing.T) {
+// TestDamagedListLeavesStoreUnchanged checks criterion 6 and L-1, L-2: a damaged, cut or oversized base or
+// addition is refused in the same call as a valid update. A cut or oversized object is refused by the parser
+// (L-1), a damaged one by merge (L-2, BadSignature). Either way the store, the list in memory and the number
+// of Replace calls do not change.
+func TestDamagedListLeavesStoreUnchanged(t *testing.T) {
 	ctx := t.Context()
 	store, g, f := scenarioWith(t)
 	laptop, err := newListDevice("Laptop 2", f.person1, 0x31)
@@ -185,6 +189,7 @@ func TestApplyParseErrorChangesNothing(t *testing.T) {
 	valid := asObject(f.update(t, f.admin, 1, richNetworkKey(), 1))
 	addRaw := f.addition(t, f.admin, laptop.entry).raw
 	baseRaw := f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry)).raw
+	last := func(b []byte) int { return len(b) - 1 }
 
 	tests := []struct {
 		name string
@@ -193,8 +198,10 @@ func TestApplyParseErrorChangesNothing(t *testing.T) {
 	}{
 		{"addition cut", SignedObject{Kind: ObjectAddition, Bytes: addRaw[:len(addRaw)-1]}, MalformedObject},
 		{"addition too large", SignedObject{Kind: ObjectAddition, Bytes: make([]byte, maxAdditionSigned+1)}, LimitExceeded},
+		{"addition damaged", SignedObject{Kind: ObjectAddition, Bytes: flipByte(addRaw, last(addRaw))}, BadSignature},
 		{"base cut", SignedObject{Kind: ObjectBase, Bytes: baseRaw[:len(baseRaw)-1]}, MalformedObject},
 		{"base too large", SignedObject{Kind: ObjectBase, Bytes: make([]byte, maxBaseSigned+1)}, LimitExceeded},
+		{"base damaged", SignedObject{Kind: ObjectBase, Bytes: flipByte(baseRaw, last(baseRaw))}, BadSignature},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,23 +225,116 @@ func TestApplyParseErrorChangesNothing(t *testing.T) {
 	}
 }
 
-// TestApplyKeysMissing checks L-3: a base with another group key number is not opened here. It gives
-// KEYS_MISSING and changes nothing.
+// TestApplyKeysMissing checks L-3: a base with another group key number, or with another key check, is not
+// opened here. It gives KEYS_MISSING and changes nothing.
 func TestApplyKeysMissing(t *testing.T) {
-	store, g, f := scenarioWith(t)
-	base := f.sealBase(t, f.baseOf(2, 2, f.admin.entry, f.phone.entry)).raw
-	before := groupSnapshot(store)
-	baseBefore := g.SignedBase()
-	_, err := g.Apply(t.Context(), []SignedObject{{Kind: ObjectBase, Bytes: base}})
-	if codeOf(err) != KeysMissing {
-		t.Fatalf("error %v, want %s", err, KeysMissing)
+	f := fixtures(t)
+	otherCheck := f.baseOf(2, 1, f.admin.entry, f.phone.entry)
+	otherCheck.head.keyCheck = flipByte(f.check, 0)
+	tests := map[string]baseBody{
+		"key number": f.baseOf(2, 2, f.admin.entry, f.phone.entry),
+		"key check":  otherCheck,
 	}
-	if !sameSnapshot(before, groupSnapshot(store)) {
-		t.Fatal("the store changed")
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			store, g, _ := scenarioWith(t)
+			base := f.sealBase(t, body).raw
+			before := groupSnapshot(store)
+			baseBefore := g.SignedBase()
+			_, err := g.Apply(t.Context(), []SignedObject{{Kind: ObjectBase, Bytes: base}})
+			if codeOf(err) != KeysMissing {
+				t.Fatalf("error %v, want %s", err, KeysMissing)
+			}
+			if !sameSnapshot(before, groupSnapshot(store)) {
+				t.Fatal("the store changed")
+			}
+			if !bytes.Equal(g.SignedBase(), baseBefore) {
+				t.Fatal("the base in force changed")
+			}
+		})
 	}
-	if !bytes.Equal(g.SignedBase(), baseBefore) {
-		t.Fatal("the base in force changed")
+}
+
+// TestMembersIsACopy checks L-6: Members returns a deep copy of the list in force, so that a change to the copy
+// does not reach the list, and it gives nil for a nil or zero Group.
+func TestMembersIsACopy(t *testing.T) {
+	var nilGroup *Group
+	if nilGroup.Members() != nil || (&Group{}).Members() != nil {
+		t.Fatal("Members of a nil or zero Group is not nil")
 	}
+	_, g, _ := scenarioWith(t)
+	want := g.Members()
+	got := g.Members()
+	got.GroupName = "changed"
+	got.GroupSigningKey[0] ^= 0xff
+	got.RelayRegions[0] = 9
+	got.Devices[0].Name = "changed"
+	got.Devices[0].TransportKey[0] ^= 0xff
+	got.Devices[0].Addresses = append(got.Devices[0].Addresses, netip.AddrPort{})
+	if !reflect.DeepEqual(g.Members(), want) {
+		t.Fatal("a change to the copy from Members reached the list in force")
+	}
+}
+
+// TestApplyAndMembersConcurrent checks L-7: Apply and Members run in parallel on one Group with real objects.
+// Every Members call sees the list with one or two devices, never a partial one, and the end state has both.
+func TestApplyAndMembersConcurrent(t *testing.T) {
+	ctx := t.Context()
+	_, g, f := scenarioWith(t)
+	laptop, err := newListDevice("Laptop 2", f.person1, 0x31)
+	check(t, err)
+	objects := []SignedObject{
+		asObject(f.addition(t, f.admin, laptop.entry)),
+		asObject(f.update(t, f.admin, 1, richNetworkKey(), 1)),
+	}
+
+	errs := make(chan error, 5)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 5 {
+			if _, err := g.Apply(ctx, objects); err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				if n := len(g.Members().Devices); n != 1 && n != 2 {
+					errs <- fmt.Errorf("Members has %d devices", n)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if n := len(g.Members().Devices); n != 2 {
+		t.Fatalf("after Apply the list has %d devices, want 2", n)
+	}
+}
+
+// otherGroupChanges returns a stored changes item that holds an addition of another group, signed with the
+// record-signing key of the admin. LoadGroup refuses it, because its group is not the one of the base.
+func otherGroupChanges(t testing.TB) []byte {
+	t.Helper()
+	f := fixtures(t)
+	laptop, err := newListDevice("Laptop 2", f.person1, 0x31)
+	check(t, err)
+	other := [identifierLength]byte(pattern(0x5e, identifierLength))
+	body, err := encodeAddition(other, f.admin.entry.id, laptop.entry)
+	check(t, err)
+	o, err := seal(ObjectAddition, f.admin.record, body)
+	check(t, err)
+	return encodedChanges(t, o)
 }
 
 // TestApplyStoreFailureKeepsList checks L-5: when the Replace fails, Apply gives CodeStoreFailed and the list
@@ -280,7 +380,7 @@ func TestApplyWhileLocked(t *testing.T) {
 	}
 }
 
-// TestSameVersionBasesConvergeOnOneBase checks M-12 through Apply: two bases of the same version are
+// TestSameVersionBasesConvergeOnOneBase checks M-3 through Apply: two bases of the same version are
 // held by two devices in opposite orders. Both give the base with the lower digest, and each refuses the
 // other with SAME_VERSION_LOST, named by the digest of the loser.
 func TestSameVersionBasesConvergeOnOneBase(t *testing.T) {
@@ -359,6 +459,7 @@ func TestDamagedStoredChangesRefused(t *testing.T) {
 		{"last byte cut", changes[:len(changes)-1], CodeKeyMismatch},
 		{"signature flipped", flipByte(changes, len(changes)-1), CodeKeyMismatch},
 		{"empty", []byte{}, CodeKeyMismatch},
+		{"addition of another group", otherGroupChanges(t), CodeKeyMismatch},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
