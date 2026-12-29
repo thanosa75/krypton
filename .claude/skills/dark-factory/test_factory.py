@@ -75,6 +75,7 @@ elif me == "gh":
         origin = W / "origin.git"; tip = lambda b: subprocess.run(["git", "-C", origin, "rev-parse", b], text=True, capture_output=True, check=True).stdout.strip()
         opt = lambda k: a[a.index(k) + 1]
         if a[:3] == ["api", "-X", "DELETE"]:
+            if bump("delete") == 1: sys.exit("HTTP 502")
             branch = a[3].split("/git/refs/heads/")[1]; assert any(p["head"] == branch and p["state"] == "MERGED" for p in prs)
             subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/heads/" + branch], check=True)
         elif a[:2] == ["issue", "view"]: print(json.dumps({"state": "CLOSED" if a[2] in world["closed"] else "OPEN"}))
@@ -383,7 +384,7 @@ class EndToEnd(unittest.TestCase):
         s = self.until(lambda: (x := self.flow())["stall"] and x)
         self.assertEqual({t: r["state"] for t, r in s["rows"].items()}, {"KR-001": "done", "KR-004": "done", "KR-007": "done", "KR-008": "manual", "KR-009": "blocked"})
         nudges = self.until(lambda: (n := (self.w / "nudges.log").read_text()).count("NOTHING CAN START") and n)
-        self.assertEqual(nudges.count("MERGED"), 1, "only the ticket that a person must check")
+        self.assertEqual(nudges.count("MERGED"), 1, nudges)
         calls = (self.w / "calls.log").read_text()
         self.assertIn("comment on 8:", calls)
         self.assertNotIn("Mac, @someone", calls)
