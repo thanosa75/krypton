@@ -114,7 +114,7 @@ The last two fields are the public half of the recovery key (G-06).
 | `relay regions`, a list of at most 16, each 2 bytes | 2 + 2 per region |
 | `people`, a list of at most 64, key = person: `person` 16, `name`, a text of 0 to 200 bytes | 16 + 2 + 0 to 200 each |
 | `device entries`, a list of 1 to 64, key = device identifier (section 3.2) | 6,386 plus name each |
-| `shared vaults`, a list of at most 64, key = vault identifier: `vault` 16, `vault key number` 4 (from 1), `key pending` 1 (0 or 1), `access`, a list of at most 64, key = person: `person` 16, `role` 1 (1 reader, 2 editor) | 21 + 17 per access entry |
+| `shared vaults`, a list of at most 64, key = vault identifier: `vault` 16, `vault key number` 4 (from 1), `key pending` 1 (0 or 1), `access`, a list of at most 64, key = person: `person` 16, `role` 1 (1 reader, 2 editor) | 23 + 17 per access entry |
 | `removed devices`, a list of at most 256, key = device identifier: `device identifier` 32, `person` 16, `record-signing public key` 1,952, `last record number` 8 | 2,008 each |
 | `vault cut-offs`, a list of at most 512, key = the first three fields: `vault` 16, `device identifier` 32, `last record number` 8, `resume record number` 8 (0 means never; otherwise greater than the last record number) | 64 each |
 
@@ -154,9 +154,9 @@ Only the device itself can change its network key, relay region or contact addre
 
 **G-06 Recovery key.** The kit holds a 32-byte random recovery secret. `derive(secret, "recovery-signing-seed")` is the ML-DSA-65 seed of the recovery signing key. `derive(secret, "recovery-receiving-seed")` is the HPKE seed of the recovery receiving pair, the same pair type as the receiving pairs of devices. The receiving pair serves backups (KR-112). A device that holds only the public half can write a backup.
 
-**G-07 Kit and check.** On creation the secret is kept only wrapped under the master password until the check of the printed kit succeeds, and is then erased (SEC-V19). Q-32 allows the check to be postponed, and in that case the secret stays wrapped under the master password, and a PDF copy of the kit may be kept. The printed kit and the PDF are both copies of the kit. SEC-V19 limits the secret to paper after the check, and Q-32 allows a PDF copy, so the two texts conflict (open point 8 in section 20). This specification follows Q-32 for the postponed check and does not decide the PDF copy.
+**G-07 Kit and check.** On creation the secret is kept only wrapped under the master password until the check of the printed kit succeeds, and is then erased (SEC-V19). Q-32 allows the check to be postponed, and in that case the secret stays wrapped under the master password, and a PDF copy of the kit may be kept. The printed kit and the PDF are both copies of the kit. SEC-V19 limits the secret to paper after the check, and Q-32 allows a PDF copy, so the two texts conflict (open point 15 in section 20). This specification follows Q-32 for the postponed check and does not decide the PDF copy.
 
-**G-08 Replaced kit.** Replacing the kit is a recovery link. A recovery therefore gives a new group key (G-21). A handover keeps both recovery public keys and does not replace the kit (G-41).
+**G-08 Replaced kit.** Replacing the kit is a recovery link. A recovery therefore gives a new group key (G-21). A handover keeps both recovery public keys and does not replace the kit (G-04).
 
 ## 5 Order rules
 
@@ -208,11 +208,21 @@ The price: a genuine addition that the administrator did not know at the removal
 | Base | New base, version plus 1, without the devices | New base, version plus 1 | New base, version plus 1 |
 | Removed entry | One for each device, naming its last accepted record number (Q-27) | None | None |
 | Group key | New key, number plus 1 | Same key and number | Same key and number |
-| Vault keys | New keys of the shared vaults the devices could use | New key of that vault only | None, because a reader may read |
+| Vault keys | New keys of the shared vaults the devices could use. Personal vaults: see below | New key of that vault only | None, because a reader may read |
 | Cut-off | None | One for each device of the person | One for each device of the person |
 | Removal notice | One for each device | None, because the devices stay in the group | None, because the devices stay in the group |
 
 Device or person leaves the group: the administrator writes a new base without the devices, with a removed entry for each device, a new group key, new keys of the shared vaults the devices could use, and a removal notice for each device. The administrator cannot remove itself.
+
+Personal vaults after a removal (Q-40, SEC-V07): the administering device does not hold the key of another person's personal vault and does not replace it. Another device of the same person does so at its next sync, for each personal vault that the removed device could use:
+
+- The device has applied the base with the removed entry, and its group is open.
+- It makes a new vault key. The vault key number is the highest number it knows for that vault, plus 1.
+- It seals the new key for each other remaining device of that person, as key messages of signer kind 2 (G-31). It stores the new key and these messages in one transaction, then sends them.
+- A device that already holds a valid message with a new key made after that removal makes no further key.
+- The old key stays, wrapped, to read old entries (G-25). A device that holds the new key does not write under the old one.
+
+If the person has no other device in the list, the key is not replaced. A device removed by the base of a recovery counts as removed here too. Two devices of the person that sync at the same time can each make a key with the same number. This draft does not settle which one is used for writing (open point 12).
 
 Person loses access to one shared vault (Q-04, KR-039 criterion 1): the person is taken from the access list of the vault. For each device of that person in the evaluated list, the base gets a cut-off with the last accepted record number in the group's numbering. The vault gets a new key, and the group key and its number stay the same.
 
@@ -233,7 +243,7 @@ The removed device checks that the links connect to a link it holds, that the re
 
 The links hold public keys and identifiers but no secret key, no list and no name, so P-36 of [PEER_SPEC.md](PEER_SPEC.md) holds. A removed device that holds a newer list gives it to the receiver, which applies that list and then refuses the device.
 
-**G-20 Leave notice.** A leave notice changes nothing until the administrator signs the removal (Q-23, Q-38). The leaving device deletes its data at once (Q-23). It tries for 10 s to get a signed notice (Q-38). The administrator then confirms.
+**G-20 Leave notice.** A leave notice changes nothing until the administrator signs the removal (Q-23, Q-38). The leaving device deletes its data at once (Q-23). It tries for 10 s to send its signed leave notice to the group (Q-38). The administrator then confirms the removal.
 
 ## 7 Key change
 
@@ -245,7 +255,7 @@ A remaining device with an old group key gets an old-key session. Such a session
 
 **G-23 Keys missing.** A base whose key check differs from that of the session part a device holds is applied only when the session part and the group key for this device are there too. Otherwise the result is `KEYS_MISSING`, the new list is not applied and the old state stays. A device that already holds the session part and group key of that key check needs no new message, for example after a handover. A missing vault key does not block. The vault is shown as waiting (KR-121).
 
-A locked device follows P-55 of [PEER_SPEC.md](PEER_SPEC.md). When the group is opened, step 6 of the check order and the `key check` are tested again. If the test fails, the result is `KEY_CHECK_FAILED`, which refuses the key and is reported.
+A locked device follows P-55 of [PEER_SPEC.md](PEER_SPEC.md). When the group is opened, step 6 of P-55 and the `key check` are tested. If the test fails, the result is `KEY_CHECK_FAILED`, which refuses the key and is reported.
 
 **G-24 Old-key sessions and removed devices.** An old-key session carries 0x11 to 0x14 and, where Table 3 of [PEER_SPEC.md](PEER_SPEC.md) allows it, `REMOVAL_NOTICE` (0x10). Frames 0x15 and 0x16 are out of order in it. Table 3 of [PEER_SPEC.md](PEER_SPEC.md) lists the same session kind.
 
@@ -269,7 +279,7 @@ A device may be offline during several changes. The rules below say which key me
 
 **G-31 Obligation 4: personal keys.** Signer kind 2 is valid only when signer and recipient belong to the same person (a further device or a personal vault), for any link of the chain in force, while the signer is in the evaluated list and not removed. Otherwise the result is `UNKNOWN_SIGNER`, or `NO_ACCESS` for another person. A vault that is not in the base is personal and needs signer kind 2, else `NO_ACCESS`. For a shared vault, the recipient's person needs access in the base, else `NO_ACCESS`.
 
-A current session part, group key or vault key of signer kind 2 may therefore name an earlier link of the chain, and it serves for sessions and writing. The link rule of G-29 does not refuse it. G-28, G-30 and G-32 apply to both signer kinds.
+A current session part, group key or vault key of signer kind 2 may therefore name an earlier link of the chain, and it serves for sessions and writing. The link rule of G-29 does not refuse it. The new key of a personal vault after a removal is delivered in this way (G-17). G-28, G-30 and G-32 apply to both signer kinds.
 
 **G-32 Obligation 5: wrong number.** `WRONG_KEY_NUMBER` applies to a session part whose number is not the current one, and to a group key or shared vault key whose number is above that of the base.
 
@@ -538,6 +548,7 @@ Each row states what happens if the connection ends before the message is receiv
 | Handover step 7 (`CONFIRM`) | Both stored | Both stored | Next session |
 | List transaction | Nothing stored | Nothing partial | Session repeated |
 | Key change by the administrator | Base and messages sent together; holders keep the undelivered messages | Remaining devices get the messages | Any holder delivers them (G-37) |
+| New key of a personal vault after a removal (G-17) | The device has stored the key and its messages in one transaction, or nothing | The person's other remaining devices have the new key | The device repeats the step at its next sync if nothing was stored. Otherwise any holder delivers the messages (G-37) |
 | Undelivered key messages | Kept by every holder | Kept until the rules of G-37 drop them | Delivered by any holder |
 | First base of the new administrator, with re-wrapped keys | One transaction; nothing stored | One transaction; stored | Repeated in the next session |
 | Erasing old keys | Erasure interrupted | Erasure done | Repeated at the next check |
@@ -659,7 +670,7 @@ The items are those of section 9 of [SECURITY-BULLETIN.md](SECURITY-BULLETIN.md)
 9. **Q-41 and SEC-V17.** SEC-V17 names the administrator for the six-digit number of a further device. Q-41 names the member. This specification follows Q-41 as the assumption for further devices (G-56).
 10. **Names with no code in PEER_SPEC.** Except for the last three, the names of section 14 have no code in Table 10 of [PEER_SPEC.md](PEER_SPEC.md). A name with the effect `closes` is sent as code 7, `MALFORMED_MESSAGE`. `LIST_DIFFERS` closes the session with no `REFUSE` sent, because no message was malformed (G-49).
 11. **Older keys after a long absence.** KR-039 criterion 4 says that a device that was offline during two key changes receives only the list and its newest wrapped keys. KR-023 criterion 3 also names only the list and the new wrapped key. This specification sends the older group and vault keys as well, for reading only (G-30, G-35), because the device could otherwise not read entries written while it was offline. The owner decides whether the stories change.
-12. **Personal vault lost.** The key of a personal vault that only a removed or lost device held is lost for the others and shown as waiting (Q-40).
+12. **Personal vault keys.** The key of a personal vault that only a removed or lost device held is lost for the others and shown as waiting (Q-40). After a removal, two devices of the same person can also each make a new key with the same number before they meet (G-17). G-33 orders the messages for one recipient, so two recipients can prefer different keys. The removed device knows neither key. KR-025 decides on a rule that gives one key for writing.
 13. **Passing on undelivered messages.** The undelivered key messages are kept by every holder (G-37).
 14. **Time limit for a device that never returns (bulletin item 1).** Old keys stay until the device is removed (G-25). The owner decides whether a time limit is needed.
 15. **SEC-V19 and the PDF copy (bulletin item 7).** SEC-V19 limits the recovery secret to paper after the check. Q-32 allows a PDF copy. The owner decides which text holds.
@@ -679,7 +690,7 @@ The owner has not confirmed these. The sections name each one where it is used.
 - Q-25: a device outside the group uses the kit only with the backup file (G-45).
 - Q-26: the lower SHA-256 wins (G-10).
 - Q-27: records up to the last number named are accepted (G-17).
-- Q-40: a personal vault key is replaced by another device of the same person; if there is none, it is not replaced (G-38).
+- Q-40: a personal vault key is replaced by another device of the same person; if there is none, it is not replaced (G-17).
 - Q-41: a member confirms the number for a further device (G-56).
 - Numeric limits in this document are proposed. Among them: 64 devices, 64 people, 256 removed devices, 512 cut-offs, 100 bytes for a device name, 200 bytes for a group name, 1,024 bytes for contact, 10 minutes for an invitation, 60 s for silence and 10 s for a session to start.
 
@@ -713,7 +724,7 @@ Each line names what this specification gives to the story. Criteria that need o
 - KR-036 (six-digit number): the number, G-53 (criteria 1, 3 and 6). Commitment and opening, G-52, and `COMMITMENT_MISMATCH`, section 14 (criterion 2). No approval without the confirmation that the numbers match, G-53 (criterion 4). `NUMBERS_DIFFER`, G-53 (criterion 5).
 - KR-037 (further device of the same person): the same join steps and an addition by the member, G-56 (criterion 1). Acceptance by a third device without the administrator, G-13 (criterion 2). Group key and only the vault keys of that person, G-31 and G-56 (criterion 3). `OTHER_PERSON`, G-13; roles are only in the base, so a member cannot change one (criterion 4). A member removed meanwhile, `ADDITION_BY_REMOVED_DEVICE`, G-13 and G-14 (criterion 5). The opening carries only public keys of the new device, G-52 (criterion 6).
 - KR-038 (removal): the removed entry and its last record number, G-17 (criterion 1). Late devices, and a removed device that holds the newer list, G-19 and G-49 (criteria 3 and 4). Who has not confirmed, G-16 and G-25 (criterion 5). `BAD_SIGNATURE`, G-03 and section 14 (criterion 6). The administrator cannot remove itself, G-17 (criterion 7). Criterion 2 (signed removal sent first) conflicts with P-27 and P-32 of [PEER_SPEC.md](PEER_SPEC.md). It is already item 14 of REMAINING_WORK_2026-12-29.md, and this specification does not change that.
-- KR-039 (new keys after a removal): new keys and loss of access to one vault, G-17; personal vaults, G-31 and G-38 (criterion 1). Wrapped keys and 29,200 bytes, G-22 (criterion 2). A removed device gets only its notice, G-22 (criterion 3). Criterion 4 differs from this specification: it says that a device that missed two key changes receives only the list and its newest wrapped keys, while G-35 also sends the older keys for reading (open point 11). The locked device of criterion 4 follows G-23. Older keys never serve for writing, G-30 (criterion 5). Format of the announced network key and erasure of the old one, G-15 and G-25 (criterion 6); the rule that each device makes a new network key at a key change is in KR-039 and is not stated here. One transaction, G-22 and section 15 (criterion 7).
+- KR-039 (new keys after a removal): new keys and loss of access to one vault, G-17; the new key of a personal vault from another device of the same person, G-17, delivered under G-31 (criterion 1). Wrapped keys and 29,200 bytes, G-22 (criterion 2). A removed device gets only its notice, G-22 (criterion 3). Criterion 4 differs from this specification: it says that a device that missed two key changes receives only the list and its newest wrapped keys, while G-35 also sends the older keys for reading (open point 11). The locked device of criterion 4 follows G-23. Older keys never serve for writing, G-30 (criterion 5). Format of the announced network key and erasure of the old one, G-15 and G-25 (criterion 6); the rule that each device makes a new network key at a key change is in KR-039 and is not stated here. One transaction, G-22 and section 15 (criterion 7).
 - KR-040 (handover): the order and the erased signing key, G-42 (criteria 1 and 2). `STALE_LINK` for a base under the old key, G-12 and section 14 (criterion 3). A lost connection, G-43 and section 15 (criterion 4). Criterion 5 is met by a recovery link of the present administrator that may keep the group signing key (G-04, G-08); without it the old kit stays valid. A wrong kit gives `BAD_SIGNATURE`, G-11 (criterion 6). `NOT_ADMIN` and `UNKNOWN_SIGNER`, G-43 (criterion 7).
 - KR-041 (recovery overrules the lost device): the higher recovery number, G-10 (criterion 1). Changes by the replaced signing key, G-12 and G-14 (criterion 2). `BAD_SIGNATURE` for a recovery signed by the group signing key, G-11 (criterion 3). Two recoveries with the same number, G-10 (criterion 4). A replaced recovery key, G-11, in the sense defined there (criterion 5, open point 1). A device that has not received the recovery, G-49 (criterion 6).
 - KR-042 (take over with the kit): the newest list before a recovery writes, G-40 (criterion 1). New keys, recovery number and removed device, G-04, G-21, G-35 and G-47 (criterion 2). Later changes of the lost device, G-12 and G-14 (criterion 3). The old kit, G-11 (criterion 4). A wrong kit, `BAD_SIGNATURE`, G-11 (criterion 5). Recovery from a backup, G-45 (criterion 6); the backup file is not included. One transaction, section 15 (criterion 7). Vaults that the device cannot open, G-26.
