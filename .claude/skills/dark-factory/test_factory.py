@@ -336,6 +336,24 @@ class Rules(unittest.TestCase):
             f.graphql = old
         self.assertEqual(sent, ["a", "b"])
 
+    def test_all_agents_reach_the_web_and_implementers_curl(self):
+        for tools in (f.READ_TOOLS, f.WRITE_TOOLS):
+            self.assertIn("--chrome", tools)
+            present, allowed = tools[tools.index("--tools") + 1].split(","), tools[tools.index("--allowedTools") + 1:]
+            for t in ("WebFetch", "WebSearch"):
+                self.assertIn(t, present)
+                self.assertIn(t, allowed)
+            self.assertIn("ToolSearch", present, "the Chrome tools are loaded with it")
+            self.assertIn("mcp__claude-in-chrome__*", allowed)
+            for source in f.GO_SOURCE:
+                self.assertIn(source, allowed)
+        no = f.WRITE_TOOLS.index("--disallowedTools")
+        for command in ("curl", "rtk curl", "golangci-lint", "sh dev/golangci-lint.sh", "rtk bypass go", "rtk git -C * status"):
+            self.assertIn(f"Bash({command} *)", f.WRITE_TOOLS[:no])
+        for command in ("git push", "git * push", "rtk git * commit", "gh"):
+            self.assertIn(f"Bash({command} *)", f.WRITE_TOOLS[no:])
+        self.assertNotIn("Bash", f.READ_TOOLS[f.READ_TOOLS.index("--tools") + 1].split(","))
+
     def test_herdr_comes_before_tmux(self):
         tmux = {"TMUX": "/tmp/t,1,0", "TMUX_PANE": "%3"}
         self.assertEqual(f.find_channel({**tmux, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1"})["via"], "herdr")
