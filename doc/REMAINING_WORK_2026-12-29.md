@@ -21,7 +21,7 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 16 | After all remaining devices have confirmed a new key, a removed device can no longer get the notice, so its app does not learn that it should delete its data. KR-038 criterion 2 needs this limit in its text, or the group must keep a notice address longer than Q-24 allows. [PEER_SPEC.md](PEER_SPEC.md) P-40 names the limit | KR-038 |
 | 17 | Check the list of requests to the control server, the discovery key and the use of several regions against the pinned `tsnet` version. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) was written without reading that source | KR-143 |
 | 18 | Change the criteria of KR-071 (4), KR-072 (1) and KR-073 (1), which name only the transport key and the session part as available while locked. The network key and receiving key 1 belong there too (VD-49). The interface `Store` is declared in `peer` and implemented by the core. Also run the tests of the store in memory of KR-027 against each implementation | KR-071, KR-072, KR-073 |
-| 20 | Run the session tests over a real `tsnet` connection. [PEER_SPEC.md](PEER_SPEC.md) and VD-50 name this as not verified | KR-143 or KR-043, whichever comes first with both parts |
+| 20 | Run the session tests over a real `tsnet` connection. [PEER_SPEC.md](PEER_SPEC.md) and VD-51 name this as not verified | KR-143 or KR-043, whichever comes first with both parts |
 
 ## Dark factory
 

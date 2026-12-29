@@ -1,8 +1,8 @@
-// Package peer identifies devices and opens encrypted sessions between them.
-// It is the only package of this module that may import tailscale.com. Today it
-// creates, stores and loads the keys of a device in a group, and opens sessions
-// over a connection of the caller. Joining and the group key proof (KR-030) do
-// not exist yet.
+// Package peer identifies devices and opens encrypted sessions between them. It
+// is the only package of this module that may import tailscale.com. Today it
+// creates, stores and loads the keys of a device in a group, holds the joining
+// code and the invitation, and opens sessions over a connection of the caller.
+// The joining protocol and the group key proof (KR-030) do not exist yet.
 package peer
 
 import (
@@ -12,6 +12,22 @@ import (
 
 // Code identifies a kind of failure. The value of a code does not change between versions.
 type Code string
+
+// Codes of the joining code (N-09), of the proof and of the invitation (G-51, G-55).
+// The values are those of the specifications, except InvalidSettings, which is local.
+const (
+	JoinCodeMalformed      Code = "CODE_MALFORMED"
+	JoinCodeUnknownVersion Code = "CODE_UNKNOWN_VERSION"
+	JoinCodeChecksum       Code = "CODE_CHECKSUM"
+	RegionNotInList        Code = "REGION_NOT_IN_LIST"
+	WrongCode              Code = "WRONG_CODE"
+	InvitationUsed         Code = "INVITATION_USED"
+	InvitationExpired      Code = "INVITATION_EXPIRED"
+	TooManyAttempts        Code = "TOO_MANY_ATTEMPTS"
+	InvitationCancelled    Code = "INVITATION_CANCELLED"
+	TimedOut               Code = "TIMED_OUT"
+	InvalidSettings        Code = "INVALID_SETTINGS"
+)
 
 // The codes below are local to the store and the keys of this package. They are
 // never sent to another device, and they are not the numeric refusal codes of

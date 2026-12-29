@@ -96,6 +96,17 @@ func TestCodeText(t *testing.T) {
 		{code: peer.CodeSessionClosed, want: "SESSION_CLOSED"},
 		{code: peer.CodeConnectionFailed, want: "CONNECTION_FAILED"},
 		{code: peer.CodeRefused, want: "REFUSED"},
+		{code: peer.JoinCodeMalformed, want: "CODE_MALFORMED"},
+		{code: peer.JoinCodeUnknownVersion, want: "CODE_UNKNOWN_VERSION"},
+		{code: peer.JoinCodeChecksum, want: "CODE_CHECKSUM"},
+		{code: peer.RegionNotInList, want: "REGION_NOT_IN_LIST"},
+		{code: peer.WrongCode, want: "WRONG_CODE"},
+		{code: peer.InvitationUsed, want: "INVITATION_USED"},
+		{code: peer.InvitationExpired, want: "INVITATION_EXPIRED"},
+		{code: peer.TooManyAttempts, want: "TOO_MANY_ATTEMPTS"},
+		{code: peer.InvitationCancelled, want: "INVITATION_CANCELLED"},
+		{code: peer.TimedOut, want: "TIMED_OUT"},
+		{code: peer.InvalidSettings, want: "INVALID_SETTINGS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
