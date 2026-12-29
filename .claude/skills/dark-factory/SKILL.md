@@ -134,7 +134,7 @@ uv run $F decide KR-026 retry --note "guidance that every later agent of this ru
 - **After the merge.** The runner closes the issue of the ticket, unless a manual check is left, and deletes the branch `factory/KR-nnn` on GitHub and here. A branch with
   commits that were not merged is kept, and the `MERGED` nudge names whatever could not be tidied. An aborted run keeps its branch and its open issue.
 - **State.** Each run has an event log, and the page shows only what is computed from it. Files are in `~/.local/state/dark-factory/krypton/runs/<run>/`:
-  `events.jsonl`, agent transcripts, `gate.log`, `diff.patch`, `runner.log`. A flow keeps the same in `flows/flow-<n>/`.
+  `events.jsonl`, agent transcripts, `gate.log`, `push.log`, `diff.patch`, `runner.log`. A flow keeps the same in `flows/flow-<n>/`.
 
 ## Limits
 
