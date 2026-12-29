@@ -11,7 +11,7 @@
 
 ## 0. Scope, status and conventions
 
-This document gives the bytes, limits and rules of `peer` for device keys, sessions and derived keys. The keys and identifiers of section 1 (P-01 to P-05) are implemented in `sync/peer` (KR-027). So is the generation of the receiving key pairs in step 1 of P-54. The rest is planned behaviour. The external security review (SEC-V13) follows in phase 5.
+This document gives the bytes, limits and rules of `peer` for device keys, sessions and derived keys. The keys and identifiers of section 1 (P-01 to P-05) are implemented in `sync/peer` (KR-027). So is the generation of the receiving key pairs in step 1 of P-54. `derive` (P-42), the session part and the entry part of Table 5 are implemented in `sync/peer` (KR-029). The rest is planned behaviour. The external security review (SEC-V13) follows in phase 5.
 
 - Every numeric limit is a proposed value.
 - Section 9 lists the assumptions that a trial could overturn. Section 8.1 lists the choices. None is verified, because the trials KR-002 and KR-007 are deferred (VD-44).

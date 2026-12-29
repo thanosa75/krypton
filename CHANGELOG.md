@@ -18,3 +18,4 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, without protocol code and not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.
 - `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.
+- `peer` creates a group in one call, with its shared secrets, its signed first member list and the text of the recovery kit, and erases the recovery secret once the kit text was entered correctly.

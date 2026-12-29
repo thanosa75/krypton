@@ -28,8 +28,10 @@ type memoryStore struct {
 	getErr    map[Name]error // errors of Get for one name
 	getAllErr error          // error of every Get, when set
 	putErr    error          // error of every Put, when set
+	delErr    error          // error of every Delete, when set; nothing is removed then
 
 	puts      int          // number of calls to Put, failing ones included
+	deletes   int          // number of calls to Delete, failing ones included
 	received  [][]byte     // secret slices that Put received, in every call
 	returned  [][]byte     // secret slices that Get returned
 	formatted []string     // text of the items and the slices, formatted by Put while the values are live
@@ -100,6 +102,26 @@ func (s *memoryStore) Get(_ context.Context, name Name) ([]byte, error) {
 		s.returned = append(s.returned, out)
 	}
 	return out, nil
+}
+
+// Delete removes the item for good (S-8). An absent item is no error. An OnlyOpen
+// item is refused while the group is locked, and then nothing is removed.
+func (s *memoryStore) Delete(_ context.Context, name Name) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deletes++
+	if s.delErr != nil {
+		return s.delErr
+	}
+	if _, ok := s.items[name]; !ok {
+		return nil
+	}
+	if s.locked && s.avail[name] == OnlyOpen {
+		return ErrLocked
+	}
+	delete(s.items, name)
+	delete(s.avail, name)
+	return nil
 }
 
 // lock makes the group locked, and unlock opens it.
@@ -180,6 +202,9 @@ func (s partialStore) Get(context.Context, Name) ([]byte, error) {
 	return s.value, s.err
 }
 
+func (s partialStore) Delete(context.Context, Name) error { return nil }
+
+// TestNameString pins the text of the names, which the tests and the errors use.
 func TestNameString(t *testing.T) {
 	tests := []struct {
 		name Name
@@ -193,6 +218,11 @@ func TestNameString(t *testing.T) {
 		{name: Name{Key: KeyNetwork, KeyNumber: 5}, want: "network/secret/5"},
 		{name: Name{Key: KeyNetwork, Public: true, KeyNumber: 5}, want: "network/public/5"},
 		{name: Name{Key: KeySessionPart, KeyNumber: 5}, want: "session-part/secret/5"},
+		{name: Name{Key: KeyGroup, KeyNumber: 1}, want: "group-key/secret/1"},
+		{name: Name{Key: KeyGroupSigning}, want: "group-signing/secret"},
+		{name: Name{Key: KeyRecovery}, want: "recovery-secret/secret"},
+		{name: Name{Key: KeyLink, Public: true}, want: "link/public"},
+		{name: Name{Key: KeyBase, Public: true}, want: "base/public"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
@@ -384,4 +414,177 @@ func TestPutItemsOverwritesSecrets(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDeleteItemCodes pins the codes that deleteItem gives: an absent item is no error, a locked
+// OnlyOpen item gives CodeLocked and is kept, and any other store failure gives CodeStoreFailed.
+func TestDeleteItemCodes(t *testing.T) {
+	recovery := Name{Key: KeyRecovery}
+	failing := newMemoryStore()
+	failing.delErr = errors.New("disk")
+	tests := []struct {
+		name  string
+		store *memoryStore
+		item  Name
+		want  Code // "" when no error is expected
+	}{
+		{name: "absent", store: newMemoryStore(), item: recovery, want: ""},
+		{name: "absent while locked", store: lockedStore(), item: Name{Key: KeyGroup, KeyNumber: 1}, want: ""},
+		{name: "locked", store: lockedStore(), item: Name{Key: KeyReceiving2}, want: CodeLocked},
+		{name: "store fails", store: failing, item: recovery, want: CodeStoreFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := deleteItem(t.Context(), tt.store, tt.item)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("deleteItem = %v, want no error", err)
+				}
+				return
+			}
+			if codeOf(err) != tt.want {
+				t.Fatalf("deleteItem = %v, want %s", err, tt.want)
+			}
+			if tt.want == CodeLocked && tt.store.raw(tt.item) == nil {
+				t.Error("a locked item was removed")
+			}
+		})
+	}
+}
+
+// TestReadItemMax pins the lengths that readItemMax accepts: 1 to the maximum, and nothing else.
+func TestReadItemMax(t *testing.T) {
+	name := Name{Key: KeyBase, Public: true}
+	tests := []struct {
+		name  string
+		value []byte
+		store Store
+		want  Code // "" when the value is accepted
+	}{
+		{name: "empty", value: []byte{}, want: CodeKeyMismatch},
+		{name: "one byte", value: []byte{1}, want: ""},
+		{name: "maximum", value: make([]byte, 5), want: ""},
+		{name: "maximum plus one", value: make([]byte, 6), want: CodeKeyMismatch},
+		{name: "missing", store: newMemoryStore(), want: CodeKeyMissing},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := tt.store
+			if store == nil {
+				store = partialStore{value: tt.value}
+			}
+			got, err := readItemMax(t.Context(), store, name, 5)
+			if tt.want == "" {
+				if err != nil || len(got) != len(tt.value) {
+					t.Fatalf("readItemMax = %d bytes, %v; want %d bytes", len(got), err, len(tt.value))
+				}
+				return
+			}
+			if codeOf(err) != tt.want {
+				t.Fatalf("error = %v, want %s", err, tt.want)
+			}
+		})
+	}
+	_, err := readItemMax(t.Context(), partialStore{value: make([]byte, 6)}, name, 5)
+	if want := "peer: KEY_MISMATCH: item base/public has 6 bytes, want 1 to 5"; err == nil || err.Error() != want {
+		t.Errorf("Error() = %v, want %q", err, want)
+	}
+}
+
+// TestMemoryStoreDelete pins S-8 for the fake store, and the S-6 rule that an absent item is
+// not found while the group is locked. That rule is how peer knows that the kit was checked.
+func TestMemoryStoreDelete(t *testing.T) {
+	ctx := t.Context()
+	recovery := Name{Key: KeyRecovery}
+	transport := Name{Key: KeyTransport}
+	link := Name{Key: KeyLink, Public: true}
+	filled := func(t *testing.T) *memoryStore {
+		t.Helper()
+		s := newMemoryStore()
+		items := []Item{
+			{Name: recovery, Availability: OnlyOpen, value: []byte(secretMarker)},
+			{Name: transport, Availability: WhileLocked, value: []byte(secretMarker)},
+			{Name: link, Availability: Public, value: []byte("public link")},
+		}
+		if err := s.Put(ctx, items); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	t.Run("removes the item for good", func(t *testing.T) {
+		s := filled(t)
+		if err := s.Delete(ctx, recovery); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Get(ctx, recovery); !errors.Is(err, ErrNotFound) {
+			t.Errorf("Get after Delete = %v, want ErrNotFound", err)
+		}
+		if _, ok := s.availabilities()[recovery]; ok {
+			t.Error("the availability of the deleted item is kept")
+		}
+		if err := s.Delete(ctx, recovery); err != nil {
+			t.Errorf("repeated Delete = %v, want no error", err)
+		}
+	})
+
+	t.Run("absent item is no error", func(t *testing.T) {
+		if err := newMemoryStore().Delete(ctx, recovery); err != nil {
+			t.Errorf("Delete of an absent item = %v, want no error", err)
+		}
+	})
+
+	t.Run("locked: OnlyOpen item is refused and kept", func(t *testing.T) {
+		s := filled(t)
+		s.lock()
+		if err := s.Delete(ctx, recovery); !errors.Is(err, ErrLocked) {
+			t.Fatalf("Delete while locked = %v, want ErrLocked", err)
+		}
+		if s.raw(recovery) == nil {
+			t.Fatal("the OnlyOpen item was removed while locked")
+		}
+		s.unlock()
+		if got, err := s.Get(ctx, recovery); err != nil || string(got) != secretMarker {
+			t.Errorf("Get after unlock = %q, %v; want the value", got, err)
+		}
+	})
+
+	t.Run("locked: WhileLocked and public items are removed", func(t *testing.T) {
+		s := filled(t)
+		s.lock()
+		if err := s.Delete(ctx, transport); err != nil {
+			t.Errorf("Delete of a WhileLocked item = %v", err)
+		}
+		if err := s.Delete(ctx, link); err != nil {
+			t.Errorf("Delete of a public item = %v", err)
+		}
+		if s.raw(transport) != nil || s.raw(link) != nil {
+			t.Error("an item was kept")
+		}
+	})
+
+	t.Run("deleted recovery secret is not found while locked", func(t *testing.T) {
+		s := filled(t)
+		if err := s.Delete(ctx, recovery); err != nil {
+			t.Fatal(err)
+		}
+		s.lock()
+		if _, err := s.Get(ctx, recovery); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrLocked) {
+			t.Errorf("Get of a deleted OnlyOpen item while locked = %v, want ErrNotFound only", err)
+		}
+	})
+
+	t.Run("failing store removes nothing", func(t *testing.T) {
+		s := filled(t)
+		s.delErr = errors.New("disk")
+		if err := s.Delete(ctx, recovery); err == nil {
+			t.Fatal("no error")
+		}
+		if s.raw(recovery) == nil {
+			t.Error("the item was removed although Delete failed")
+		}
+		if s.deletes != 1 {
+			t.Errorf("deletes = %d, want 1", s.deletes)
+		}
+	})
 }
