@@ -18,6 +18,7 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - Review record of the three `peer` specifications, [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md), and a second program, [doc/recheck](doc/recheck/README.md), that recalculates the vectors from the text. The second program reports no difference for the three vector files.
 - Go module `github.com/thanosa75/krypton/sync` with the packages `peer` and `replica`, not yet published. `make ci` checks
   its dependencies and its builds for macOS and Windows.
+- Package `peer` holds a copy of Tailscale's default relay list, refreshes it at most once in 24 hours, keeps the last valid list when a refresh fails, and accepts another https address for each group. No app uses it yet.
 - Package `peer` creates and reads joining codes. An invitation ends after one use, 10 minutes (proposed, Q-08), 5 failed proofs or cancelling, and names the reason. The connection between the devices is not built yet (KR-034).
 - `peer` in the Go module creates and loads the keys that identify a device in a group, signs with the record signing key, and keeps secrets in a store that the caller provides.
 - `peer` creates a group in one call, with its shared secrets, its signed first member list and the text of the recovery kit, and erases the recovery secret once the kit text was entered correctly.

@@ -2,7 +2,8 @@
 // between them. It is the only package of this module that may import
 // tailscale.com. Today it creates, stores and loads the keys of a device in a
 // group, creates a group with its shared secrets, and holds the error type, the
-// joining code and the invitation. It has no sessions yet.
+// settings, the relay list, the joining code and the invitation. It has no
+// sessions yet.
 package peer
 
 // Code identifies a kind of failure. The value of a code does not change between versions.

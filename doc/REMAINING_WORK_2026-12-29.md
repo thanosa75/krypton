@@ -23,6 +23,8 @@ The push gate and CI are in place. The first module, `sync/`, and the vector gen
 | 18 | Change the criteria of KR-071 (4), KR-072 (1) and KR-073 (1), which name only the transport key and the session part as available while locked. The network key and receiving key 1 belong there too (VD-49). The interface `Store` is declared in `peer` and implemented by the core. Also run the tests of the store in memory of KR-027 against each implementation. The store implementations must also provide `Delete` (S-8), keep the group key, the group signing seed and the recovery secret readable only while open, and report an absent item as not found also while locked (VD-51) | KR-071, KR-072, KR-073 |
 | 19 | Decide how later links and bases are named in the Store. CreateGroup stores one link and one base under fixed names, and `Put` never replaces an item (S-3), so a new base needs a version in its name or a new rule | KR-031 |
 | 20 | `LoadGroup` accepts only a group that this device created, with one create link. Extend it to joined devices, handover and recovery | KR-031, KR-035, KR-040, KR-042 |
+| 22 | Pass the one function of N-42 as the dial function of the relay list (`RelayListsConfig.Dial` in `sync/peer`). Until then the refresh uses an ordinary connection | KR-143 |
+| 23 | Download the built-in copy of the relay list again (`sync/peer/relaylist_default.json`) and change its date in `relaylist.go`, so that the release does not start with an old list | First release, phase 5 |
 
 ## Dark factory
 
