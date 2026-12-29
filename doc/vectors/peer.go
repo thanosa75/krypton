@@ -599,12 +599,13 @@ func deliverKey(label string, seed, mlkemRandom, x25519Ephemeral, recipientID, k
 
 // frame returns a frame: version, type, a 4-byte payload length and the payload.
 func frame(t frameType, payload []byte) ([]byte, error) {
-	if len(payload) > maxFramePayload {
-		return nil, fmt.Errorf("%s payload has %d bytes, the limit is %d", frameNames[t], len(payload), maxFramePayload)
+	n := len(payload)
+	if n < 0 || n > maxFramePayload {
+		return nil, fmt.Errorf("%s payload has %d bytes, the limit is %d", frameNames[t], n, maxFramePayload)
 	}
-	out := make([]byte, 0, headerLength+len(payload))
+	out := make([]byte, 0, headerLength+n)
 	out = append(out, protocolVersion, byte(t))
-	out = binary.BigEndian.AppendUint32(out, uint32(len(payload)))
+	out = binary.BigEndian.AppendUint32(out, uint32(n))
 	return append(out, payload...), nil
 }
 
