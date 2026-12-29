@@ -1,18 +1,19 @@
 # Remaining work: push gate and CI, 2026-12-29
 
-The push gate and CI are in place. The first module, `sync/`, and the vector generator in `doc/vectors` are checked now; the rest of the code does not exist yet. Close an item by removing it here in the change that completes it.
+The push gate and CI are in place. The Go module `sync/` and the vector generator in `doc/vectors` are checked now. The package `sync/peer` has its code; the app and the package `replica` do not exist yet. Close an item by removing it here in the change that completes it.
 
 ## For the owner
 
 | No. | Item | Needed before |
 |---|---|---|
 | 3 | Decide whether the trials of phase 0 must pass the full gate. As it stands, each `trials/<name>/go.mod` must be in `GO_DIRS` and needs 80% coverage. KR-001 also needs a Wails build, which the Linux job may not support (NOT VERIFIED), and KR-008 says its trial never runs in CI | KR-001 |
+| 19 | Add the check `desktop (windows-2025)`, and `desktop (macos-15)` once it is back (item 6), to the branch protection of `develop` and `main`. Until then a failure there does not block a merge | KR-066 |
 
 ## With the first code
 
 | No. | Item | Story |
 |---|---|---|
-| 6 | Run vet, lint and tests on macOS and Windows. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
+| 6 | The tests of `sync` run on Windows in the CI job `desktop`. They have not run on macOS: GitHub twice had no free `macos-15` machine within 15 minutes, so the owner had it left out for now. Add it to the job again; KR-028 asks for it. Vet, lint, the race detector, windows-11-arm and the app are still open. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
 | 7 | Set the version constant and its rule | KR-065 |
 | 8 | Fill `WEB_DIRS`, and add the web build to `GEN` in the Makefile if Go embeds its output | KR-065 |
 | 9 | Fill `INTEGRATION_RE` with the first integration test | First such test |
@@ -23,6 +24,7 @@ The push gate and CI are in place. The first module, `sync/`, and the vector gen
 | 20 | `LoadGroup` now reads any base under the create link and the stored changes. What remains is loading on joined devices (KR-035) and after a handover or recovery (KR-040, KR-042) | KR-035, KR-040, KR-042 |
 | 22 | Pass the one function of N-42 as the dial function of the relay list (`RelayListsConfig.Dial` in `sync/peer`). Until then the refresh uses an ordinary connection | KR-143 |
 | 23 | Download the built-in copy of the relay list again (`sync/peer/relaylist_default.json`) and change its date in `relaylist.go`, so that the release does not start with an old list | First release, phase 5 |
+| 24 | Run the session tests over a real `tsnet` connection. [PEER_SPEC.md](PEER_SPEC.md) and VD-54 name this as not verified | KR-143 or KR-043, whichever comes first with both parts |
 
 ## Dark factory
 
