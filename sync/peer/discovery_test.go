@@ -3,6 +3,7 @@ package peer
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,8 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -51,7 +56,7 @@ func (s *serveTable) dial(_ context.Context, _, address string) (net.Conn, error
 	if !ok {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	}
-	client, server := net.Pipe()
+	client, server := pipeConns()
 	go fn(server)
 	return client, nil
 }
@@ -390,34 +395,87 @@ func freshDiscovery(t *testing.T, ctx context.Context, h *simHost) *Discovery {
 	return startDiscovery(t, ctx, identityWithKey(t, 1, testSessionPart()), 40001, h, newNetPolicy())
 }
 
-func TestDiscoveryFindsAndOpensSession(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t, t.Context())
-		defer f.close()
-		v := waitView(t, f.a, 10*time.Second, func(v LocalView) bool {
-			return v.State == LocalSearching && len(v.Devices) == 1
-		})
-		dev := v.Devices[0]
-		if dev.ID != f.idB.DeviceID() || dev.KeyNumber != 1 {
-			t.Fatalf("device %v key %d, want B with key 1", dev.ID, dev.KeyNumber)
-		}
-		if len(dev.Addresses) != 1 || dev.Addresses[0] != netip.MustParseAddrPort("10.0.0.2:40002") {
-			t.Fatalf("addresses %v, want 10.0.0.2:40002", dev.Addresses)
-		}
-		sess, err := f.a.Open(t.Context(), f.idB.DeviceID())
-		if err != nil {
+// exchangeAccepted sends one message in each direction of a session that was just accepted, and closes both ends.
+func exchangeAccepted(t *testing.T, sess *Session, accepted <-chan acceptResult) {
+	t.Helper()
+	defer func() { _ = sess.Close() }()
+	res := <-accepted
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	defer func() { _ = res.sess.Close() }()
+	for _, x := range []struct {
+		from, to *Session
+		text     string
+	}{{sess, res.sess, "ping"}, {res.sess, sess, "pong"}} {
+		if err := x.from.Send([]byte(x.text)); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = sess.Close() }()
-		res := <-f.accepted
-		if res.err != nil {
-			t.Fatal(res.err)
+		if got, err := x.to.Receive(); err != nil || string(got) != x.text {
+			t.Fatalf("received %q, %v; want %q", got, err, x.text)
 		}
-		defer func() { _ = res.sess.Close() }()
-		if sess.Peer() != f.idB.DeviceID() || res.sess.Peer() != f.idA.DeviceID() {
-			t.Fatal("the sessions do not name each other")
-		}
-	})
+	}
+}
+
+// TestDiscoveryFindsAndOpensSession covers criterion 1: without a relay or a node, each device finds the other
+// within 10 seconds of the start of the second one, and a session carries a message both ways.
+func TestDiscoveryFindsAndOpensSession(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lost time.Duration // time from the start of B in which every packet is lost
+	}{{"all packets arrive", 0}, {"first packets lost", 900 * time.Millisecond}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan acceptResult, 8)}
+				f.hostA, f.hostB = f.net.host("10.0.0.1"), f.net.host("10.0.0.2")
+				f.idA = identityWithKey(t, 1, testSessionPart())
+				f.idB = identityWithKey(t, 1, testSessionPart())
+				f.a = startDiscovery(t, ctx, f.idA, 40001, f.hostA, policyWith(f.serve))
+				defer func() { _ = f.a.Close() }()
+				if err := f.a.SetDevices([]DeviceID{f.idB.DeviceID()}); err != nil {
+					t.Fatal(err)
+				}
+				advance(30 * time.Second)
+
+				f.hostA.mute(tc.lost > 0)
+				f.hostB.mute(tc.lost > 0)
+				start := time.Now()
+				f.b = startDiscovery(t, ctx, f.idB, 40002, f.hostB, policyWith(f.serve))
+				defer func() { _ = f.b.Close() }()
+				if err := f.b.SetDevices([]DeviceID{f.idA.DeviceID()}); err != nil {
+					t.Fatal(err)
+				}
+				f.serveAt("10.0.0.2:40002")
+				if tc.lost > 0 {
+					advance(tc.lost)
+					f.hostA.mute(false)
+					f.hostB.mute(false)
+				}
+				found := func(id *Identity) func(LocalView) bool {
+					return func(v LocalView) bool { return v.State == LocalSearching && listed(v, id.DeviceID()) }
+				}
+				v := waitView(t, f.a, 10*time.Second, found(f.idB))
+				waitView(t, f.b, 10*time.Second, found(f.idA))
+				if d := time.Since(start); d > 10*time.Second {
+					t.Fatalf("found each other after %v, want at most 10 s", d)
+				}
+				dev := v.Devices[0]
+				if len(v.Devices) != 1 || dev.KeyNumber != 1 ||
+					len(dev.Addresses) != 1 || dev.Addresses[0] != netip.MustParseAddrPort("10.0.0.2:40002") {
+					t.Fatalf("devices %d, key %d, addresses %v", len(v.Devices), dev.KeyNumber, dev.Addresses)
+				}
+				sess, err := f.a.Open(ctx, f.idB.DeviceID())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if sess.Peer() != f.idB.DeviceID() {
+					t.Fatal("the session does not name B")
+				}
+				exchangeAccepted(t, sess, f.accepted)
+			})
+		})
+	}
 }
 
 func TestDiscoveryViewIsCopy(t *testing.T) {
@@ -464,6 +522,18 @@ func TestDiscoveryIgnoresOthers(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitView(t, a, time.Minute, func(v LocalView) bool { return listed(v, idB.DeviceID()) })
+		// {1} is a member for the packets below: none of them may list it, although they carry a tag that verifies.
+		if err := a.SetDevices([]DeviceID{idB.DeviceID(), idD.DeviceID(), {1}}); err != nil {
+			t.Fatal(err)
+		}
+		good := newTestAnnouncement(t, part, DeviceID{1}, 40009, 0x50)
+		from := netip.MustParseAddrPort("10.0.0.9:5353")
+		n.inject(from, printerPacket(t, good.txt()))
+		n.inject(from, pattern(0x5a, 300))
+		n.inject(from, pattern(0x00, maxMDNSPacket))
+		invitation := good
+		invitation.kind = kindInvitation
+		n.inject(from, packetOf(t, invitation, "10.0.0.9"))
 		advance(30 * time.Second)
 		synctest.Wait()
 		v, _ := a.View()
@@ -473,34 +543,109 @@ func TestDiscoveryIgnoresOthers(t *testing.T) {
 	})
 }
 
-// TestAnnouncementHoldsOnlySpecFields holds every captured packet to Table 9: the names, the TXT keys and their
-// forms (LD-6). It also checks that the device identifier is in no packet, and that a new instance name is sent
-// after AnnounceInterval (N-37).
+// printerPacket is the announcement of another application, a printer, with the given TXT strings.
+func printerPacket(t *testing.T, txt []string) []byte {
+	t.Helper()
+	service := dnsmessage.MustNewName("_ipp._tcp.local.")
+	instance := dnsmessage.MustNewName("k-0123456789abcdef._ipp._tcp.local.")
+	header := func(name dnsmessage.Name) dnsmessage.ResourceHeader {
+		return dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET, TTL: mdnsTTL}
+	}
+	msg := dnsmessage.Message{
+		Header: dnsmessage.Header{Response: true, Authoritative: true},
+		Answers: []dnsmessage.Resource{
+			{Header: header(service), Body: &dnsmessage.PTRResource{PTR: instance}},
+			{Header: header(instance), Body: &dnsmessage.SRVResource{Port: 631, Target: service}},
+			{Header: header(instance), Body: &dnsmessage.TXTResource{TXT: txt}},
+		},
+	}
+	b, err := msg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// recordTypes returns the number of questions, the types of the answers and the number of other records.
+func recordTypes(t *testing.T, packet []byte) (questions int, answers []dnsmessage.Type, others int) {
+	t.Helper()
+	var msg dnsmessage.Message
+	if err := msg.Unpack(packet); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range msg.Answers {
+		answers = append(answers, r.Header.Type)
+	}
+	return len(msg.Questions), answers, len(msg.Authorities) + len(msg.Additionals)
+}
+
+// announcementsFrom returns the distinct announcements with the port that are in the packets.
+func announcementsFrom(packets [][]byte, port uint16) map[announcement]bool {
+	set := map[announcement]bool{}
+	for _, p := range packets {
+		found, _ := decodeLocalPacket(p)
+		for _, a := range found {
+			if a.port == port {
+				set[a] = true
+			}
+		}
+	}
+	return set
+}
+
+// TestAnnouncementHoldsOnlySpecFields covers criterion 2 and LD-6: every captured packet of 3 minutes is a
+// query, or a response of PTR, SRV, TXT and A with the TXT keys of Table 9; no packet holds an identifier in
+// any usual form, a name of a person, a group or a device, or the host name; and the values change (N-37).
+// Discovery is given no names at all, so the names stand for what a caller would show for these devices.
 func TestAnnouncementHoldsOnlySpecFields(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
 		waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return len(v.Devices) == 1 })
-		before := instancesSent(t, f.net.captured())
-		if len(before) == 0 {
-			t.Fatal("no announcement was sent")
-		}
-		idB := f.idB.DeviceID()
-		for _, packet := range f.net.captured() {
-			if bytes.Contains(packet, idB[:]) {
-				t.Fatal("a captured packet holds the device identifier in clear text")
-			}
-		}
-		advance(f.a.cfg.Settings.AnnounceInterval + time.Second)
+		first := f.net.captured()
+		advance(3 * time.Minute)
 		synctest.Wait()
-		fresh := 0
-		for name := range instancesSent(t, f.net.captured()) {
-			if !before[name] {
-				fresh++
+		packets := f.net.captured()
+		instancesSent(t, packets)
+
+		secrets := []string{"Alexandra Papadopoulou", "Harbour Street Family", "Kitchen Laptop"}
+		if host, err := os.Hostname(); err == nil && len(host) >= 4 {
+			secrets = append(secrets, host)
+		}
+		for _, id := range []DeviceID{f.idA.DeviceID(), f.idB.DeviceID()} {
+			for _, part := range [][]byte{id[:], id[:8]} {
+				secrets = append(secrets, string(part), hex.EncodeToString(part), strings.ToUpper(hex.EncodeToString(part)),
+					base64.RawStdEncoding.EncodeToString(part), base64.RawURLEncoding.EncodeToString(part))
 			}
 		}
-		if fresh == 0 {
-			t.Fatal("no new instance name after AnnounceInterval")
+		for _, packet := range packets {
+			for i, secret := range secrets {
+				if bytes.Contains(packet, []byte(secret)) {
+					t.Fatalf("a captured packet holds secret %d", i)
+				}
+			}
+			questions, answers, others := recordTypes(t, packet)
+			query := questions == 1 && len(answers) == 0
+			response := questions == 0 && slices.Equal(answers,
+				[]dnsmessage.Type{dnsmessage.TypePTR, dnsmessage.TypeSRV, dnsmessage.TypeTXT, dnsmessage.TypeA})
+			if others != 0 || (!query && !response) {
+				t.Fatalf("packet has %d questions, answers %v and %d other records", questions, answers, others)
+			}
+		}
+
+		for _, port := range []uint16{40001, 40002} {
+			before := announcementsFrom(first, port)
+			all := announcementsFrom(packets, port)
+			if len(before) == 0 || len(all) < len(before)+2 {
+				t.Fatalf("port %d: %d announcements at first, %d after 3 minutes", port, len(before), len(all))
+			}
+			instances, salts, tags := map[string]bool{}, map[[localSaltLength]byte]bool{}, map[[localTagLength]byte]bool{}
+			for a := range all {
+				instances[a.instance], salts[a.salt], tags[a.tag] = true, true, true
+			}
+			if len(instances) != len(all) || len(salts) != len(all) || len(tags) != len(all) {
+				t.Fatalf("port %d: %d announcements repeat an instance, a salt or a tag", port, len(all))
+			}
 		}
 	})
 }
@@ -581,26 +726,85 @@ func TestDiscoveryStates(t *testing.T) {
 			}
 		})
 	})
-	t.Run("typed address opens while multicast is blocked", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f := newFixture(t, t.Context())
-			defer f.close()
-			waitView(t, f.a, time.Minute, func(v LocalView) bool { return len(v.Devices) == 1 })
-			f.hostA.block(errors.New("multicast is not allowed"))
-			// The next announcement fails to send, so the state becomes blocked.
-			waitView(t, f.a, 2*time.Minute, func(v LocalView) bool { return v.State == LocalBlocked })
-			sess, err := f.a.OpenAddress(t.Context(), f.idB.DeviceID(), netip.MustParseAddrPort("10.0.0.2:40002"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = sess.Close() }()
-			res := <-f.accepted
-			if res.err != nil {
-				t.Fatal(res.err)
-			}
-			defer func() { _ = res.sess.Close() }()
+	permissionError := &net.OpError{Op: "write", Net: "udp4", Err: fs.ErrPermission}
+	otherError := errors.New("multicast is not allowed")
+	openFails := func(cause error) func(*simHost, *atomic.Pointer[error]) {
+		return func(_ *simHost, e *atomic.Pointer[error]) {
+			err := localFailure(runtime.GOOS, cause)
+			e.Store(&err)
+		}
+	}
+	for _, fault := range []struct {
+		name    string
+		set     func(*simHost, *atomic.Pointer[error])
+		want    LocalState
+		wantErr Code
+	}{
+		{"send refused by permission", func(h *simHost, _ *atomic.Pointer[error]) { h.block(permissionError) }, LocalNoPermission, CodeLocalPermission},
+		{"send fails", func(h *simHost, _ *atomic.Pointer[error]) { h.block(otherError) }, LocalBlocked, CodeMulticastBlocked},
+		{"packets vanish", func(h *simHost, _ *atomic.Pointer[error]) { h.mute(true) }, LocalBlocked, CodeMulticastBlocked},
+		{"open refused by permission", openFails(permissionError), LocalNoPermission, CodeLocalPermission},
+		{"open fails", openFails(otherError), LocalBlocked, CodeMulticastBlocked},
+	} {
+		// Criterion 5: each fault gives its own state, a typed address still works, and discovery recovers.
+		t.Run(fault.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan acceptResult, 8)}
+				host := f.net.host("10.0.0.1")
+				f.idA = identityWithKey(t, 1, testSessionPart())
+				f.idB = identityWithKey(t, 1, testSessionPart())
+				f.serveAt("10.0.0.2:40002")
+				other := identityWithKey(t, 1, testSessionPart())
+				f.serve.set("10.0.0.7:40002", func(conn net.Conn) {
+					if sess, err := Accept(ctx, conn, other, []DeviceID{f.idA.DeviceID()}); err == nil {
+						_ = sess.Close()
+					}
+				})
+
+				var openErr atomic.Pointer[error]
+				fault.set(host, &openErr)
+				sim := simOpen(host)
+				a, err := newDiscovery(ctx, DiscoveryConfig{Identity: f.idA, Port: 40001, Settings: DefaultSettings()},
+					policyWith(f.serve), func(heard func(sighting)) (localNetwork, error) {
+						if e := openErr.Load(); e != nil {
+							return nil, *e
+						}
+						return sim(heard)
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = a.Close() }()
+
+				v := waitView(t, a, 10*time.Second, func(v LocalView) bool { return v.State == fault.want })
+				if codeOf(v.Err) != fault.wantErr {
+					t.Fatalf("error code %v, want %v", codeOf(v.Err), fault.wantErr)
+				}
+				sess, err := a.OpenAddress(ctx, f.idB.DeviceID(), netip.MustParseAddrPort("10.0.0.2:40002"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				exchangeAccepted(t, sess, f.accepted)
+				_, err = a.OpenAddress(ctx, f.idB.DeviceID(), netip.MustParseAddrPort("10.0.0.7:40002"))
+				if codeOf(err) != CodeWrongDeviceKey {
+					t.Fatalf("OpenAddress to another device: %v", err)
+				}
+				_, err = a.OpenAddress(ctx, f.idB.DeviceID(), netip.MustParseAddrPort("[fd7a:115c:a1e0::1]:40002"))
+				if codeOf(err) != CodeDestinationRefused {
+					t.Fatalf("OpenAddress to a tunnel address: %v", err)
+				}
+
+				host.block(nil)
+				host.mute(false)
+				openErr.Store(nil)
+				v = waitView(t, a, 10*time.Second, func(v LocalView) bool { return v.State == LocalSearching })
+				if v.Err != nil {
+					t.Fatalf("error after recovery: %v", v.Err)
+				}
+			})
 		})
-	})
+	}
 }
 
 func TestLocalNetworkIsReplaceable(t *testing.T) {
@@ -643,6 +847,80 @@ func TestDiscoverySetDevicesRemoves(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitView(t, f.a, 2*time.Minute, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
+	})
+}
+
+// TestDiscoverySetDevicesPublishes checks LD-13: a member that is added after the fast wakes is listed at once,
+// because SetDevices sends the query again, and not only at its next announcement.
+func TestDiscoverySetDevicesPublishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, t.Context())
+		defer f.close()
+		if err := f.a.SetDevices(nil); err != nil {
+			t.Fatal(err)
+		}
+		advance(20 * time.Second)
+		synctest.Wait()
+		if err := f.a.SetDevices([]DeviceID{f.idB.DeviceID()}); err != nil {
+			t.Fatal(err)
+		}
+		waitView(t, f.a, 3*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
+	})
+}
+
+// brokenAddresses is a localNetwork whose addresses cannot be read while fail is set.
+type brokenAddresses struct {
+	localNetwork
+	fail  atomic.Bool
+	calls atomic.Int64
+}
+
+func (b *brokenAddresses) addresses() ([]netip.Addr, error) {
+	// The limit ends a busy loop, in which the simulated time would never advance.
+	if b.fail.Load() && b.calls.Add(1) <= 1000 {
+		return nil, errors.New("too many open files")
+	}
+	return b.localNetwork.addresses()
+}
+
+// TestDiscoveryAddressFailure checks LD-12: while the own addresses cannot be read, the loop wakes at its
+// usual pace, and an address that is not heard any more still expires.
+func TestDiscoveryAddressFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		n := newSimNet()
+		idA := identityWithKey(t, 1, testSessionPart())
+		idB := identityWithKey(t, 1, testSessionPart())
+		sim := simOpen(n.host("10.0.0.1"))
+		broken := &brokenAddresses{}
+		a, err := newDiscovery(ctx, DiscoveryConfig{Identity: idA, Port: 40001, Settings: DefaultSettings()},
+			newNetPolicy(), func(heard func(sighting)) (localNetwork, error) {
+				var err error
+				broken.localNetwork, err = sim(heard)
+				return broken, err
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = a.Close() }()
+		if err := a.SetDevices([]DeviceID{idB.DeviceID()}); err != nil {
+			t.Fatal(err)
+		}
+		b := startDiscovery(t, ctx, idB, 40002, n.host("10.0.0.2"), newNetPolicy())
+		waitView(t, a, 10*time.Second, func(v LocalView) bool { return len(v.Devices) == 1 })
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+		broken.fail.Store(true)
+		advance(3 * time.Minute)
+		synctest.Wait()
+		// 3 minutes of wakes every localPoll are 36, and a few more for the fast ones.
+		if got := broken.calls.Load(); got == 0 || got > 40 {
+			t.Fatalf("%d address checks in 3 minutes, want one for each wake", got)
+		}
+		if v, _ := a.View(); len(v.Devices) != 0 {
+			t.Fatal("the address of a device that is gone did not expire")
+		}
 	})
 }
 
@@ -698,34 +976,55 @@ func TestDiscoveryFindsOlderKeyNumber(t *testing.T) {
 	})
 }
 
-// TestDiscoveryAfterAddressChange checks LD-10 and the expiry of an address (N-37, N-38): when B moves, its
-// announcement changes its instance name and the new address is listed; the old address expires after
-// 2 × AnnounceInterval, and a session still opens at the new address.
+// firstAddress returns the first listed address of the device, or "".
+func firstAddress(v LocalView, id DeviceID) string {
+	for _, dev := range v.Devices {
+		if dev.ID == id && len(dev.Addresses) > 0 {
+			return dev.Addresses[0].String()
+		}
+	}
+	return ""
+}
+
+// TestDiscoveryAfterAddressChange covers criterion 4, LD-10 and the expiry of an address (N-37, N-38): when B
+// moves, it sends a new instance and salt, the new address is listed first within 10 s (the criterion allows
+// 2 minutes), a session opens there, and the old address is gone after 2 × AnnounceInterval and one poll.
 func TestDiscoveryAfterAddressChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
-		waitView(t, f.a, time.Minute, func(v LocalView) bool { return len(v.Devices) == 1 })
-		oldNames := instancesSent(t, f.net.captured())
+		waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return len(v.Devices) == 1 })
+		advance(10 * time.Second)
+		old := announcementsFrom(f.net.captured(), 40002)
 		// B moves to another address of the same network.
 		f.hostB.setAddr("10.0.0.9")
 		f.serveAt("10.0.0.9:40002")
-		waitView(t, f.a, 30*time.Second, func(v LocalView) bool {
-			return len(v.Devices) == 1 && slicesContainsAddr(v.Devices[0].Addresses, "10.0.0.9:40002")
+		moved := time.Now()
+		waitView(t, f.a, 10*time.Second, func(v LocalView) bool {
+			return firstAddress(v, f.idB.DeviceID()) == "10.0.0.9:40002"
 		})
 		fresh := 0
-		for name := range instancesSent(t, f.net.captured()) {
-			if !oldNames[name] {
-				fresh++
+		for a := range announcementsFrom(f.net.captured(), 40002) {
+			if old[a] {
+				continue
+			}
+			fresh++
+			for o := range old {
+				if a.instance == o.instance || a.salt == o.salt {
+					t.Fatal("the announcement after the change repeats the instance or the salt")
+				}
 			}
 		}
 		if fresh == 0 {
 			t.Fatal("no new announcement after the change of address")
 		}
-		// The old address was not heard for 2 × AnnounceInterval, so it expires. The new one is refreshed.
-		for range 130 {
-			advance(time.Second)
+		sess, err := f.a.Open(t.Context(), f.idB.DeviceID())
+		if err != nil {
+			t.Fatal(err)
 		}
+		exchangeAccepted(t, sess, f.accepted)
+
+		advance(2*f.a.cfg.Settings.AnnounceInterval + localPoll - time.Since(moved))
 		synctest.Wait()
 		v, _ := f.a.View()
 		if len(v.Devices) != 1 || slicesContainsAddr(v.Devices[0].Addresses, "10.0.0.2:40002") {
@@ -734,16 +1033,6 @@ func TestDiscoveryAfterAddressChange(t *testing.T) {
 		if !slicesContainsAddr(v.Devices[0].Addresses, "10.0.0.9:40002") {
 			t.Fatal("the new address was expired")
 		}
-		sess, err := f.a.Open(t.Context(), f.idB.DeviceID())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = sess.Close() }()
-		res := <-f.accepted
-		if res.err != nil {
-			t.Fatal(res.err)
-		}
-		defer func() { _ = res.sess.Close() }()
 	})
 }
 
@@ -755,6 +1044,16 @@ func slicesContainsAddr(list []netip.AddrPort, text string) bool {
 		}
 	}
 	return false
+}
+
+// capturedOf returns one announcement with the port from the captured packets, as an attacker would record it.
+func capturedOf(t *testing.T, n *simNet, port uint16) announcement {
+	t.Helper()
+	for a := range announcementsFrom(n.captured(), port) {
+		return a
+	}
+	t.Fatalf("no announcement with port %d was captured", port)
+	return announcement{}
 }
 
 // TestFalseAnnouncement checks LD-1, LD-9 and LD-11 with announcements that no member can verify, and with
@@ -806,46 +1105,171 @@ func TestFalseAnnouncement(t *testing.T) {
 			}
 		})
 	})
+	// Criterion 3, LD-9: after 4 packets of one source in a second the fifth is checked, after more the next is not.
 	t.Run("flood from one source", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t, t.Context())
 			defer f.close()
-			waitView(t, f.a, time.Minute, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
-			attacker := netip.MustParseAddrPort("10.0.0.7:5353")
-			// The same bogus packet 10,000 times in one simulated second: the source limit drops the excess.
+			waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
+			advance(10 * time.Second)
 			bogus := newTestAnnouncement(t, pattern(0x66, sessionPartLength), f.idB.DeviceID(), 40002, 0x30)
-			packet := packetOf(t, bogus, "10.0.0.7")
-			for range 10000 {
-				f.net.inject(attacker, packet)
+			// send injects n bogus packets and then a genuine one, all from one address in one instant.
+			send := func(host string, n int, port uint16, seed byte) {
+				from := netip.AddrPortFrom(mustAddr(host), mdnsPort)
+				packet := packetOf(t, bogus, host)
+				for range n {
+					f.net.inject(from, packet)
+					synctest.Wait()
+				}
+				f.net.inject(from, packetOf(t, newTestAnnouncement(t, testSessionPart(), f.idB.DeviceID(), port, seed), host))
+				synctest.Wait()
 			}
-			advance(time.Second)
-			synctest.Wait()
-			v, _ := f.a.View()
-			if len(v.Devices) != 1 || !listed(v, f.idB.DeviceID()) {
-				t.Fatalf("view lists %d devices after the flood, want only B", len(v.Devices))
+			has := func(addr string) bool {
+				v, _ := f.a.View()
+				return len(v.Devices) == 1 && slicesContainsAddr(v.Devices[0].Addresses, addr)
 			}
+			send("10.0.0.6", localRate-1, 40600, 0x31)
+			if !has("10.0.0.6:40600") {
+				t.Fatal("a sighting within the limit was dropped")
+			}
+			send("10.0.0.7", 10000, 40700, 0x32)
+			if has("10.0.0.7:40700") {
+				t.Fatal("a sighting above the limit of its source was taken")
+			}
+			// A new device is still found after the flood.
+			idC := identityWithKey(t, 1, testSessionPart())
+			if err := f.a.SetDevices([]DeviceID{f.idB.DeviceID(), idC.DeviceID()}); err != nil {
+				t.Fatal(err)
+			}
+			c := startDiscovery(t, t.Context(), idC, 40003, f.net.host("10.0.0.3"), newNetPolicy())
+			defer func() { _ = c.Close() }()
+			waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, idC.DeviceID()) })
 		})
 	})
+	// LD-9: when the table of sources is full, a new source is refused, but a listed one is not.
 	t.Run("many sources", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t, t.Context())
 			defer f.close()
-			waitView(t, f.a, time.Minute, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
-			// More sources than the rate limit remembers, each with one bogus announcement in the same second.
+			waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
+			advance(10 * time.Second)
 			bogus := newTestAnnouncement(t, pattern(0x66, sessionPartLength), f.idB.DeviceID(), 40002, 0x31)
-			packet := packetOf(t, bogus, "10.0.1.1")
-			for i := range localSources + 36 {
-				src := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 1, byte(i + 1)}), 5353)
-				f.net.inject(src, packet)
+			packet := packetOf(t, bogus, "10.0.0.100")
+			for i := range localSources + 1 {
+				f.net.inject(netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 0, byte(100 + i)}), mdnsPort), packet)
+				synctest.Wait()
 			}
-			advance(time.Second)
-			synctest.Wait()
+			for _, x := range []struct {
+				host string
+				port uint16
+				seed byte
+			}{{"10.0.0.250", 40700, 0x32}, {"10.0.0.2", 40800, 0x33}} {
+				genuine := newTestAnnouncement(t, testSessionPart(), f.idB.DeviceID(), x.port, x.seed)
+				f.net.inject(netip.AddrPortFrom(mustAddr(x.host), mdnsPort), packetOf(t, genuine, x.host))
+				synctest.Wait()
+			}
 			v, _ := f.a.View()
-			if len(v.Devices) != 1 || !listed(v, f.idB.DeviceID()) {
-				t.Fatalf("view lists %d devices after the sources, want only B", len(v.Devices))
+			if slicesContainsAddr(v.Devices[0].Addresses, "10.0.0.250:40700") {
+				t.Fatal("a new source got a place in the full table")
+			}
+			if !slicesContainsAddr(v.Devices[0].Addresses, "10.0.0.2:40800") {
+				t.Fatal("a listed source was refused while the table was full")
 			}
 		})
 	})
+	// Criterion 3: a false announcement leads to a refused session and does not stop discovery. The attacker
+	// replays the values of B with its own port, first with other keys, then with the session part of the group.
+	for _, tc := range []struct {
+		name string
+		part []byte
+	}{
+		{"refused session with other keys", pattern(0x66, sessionPartLength)},
+		{"refused session with the session part", testSessionPart()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				f := newFixture(t, ctx)
+				defer f.close()
+				waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
+				attacker := identityWithKey(t, 1, tc.part)
+				f.serve.set("10.0.0.7:40666", func(conn net.Conn) {
+					if sess, err := Accept(ctx, conn, attacker, []DeviceID{f.idA.DeviceID()}); err == nil {
+						_ = sess.Close()
+					}
+				})
+				replayed := capturedOf(t, f.net, 40002)
+				replayed.port = 40666
+				f.net.inject(netip.MustParseAddrPort("10.0.0.7:5353"), packetOf(t, replayed, "10.0.0.7"))
+				waitView(t, f.a, time.Second, func(v LocalView) bool {
+					return len(v.Devices) == 1 && slicesContainsAddr(v.Devices[0].Addresses, "10.0.0.7:40666")
+				})
+				_, err := f.a.OpenAddress(ctx, f.idB.DeviceID(), netip.MustParseAddrPort("10.0.0.7:40666"))
+				if codeOf(err) != CodeWrongDeviceKey {
+					t.Fatalf("session with the attacker: %v", err)
+				}
+				sess, err := f.a.Open(ctx, f.idB.DeviceID())
+				if err != nil {
+					t.Fatal(err)
+				}
+				exchangeAccepted(t, sess, f.accepted)
+				if v, _ := f.a.View(); v.State != LocalSearching {
+					t.Fatalf("state %v, want searching", v.State)
+				}
+				idC := identityWithKey(t, 1, testSessionPart())
+				if err := f.a.SetDevices([]DeviceID{f.idB.DeviceID(), idC.DeviceID()}); err != nil {
+					t.Fatal(err)
+				}
+				c := startDiscovery(t, ctx, idC, 40003, f.net.host("10.0.0.3"), newNetPolicy())
+				defer func() { _ = c.Close() }()
+				waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, idC.DeviceID()) })
+			})
+		})
+	}
+	// Criterion 3, LD-11: a replay repeated for 70 s never displaces the genuine address, and a later change of
+	// the address of B still gets through (criterion 4).
+	for _, tc := range []struct {
+		name string
+		from func(i int) netip.AddrPort // address and port of the i-th replay
+	}{
+		{"replay with six ports", func(i int) netip.AddrPort {
+			return netip.MustParseAddrPort(fmt.Sprintf("10.0.0.7:%d", 40700+i))
+		}},
+		{"replay from six addresses", func(i int) netip.AddrPort {
+			return netip.MustParseAddrPort(fmt.Sprintf("10.0.0.%d:40700", 11+i))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t, t.Context())
+				defer f.close()
+				waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
+				replayed := capturedOf(t, f.net, 40002)
+				for range 70 {
+					for i := range 6 {
+						src := tc.from(i)
+						replayed.port = src.Port()
+						f.net.inject(netip.AddrPortFrom(src.Addr(), mdnsPort), packetOf(t, replayed, src.Addr().String()))
+						synctest.Wait()
+					}
+					v, _ := f.a.View()
+					if firstAddress(v, f.idB.DeviceID()) != "10.0.0.2:40002" || len(v.Devices[0].Addresses) > maxLocalAddresses {
+						t.Fatalf("devices %v; the genuine address must be first of at most %d", v.Devices, maxLocalAddresses)
+					}
+					advance(time.Second)
+				}
+				sess, err := f.a.Open(t.Context(), f.idB.DeviceID())
+				if err != nil {
+					t.Fatal(err)
+				}
+				exchangeAccepted(t, sess, f.accepted)
+				f.hostB.setAddr("10.0.0.9")
+				waitView(t, f.a, 10*time.Second, func(v LocalView) bool {
+					return firstAddress(v, f.idB.DeviceID()) == "10.0.0.9:40002"
+				})
+			})
+		})
+	}
 	t.Run("replay from another address", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t, t.Context())
@@ -992,6 +1416,14 @@ func TestDialFailure(t *testing.T) {
 		{"unreachable on macOS while no permission", "darwin", unreachable, LocalNoPermission, CodeLocalPermission},
 		{"unreachable on macOS while searching", "darwin", unreachable, LocalSearching, CodeConnectionFailed},
 		{"unreachable on Linux while no permission", "linux", unreachable, LocalNoPermission, CodeConnectionFailed},
+		{"unreachable on macOS while starting", "darwin", unreachable, LocalStarting, CodeConnectionFailed},
+		{"unreachable on macOS while blocked", "darwin", unreachable, LocalBlocked, CodeConnectionFailed},
+		{"unreachable on Windows while no permission", "windows", unreachable, LocalNoPermission, CodeConnectionFailed},
+		{"permission refused on macOS", "darwin", fs.ErrPermission, LocalSearching, CodeLocalPermission},
+		{"permission refused on Windows", "windows", fs.ErrPermission, LocalSearching, CodeLocalPermission},
+		{"WSAEACCES on Windows", "windows", &net.OpError{Op: "dial", Err: syscall.Errno(10013)}, LocalSearching, CodeLocalPermission},
+		{"timeout", "linux", &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}, LocalSearching, CodeConnectionFailed},
+		{"refused by the policy", "darwin", &Error{Code: CodeDestinationRefused, Err: errTunnel}, LocalNoPermission, CodeDestinationRefused},
 		{"coded error keeps its code", "linux", &Error{Code: CodeWrongDeviceKey, Err: errors.New("key")}, LocalSearching, CodeWrongDeviceKey},
 	}
 	for _, tt := range tests {
@@ -1029,15 +1461,6 @@ func TestDialFailure(t *testing.T) {
 			_, err := d.OpenAddress(t.Context(), DeviceID{1}, netip.MustParseAddrPort("10.0.0.2:0"))
 			if codeOf(err) != CodeInvalidArgument {
 				t.Fatalf("OpenAddress with port 0: %v", err)
-			}
-		})
-	})
-	t.Run("typed tunnel address is refused", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			d := freshDiscovery(t, t.Context(), newSimNet().host("10.0.0.1"))
-			defer func() { _ = d.Close() }()
-			if _, err := d.OpenAddress(t.Context(), DeviceID{1}, netip.MustParseAddrPort("[fd7a:115c:a1e0::1]:40002")); err == nil {
-				t.Fatal("OpenAddress to a tunnel address did not fail")
 			}
 		})
 	})

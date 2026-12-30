@@ -38,9 +38,6 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 37 | Announce and recognise an invitation: `k=j` and its tag from the joining code (N-39, Table 4). `peer` ignores invitations until the joining exchange sends and matches them | KR-047 |
 | 38 | Local discovery on networks with IPv6 only. Discovery uses IPv4 multicast only (`sync/peer/mdnssocket.go`) | KR-048 or later |
 | 39 | The macOS app needs `NSLocalNetworkUsageDescription`, and the service type under `NSBonjourServices`, in its `Info.plist`, or the system refuses the local network. This comes from Apple's general rules (TN3179, see [doc/README.md](README.md), sources A1 and A2). It was not tried on a Mac | KR-065 or later |
-| 40 | A change of address sends the same announcement again. N-37 asks for a new instance name, salt and tag after each change of address. `checkAddresses` in `sync/peer/discovery.go` does not make one yet | KR-048 |
-| 41 | On macOS, a unicast dial that fails with EHOSTUNREACH sets the state to `LocalNoPermission` even when the other device is switched off, until the next successful send (`dialFailure` and `runLoop.dialFailed` in `sync/peer/discovery.go`). The rule of VD-57 and the plan allow this only while the state already is no permission. `TestDialFailure`, case "permission refused on macOS", pins the present behaviour and must change with the fix | KR-048 |
-
 ## Dark factory
 
 | No. | Item | Needed before |

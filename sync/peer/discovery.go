@@ -26,9 +26,14 @@ package peer
 //        (TestDiscoveryClose).
 //   LD-8 An invalid configuration stops the start with CodeInvalidArgument (TestDiscoveryBadConfiguration).
 //   LD-9 Sightings of one source address are limited to localRate a second; the excess is dropped before any
-//        tag check, and a source that is listed for a device is not refused a place (TestFalseAnnouncement, subtest "flood").
+//        tag check, and a source that is listed for a device is not refused a place (TestFalseAnnouncement,
+//        subtests "flood from one source" and "many sources").
 //   LD-10 A new announcement, with a new instance, salt and tag, is sent when the own addresses change (TestDiscoveryAfterAddressChange).
-//   LD-11 A replay of a known announcement never removes a genuine address (TestFalseAnnouncement, TestFoundDevice...).
+//   LD-11 A replay of a known announcement never removes a genuine address (TestFalseAnnouncement, subtests
+//        "replay with six ports" and "replay from six addresses", and TestFoundDevice...).
+//   LD-12 When the own addresses cannot be read, nothing is sent, the loop keeps its pace, and old addresses
+//        still expire (TestDiscoveryAddressFailure).
+//   LD-13 SetDevices sends the announcement and the query again at once (TestDiscoverySetDevicesPublishes).
 
 import (
 	"context"
@@ -518,15 +523,16 @@ func (d *Discovery) run(ctx context.Context) {
 }
 
 // nextDelay returns the time to the next wake: the first fast wake, the periodic check, or the next
-// announcement when that comes first.
+// announcement when that comes first. An announcement that is already overdue does not count, because a
+// wake has just failed to send it: it waits for the next wake, so that the loop never spins (LD-12).
 func (r *runLoop) nextDelay() time.Duration {
 	delay := localPoll
 	if len(r.fast) > 0 {
 		delay = r.fast[0]
 	}
 	if len(r.own) > 0 {
-		if until := r.nextAnnounce.Sub(r.d.cfg.Clock.Now()); until < delay {
-			delay = max(until, 0)
+		if until := r.nextAnnounce.Sub(r.d.cfg.Clock.Now()); until > 0 && until < delay {
+			delay = until
 		}
 	}
 	return delay
@@ -549,14 +555,13 @@ func (r *runLoop) tick() {
 		}
 		r.net = n
 	}
-	changed, ok := r.checkAddresses()
-	if !ok {
-		return
-	}
-	if len(r.own) == 0 || changed || !now.Before(r.nextAnnounce) {
-		r.announce(now)
-	} else if fastWake || r.state != LocalSearching {
-		r.publish()
+	// Without the addresses nothing is sent, but the echo and the expiry are still checked.
+	if changed, ok := r.checkAddresses(); ok {
+		if len(r.own) == 0 || changed || !now.Before(r.nextAnnounce) {
+			r.announce(now)
+		} else if fastWake || r.state != LocalSearching {
+			r.publish()
+		}
 	}
 	r.checkEcho(now)
 	r.expire(now)
