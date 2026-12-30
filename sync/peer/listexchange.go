@@ -445,17 +445,17 @@ func (s *Session) writeList(x *listRun) error {
 	}
 	if peer.listDigest != own.list.digest {
 		if peer.linkDigest != own.list.linkDigest {
-			if err := writeObject(s, ObjectLink, own.link); err != nil {
+			if err := writeObject(s, frameListPart, ObjectLink, own.link); err != nil {
 				return err
 			}
 		}
 		if peer.baseDigest != own.list.baseDigest {
-			if err := writeObject(s, ObjectBase, own.base); err != nil {
+			if err := writeObject(s, frameListPart, ObjectBase, own.base); err != nil {
 				return err
 			}
 		}
 		for _, o := range own.held {
-			if err := writeObject(s, o.Kind, o.Bytes); err != nil {
+			if err := writeObject(s, frameListPart, o.Kind, o.Bytes); err != nil {
 				return err
 			}
 		}
@@ -488,8 +488,9 @@ func u32Length(n uint64) (uint32, error) {
 	return uint32(n), nil
 }
 
-// writeObject sends one object as LIST_PART frames of at most 65,000 bytes each, one Write per frame.
-func writeObject(s *Session, kind ObjectKind, raw []byte) error {
+// writeObject sends one object as frames of type frame (LIST_PART, or JOIN_PACKAGE in a join) of at
+// most 65,000 bytes each, one Write per frame. Both frame types carry the same payload layout.
+func writeObject(s *Session, frame frameType, kind ObjectKind, raw []byte) error {
 	total, err := u32Length(uint64(len(raw)))
 	if err != nil {
 		return err
@@ -502,7 +503,7 @@ func writeObject(s *Session, kind ObjectKind, raw []byte) error {
 		binary.BigEndian.PutUint32(payload[1:5], total)
 		binary.BigEndian.PutUint32(payload[5:9], uint32(off))
 		copy(payload[listPartHeadLength:], raw[off:off+n])
-		if _, err := s.tls.Write(encodeFrame(frameListPart, payload)); err != nil {
+		if _, err := s.tls.Write(encodeFrame(frame, payload)); err != nil {
 			return err
 		}
 		off += n
@@ -556,9 +557,28 @@ func listKindLimit(kind ObjectKind) (uint32, bool) {
 	return 0, false
 }
 
-// listAssembler collects the LIST_PART frames of the other device into objects (X-5, X-6, X-7).
+// kindSealedKeys is the kind of the sealed key messages of a JOIN_PACKAGE (joinmessage.go). It is
+// not a kind of LIST_PART: a normal session refuses it.
+const kindSealedKeys = ObjectKind(9)
+
+// joinKindLimit returns the largest size of an object kind in a JOIN_PACKAGE, and false for a kind
+// that a join does not carry. A join carries the link, the base and the changes (kinds 1 to 5) and
+// one sealed key message of at most joinPackageMaxLength bytes (kind 9).
+func joinKindLimit(kind ObjectKind) (uint32, bool) {
+	if kind == kindSealedKeys {
+		return joinPackageMaxLength, true
+	}
+	if kind < ObjectLink || kind > ObjectConfirmation {
+		return 0, false
+	}
+	return listKindLimit(kind)
+}
+
+// listAssembler collects the LIST_PART frames of the other device into objects (X-5, X-6, X-7). In a
+// join (join is set) it collects the JOIN_PACKAGE frames instead, under joinKindLimit.
 type listAssembler struct {
 	group, linkDigest [identifierLength]byte
+	join              bool
 	open              bool
 	kind              ObjectKind
 	total             uint32
@@ -566,17 +586,23 @@ type listAssembler struct {
 	announced         uint64
 	objects           []SignedObject // the objects to take, in arrival order; links are not among them
 	linkDiffers       bool           // a handover or recovery link of another digest came; it is not stored
+	sealed            []byte         // the sealed key messages of a join, taken once (kind 9)
+	sealedSeen        bool
 }
 
-// part takes one LIST_PART payload. The payload is at least listPartMinLength bytes long (frame.go).
+// part takes one LIST_PART payload, or one JOIN_PACKAGE payload in a join. The payload is at least
+// listPartMinLength bytes long (frame.go).
 func (a *listAssembler) part(p []byte) error {
 	kind := ObjectKind(p[0])
 	total := binary.BigEndian.Uint32(p[1:5])
 	offset := binary.BigEndian.Uint32(p[5:9])
 	chunk := p[listPartHeadLength:]
 	limit, known := listKindLimit(kind)
+	if a.join {
+		limit, known = joinKindLimit(kind)
+	}
 	if !known {
-		return listMalformed("LIST_PART has kind %d", kind)
+		return listMalformed("list part has kind %d", kind)
 	}
 	if !a.open {
 		if offset != 0 {
@@ -610,11 +636,23 @@ func (a *listAssembler) part(p []byte) error {
 
 // finish checks a complete object (X-6). An object that does not parse closes the exchange.
 func (a *listAssembler) finish(kind ObjectKind, raw []byte) error {
+	if kind == kindSealedKeys {
+		if a.sealedSeen {
+			return listMalformed("join package has more than one sealed key message")
+		}
+		a.sealedSeen, a.sealed = true, raw
+		return nil
+	}
 	switch kind {
 	case ObjectLink:
 		so, err := parseObject(ObjectLink, raw)
 		if err != nil {
 			return err
+		}
+		if a.join {
+			// The create link of a join names the group that is joined (joingroup.go, storeJoined).
+			a.objects = append(a.objects, SignedObject{Kind: ObjectLink, Bytes: raw})
+			return nil
 		}
 		if so.digest == a.linkDigest {
 			return nil

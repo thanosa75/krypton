@@ -23,6 +23,8 @@ func TestRefusalCodesAreInTheSpecification(t *testing.T) {
 		peer.StaleLink, peer.OlderVersion, peer.SameVersionLost, peer.KeyNumberTooLow, peer.AdminMissing,
 		peer.DeviceRemoved, peer.UnknownSigner, peer.AdditionByRemovedDevice, peer.OtherPerson,
 		peer.AdditionConflict, peer.OldCounter, peer.WrongKeyNumber, peer.KeysMissing,
+		peer.NotAdmin, peer.CommitmentMismatch, peer.IdentityMismatch, peer.NumbersDiffer,
+		peer.WrongRecipient, peer.NoAccess, peer.KeyNotOpened, peer.KeyCheckFailed,
 	}
 	for _, c := range codes {
 		row := "| `" + string(c) + "` |"

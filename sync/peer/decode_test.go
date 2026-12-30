@@ -595,6 +595,59 @@ func TestDeviceRecordVectors(t *testing.T) {
 	})
 }
 
+// TestJoinRecordVector checks that the join record of N-15 decodes with key number 0, and that encode
+// gives the bytes of the vector back.
+func TestJoinRecordVector(t *testing.T) {
+	raw := vectorOf(t, networkDocument, "device-record-join").output(t)
+	rec, err := parseJoinRecord(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.keyNumber != 0 || rec.sequence != 1 {
+		t.Errorf("key number %d and sequence %d, want 0 and 1", rec.keyNumber, rec.sequence)
+	}
+	if !slices.Equal(rec.regions, []uint16{10, 4, 21}) {
+		t.Errorf("regions = %v, want [10 4 21]", rec.regions)
+	}
+	want := []netip.AddrPort{
+		netip.MustParseAddrPort("192.0.2.10:41641"),
+		netip.MustParseAddrPort("[2001:db8::10]:41641"),
+	}
+	if !slices.Equal(rec.addresses, want) {
+		t.Errorf("addresses = %v, want %v", rec.addresses, want)
+	}
+	got, err := rec.encode()
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Errorf("encode = %x, want %x", got, raw)
+	}
+}
+
+// TestJoinRecordRefusals changes the join record of the vector, and checks that parseJoinRecord refuses
+// a member record, a key number other than 0 and a tunnel address that does not follow from the key.
+func TestJoinRecordRefusals(t *testing.T) {
+	join := vectorOf(t, networkDocument, "device-record-join").output(t)
+	const keyOffset = 1 + identifierLength // version and device identifier
+	const tunnelOffset = keyOffset + 4 + 8 + networkKeyLength + networkKeyLength
+	member := vectorOf(t, networkDocument, "device-record-member").output(t)
+	tests := []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "member record", raw: member},
+		{name: "key number 1", raw: func() []byte { b := slices.Clone(join); b[keyOffset+3] = 1; return b }()},
+		{name: "tunnel address changed", raw: func() []byte { b := slices.Clone(join); b[tunnelOffset] ^= 0xff; return b }()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseJoinRecord(tt.raw)
+			wantRefusal(t, err, MalformedObject)
+		})
+	}
+}
+
 // TestRecordRefusals changes the member record of the vector, and checks the refusal of each change.
 func TestRecordRefusals(t *testing.T) {
 	member := vectorOf(t, networkDocument, "device-record-member").output(t)

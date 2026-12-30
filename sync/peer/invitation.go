@@ -226,6 +226,13 @@ func (j *Join) Release() {
 	}
 }
 
+// deadline is the time at which a join that has not opened ends by time: joinTimeAfterProof after
+// its proof. A waiting join sets its timer to this instant. It does not depend on the lifetime of
+// the code, because a join that proved in time keeps the invitation (stateLocked).
+func (j *Join) deadline() time.Time {
+	return j.proved.Add(joinTimeAfterProof)
+}
+
 // Err returns nil while the join may go on. Otherwise it gives INVITATION_CANCELLED
 // when the context has ended or a cancel stopped the join, and TIMED_OUT when the join
 // was released or 120 s have passed since its proof before it opened.

@@ -7,7 +7,9 @@
 // members and devices. It runs a network node for each group. It also opens
 // sessions over a connection of the caller, and a session proves the group key
 // before it carries data. It finds the devices of a group on the local network and opens a session to the
-// address found. The joining protocol does not exist yet.
+// address found. It holds the formats of the joining protocol: the proofs, the
+// commitment and opening, the decision, the key messages sealed to a newcomer,
+// and the encrypted exchange of device records.
 package peer
 
 import (
@@ -55,6 +57,19 @@ const (
 	OldCounter              Code = "OLD_COUNTER"
 	WrongKeyNumber          Code = "WRONG_KEY_NUMBER"
 	KeysMissing             Code = "KEYS_MISSING"
+)
+
+// The refusals of section 14 of PEER_GROUPS_SPEC.md for the joining protocol and the key messages.
+// Each value is the name of the refusal in that table.
+const (
+	NotAdmin           Code = "NOT_ADMIN"
+	CommitmentMismatch Code = "COMMITMENT_MISMATCH"
+	IdentityMismatch   Code = "IDENTITY_MISMATCH"
+	NumbersDiffer      Code = "NUMBERS_DIFFER"
+	WrongRecipient     Code = "WRONG_RECIPIENT"
+	NoAccess           Code = "NO_ACCESS"
+	KeyNotOpened       Code = "KEY_NOT_OPENED"
+	KeyCheckFailed     Code = "KEY_CHECK_FAILED"
 )
 
 // CodeListDiffers is the end of the list exchange with differing confirmations (G-49). The
@@ -134,6 +149,16 @@ const (
 	CodeConnectionFailed Code = "CONNECTION_FAILED"
 	// CodeRefused: the other device refused with a reason that this package does not know (P-73).
 	CodeRefused Code = "REFUSED"
+)
+
+// The codes below end a join on this device. They are local and are never sent as REFUSE.
+const (
+	// JoinRejected: the person at the inviting device rejected the newcomer (JOIN_DECISION 3).
+	JoinRejected Code = "JOIN_REJECTED"
+	// InvitationEnded: the invitation ended before the approval (JOIN_DECISION 4).
+	InvitationEnded Code = "INVITATION_ENDED"
+	// JoinNotCompleted: the join did not reach JOIN_DONE, so the newcomer holds no group.
+	JoinNotCompleted Code = "JOIN_NOT_COMPLETED"
 )
 
 // ErrRefused is in the chain of an error that the other device reported with REFUSE.

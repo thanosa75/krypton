@@ -166,6 +166,28 @@ func wantCode(t *testing.T, err error, want Code) {
 	}
 }
 
+// TestJoinDeadlineIsProofPlusTwoMinutes pins the deadline of a join that has not opened: joinTimeAfterProof
+// after its proof, which is not the lifetime of the code. The join still holds the code after the lifetime.
+func TestJoinDeadlineIsProofPlusTwoMinutes(t *testing.T) {
+	clock := newFakeClock(invitationStart)
+	inv := newTestInvitation(t, context.Background(), clock, Settings{CodeLifetime: 10 * time.Minute})
+	code, err := inv.Code()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(9 * time.Minute)
+	j := mustProve(t, inv, proofOf(t, code))
+	want := invitationStart.Add(9*time.Minute + joinTimeAfterProof)
+	if got := j.deadline(); !got.Equal(want) {
+		t.Errorf("deadline = %v, want %v", got, want)
+	}
+	clock.Advance(90 * time.Second)
+	wantCode(t, inv.Err(), InvitationExpired)
+	if err := j.Err(); err != nil {
+		t.Errorf("a join that proved in time is stopped by the lifetime: %v", err)
+	}
+}
+
 // wantOpen checks that the invitation is open.
 func wantOpen(t *testing.T, inv *Invitation) {
 	t.Helper()

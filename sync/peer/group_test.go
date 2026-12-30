@@ -1120,9 +1120,18 @@ func TestLoadRefusesForgedGroups(t *testing.T) {
 	for i := range other {
 		other[i] = 0x55
 	}
-	var otherAdmin DeviceID
-	otherAdmin[0] = 0x42
-	adminLink, adminID := forgeLink(t, otherAdmin)
+	// The phone of the fixture is listed with valid keys, as the admin of the link, and the device of the store
+	// (whose keys differ from the fixture's) is not listed at all.
+	fx := fixtures(t)
+	listed := fx.phone.entry
+	adminLink, adminID := forgeLink(t, listed.id)
+	unlisted := scenarioBase(t, intact, listed.id, adminID, adminID).body()
+	unlisted.people = []personEntry{{id: listed.person, name: "Admin"}}
+	unlisted.devices = []deviceEntry{listed}
+	unlistedBody, err := unlisted.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		name  string
@@ -1143,10 +1152,10 @@ func TestLoadRefusesForgedGroups(t *testing.T) {
 			cause: errBaseOtherGroup,
 		},
 		{
-			name:  "admin is another device",
+			name:  "device is not listed in the base",
 			link:  adminLink,
-			base:  signScenario(t, labelSignBase, scenarioBase(t, intact, device, adminID, adminID).encoded(t)),
-			cause: errNotAdmin,
+			base:  signScenario(t, labelSignBase, unlistedBody),
+			cause: errNotListed,
 		},
 	}
 	for _, tc := range tests {
@@ -1175,7 +1184,8 @@ func TestNoPrintableSecret(t *testing.T) {
 		got = append(got, typ.Method(i).Name)
 	}
 	// Accept and Dial are the exchange of the member list (listexchange.go, KR-032).
-	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "SignedBase", "SignedLink"}
+	// NotCompleted and RemoveNotCompleted are the admin's view of the join (joingroup.go, KR-035).
+	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "NotCompleted", "RemoveNotCompleted", "SignedBase", "SignedLink"}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods of *Group = %v, want %v", got, want)

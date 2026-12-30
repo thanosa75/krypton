@@ -230,6 +230,40 @@ func listsDevice(l *MemberList, id DeviceID) bool {
 // TestPairedDeviceAcceptedByOfflineDevice checks X-3 and X-9. The admin adds the laptop while the phone is offline.
 // The phone meets the admin and learns the laptop. Then the laptop dials the phone, which accepts it, and the laptop
 // takes from the phone the addition that it lacks, so it lists itself.
+// TestJoinPackageKinds pins the kinds that a JOIN_PACKAGE carries: the kinds 1 to 5, and one sealed key
+// message of kind 9 of at most joinPackageMaxLength bytes. A normal LIST_PART refuses kind 9, and a join
+// refuses the other kinds of the list (6 to 8) and a second sealed key message.
+func TestJoinPackageKinds(t *testing.T) {
+	part := func(kind ObjectKind, total uint32, body []byte) []byte {
+		p := make([]byte, listPartHeadLength+len(body))
+		p[0] = byte(kind)
+		binary.BigEndian.PutUint32(p[1:5], total)
+		copy(p[listPartHeadLength:], body)
+		return p
+	}
+	const sealedText = "sealed key messages"
+	sealed := []byte(sealedText)
+	const total = uint32(len(sealedText))
+
+	checkCode(t, (&listAssembler{}).part(part(kindSealedKeys, total, sealed)), CodeMalformedMessage)
+
+	for _, kind := range []ObjectKind{kindRemovalNotice, kindLeaveNotice, kindKeyMessage} {
+		checkCode(t, (&listAssembler{join: true}).part(part(kind, 1, []byte{0})), CodeMalformedMessage)
+	}
+
+	tooLarge := uint32(joinPackageMaxLength + 1)
+	checkCode(t, (&listAssembler{join: true}).part(part(kindSealedKeys, tooLarge, []byte{0})), CodeMalformedMessage)
+
+	a := &listAssembler{join: true}
+	if err := a.part(part(kindSealedKeys, total, sealed)); err != nil {
+		t.Fatalf("the sealed key messages are refused: %v", err)
+	}
+	if !bytes.Equal(a.sealed, sealed) {
+		t.Errorf("the sealed key messages are %q, want %q", a.sealed, sealed)
+	}
+	checkCode(t, a.part(part(kindSealedKeys, total, sealed)), CodeMalformedMessage)
+}
+
 func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 	t.Parallel()
 	_, admin, f := scenarioCopy(t)

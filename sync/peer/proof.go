@@ -125,7 +125,13 @@ func (i *Identity) sessionProofKey(ctx context.Context) ([]byte, error) {
 // exporterValue returns the TLS exporter of a completed handshake (P-56). The
 // caller overwrites it. An error gives CodeHandshakeFailed.
 func exporterValue(cs tls.ConnectionState) ([]byte, error) {
-	value, err := cs.ExportKeyingMaterial(exporterLabel, []byte{}, exporterLength)
+	return exportLabel(cs, exporterLabel)
+}
+
+// exportLabel is the shared body of the exporters: the exporter of label, 32 bytes, empty context.
+// The join exporter label, EXPORTER-krypton-join-v1, is added with the join session.
+func exportLabel(cs tls.ConnectionState, label string) ([]byte, error) {
+	value, err := cs.ExportKeyingMaterial(label, []byte{}, exporterLength)
 	if err != nil {
 		return nil, &Error{Code: CodeHandshakeFailed, Err: fmt.Errorf("TLS exporter: %w", err)}
 	}

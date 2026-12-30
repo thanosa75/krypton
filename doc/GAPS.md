@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, local discovery of KR-048 builds part of GAP-11, and the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31**, 2026-12-30. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, and the join of KR-035 builds part of GAP-10**, 2026-12-30. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -13,7 +13,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | Gap | State | Phase |
 |---|---|---|
 | GAP-09 | Rule fixed, work planned | 3 |
-| GAP-10 | Rule fixed, work planned | 2 |
+| GAP-10 | Rule fixed, built in part (KR-035) | 2 |
 | GAP-11 | Rule fixed, part built, work planned | 2 |
 | GAP-12 | Rule fixed, built in part (KR-043) | 2 |
 | GAP-13 | Rule fixed, work planned | 3 measure, 6 decide on cleanup |

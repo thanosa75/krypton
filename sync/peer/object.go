@@ -94,6 +94,8 @@ const (
 	labelSignConfirmation = "sign-confirmation"
 	// labelListDigest is the label of the digest of the member list (G-48).
 	labelListDigest = "list-digest"
+	// labelSignKey is the label of a key message, signed by the group signing key or the record-signing key (section 3.5, P-50).
+	labelSignKey = "sign-key"
 )
 
 // Role is the role of a person in a shared vault (section 3.3).
@@ -578,6 +580,52 @@ func appendDevice(dst []byte, d deviceEntry) ([]byte, error) {
 	dst = append(dst, d.receiving1...)
 	dst = append(dst, d.receiving2...)
 	return dst, nil
+}
+
+// encode returns the bytes of the device record (N-13). The tunnel address is the one that
+// follows from the network key and the device, the used relay regions come first with zeros
+// after them, and each address is 16 bytes and a port. The record is not checked for its
+// key number, so that the join record and the other records can both be encoded.
+func (r recordBody) encode() ([]byte, error) {
+	if err := checkLength("network key", r.networkKey, networkKeyLength); err != nil {
+		return nil, err
+	}
+	if err := checkLength("discovery key", r.discoveryKey, networkKeyLength); err != nil {
+		return nil, err
+	}
+	if len(r.regions) > recordRegions {
+		return nil, invalid("device record has %d regions, the limit is %d", len(r.regions), recordRegions)
+	}
+	if len(r.addresses) > maxRecordAddresses {
+		return nil, invalid("device record has %d addresses, the limit is %d", len(r.addresses), maxRecordAddresses)
+	}
+	tunnel, err := tunnelAddress(r.networkKey, r.device)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, recordHeadLength+len(r.addresses)*recordAddressLength)
+	out = append(out, recordVersion)
+	out = append(out, r.device[:]...)
+	out = binary.BigEndian.AppendUint32(out, r.keyNumber)
+	out = binary.BigEndian.AppendUint64(out, r.sequence)
+	out = append(out, r.networkKey...)
+	out = append(out, r.discoveryKey...)
+	tunnel16 := tunnel.As16()
+	out = append(out, tunnel16[:]...)
+	for i := range recordRegions {
+		var slot uint16
+		if i < len(r.regions) {
+			slot = r.regions[i]
+		}
+		out = binary.BigEndian.AppendUint16(out, slot)
+	}
+	out = append(out, byte(len(r.addresses)))
+	for _, a := range r.addresses {
+		addr16 := a.Addr().As16()
+		out = append(out, addr16[:]...)
+		out = binary.BigEndian.AppendUint16(out, a.Port())
+	}
+	return out, nil
 }
 
 // appendText appends a text as a u16 length and its bytes. The text must be valid UTF-8 and at most limit bytes.
