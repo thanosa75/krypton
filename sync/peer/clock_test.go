@@ -41,7 +41,7 @@ func (c skewedClock) AfterFunc(d time.Duration, f func()) func() bool {
 // bubbleClock is the clock of a synctest bubble moved to 2027-01-01 and then by skew. The clock
 // of a bubble starts on 2000-01-01, which P-70 refuses.
 func bubbleClock(skew time.Duration) Clock {
-	base := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).Sub(time.Now())
+	base := time.Until(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 	return skewedClock{skew: base + skew}
 }
 
@@ -421,7 +421,7 @@ func TestClockOwnTimeImpossible(t *testing.T) {
 	cert := transportCertificate(t, raw)
 	ctx := t.Context()
 	lconn, rconn := pipeConns()
-	skew := time.Date(1969, 1, 1, 0, 0, 0, 0, time.UTC).Sub(time.Now())
+	skew := time.Until(time.Date(1969, 1, 1, 0, 0, 0, 0, time.UTC))
 	done := startSide(ctx, lconn, local, true, raw.DeviceID(), withClock(skewedClock{skew: skew}))
 	rawGot := async(func() []byte {
 		var got []byte

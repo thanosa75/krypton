@@ -29,8 +29,6 @@ const (
 	minClockMs = 1577836800000
 	// maxClockMs is 2100-01-01T00:00:00Z in milliseconds since the Unix epoch, included in the valid times (P-70).
 	maxClockMs = 4102444800000
-	// clockTimeLength is the length of the own time in a CLOCK_RESPONSE, in milliseconds, big-endian (P-67).
-	clockTimeLength = 8
 )
 
 var (

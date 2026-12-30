@@ -1137,6 +1137,7 @@ func TestClassicalServers(t *testing.T) {
 				if _, err := tc.Write(proof); err != nil {
 					return err
 				}
+				_ = answerClock(tc)
 				_, _ = io.Copy(io.Discard, tc)
 				return nil
 			})
