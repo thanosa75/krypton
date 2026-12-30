@@ -419,7 +419,7 @@ Stories KR-022 to KR-049, KR-143 and KR-144. The form, the assumptions (Q number
 
 **Accepted when**
 1. Given the administering device, when it removes one device, or a person with all their devices, then it creates a change signed by the group signing key that states the last accepted record number of each removed device, as supplied by the caller.
-2. Given a device that applied the removal, when the removed device connects in either direction, then it is sent its own `PROOF`, then the signed removal, then a refusal with `DEVICE_REMOVED`, so that its caller can report "removed", and the session is refused. The signed removal comes directly after the `PROOF`, as VD-61 in `DECISIONS.md` sets out.
+2. Given a device that applied the removal, when the removed device connects in either direction, then it is sent its own `PROOF`, then the signed removal, then a refusal with `DEVICE_REMOVED`, so that its caller can report "removed", and the session is refused. The signed removal comes directly after the `PROOF`, as VD-61 in `DECISIONS.md` sets out. This holds while the informed device keeps the old session part (P-40, Q-24; VD-61).
 3. Given device B that is not yet informed, when the removed device connects, then B still accepts it; after B has met an informed device, B refuses it.
 4. Given that the removed device meets B and holds the newer list itself, when the lists are exchanged, then B applies the list and refuses the session.
 5. Given a removal, when the caller asks which remaining devices have not confirmed it, then the answer shrinks as they connect.

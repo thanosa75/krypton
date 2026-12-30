@@ -731,6 +731,20 @@ func TestCheckRemovalBranches(t *testing.T) {
 			t.Errorf("payload without links: %v", err)
 		}
 	})
+	t.Run("attached link names another link", func(t *testing.T) {
+		// R-11: only the notice's link digest is compared with the link in force. An attached link with
+		// another body, signed by the group key, is parsed and verified, and it is accepted.
+		held, err := parseObject(ObjectLink, g.SignedLink())
+		check(t, err)
+		other := slices.Clone(held.body)
+		other[len(other)-1] ^= 1
+		otherSigned, err := signObject(f.groupKey, labelSignLink, other)
+		check(t, err)
+		withOther := noticePayload(t, f.groupKey, body, otherSigned)
+		if err := receiver.checkRemoval(withOther); err != nil {
+			t.Errorf("attached link with another digest: %v", err)
+		}
+	})
 	t.Run("no base in force", func(t *testing.T) {
 		noBase := groupAs(t, g, memberIdentity(t, 0x31))
 		s := *noBase.list.state

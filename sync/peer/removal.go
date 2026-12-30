@@ -38,10 +38,12 @@ package peer
 //        byte 1 and the signed create link. It gives nil while no notice is held. For a device that is
 //        not removed it gives removed false.
 //   R-11 checkRemoval accepts a payload only in the layout of R-10, with 0 to 7 signed links. It
-//        refuses a payload of another length or count with MALFORMED_MESSAGE, a notice of another
-//        group with WRONG_GROUP, a notice or link for another link with STALE_LINK, a notice or
-//        link without the group signature with BAD_SIGNATURE, and a notice that names another
-//        device than this one with MALFORMED_MESSAGE.
+//        refuses a payload of another length or count, and an attached link that does not parse,
+//        with MALFORMED_MESSAGE. It refuses a notice of another group with WRONG_GROUP and a
+//        notice that names another link with STALE_LINK; only the link digest of the notice is
+//        compared with the link in force, the attached links are not. The notice and the attached
+//        links must carry the group signature, else BAD_SIGNATURE. A notice that names another
+//        device than this one gives MALFORMED_MESSAGE.
 //   R-12 A nil or zero Group, or one without identity or list, gives INVALID_ARGUMENT in every call.
 //   R-13 Without a base the removal gives KEY_MISMATCH (the error of the other calls), and more than
 //        256 removed entries or a base version of the maximum value give INVALID_ARGUMENT. Both are

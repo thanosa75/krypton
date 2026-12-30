@@ -12,7 +12,7 @@ package peer
 // (certificateDER, checkCertificate); proof.go (sessionProofKey, exporterValue,
 // groupProof with payload and check); frame.go (encodeFrame, readFrame, encodeRefuse,
 // wireCode, refusalError); clock.go (compareClocks, ClockComparison, SessionOption);
-// removalsession.go (endRemoved, noticeArrived, Group.watch). The
+// removalsession.go (markRemoved, endRemoved, finishRemoval, noticeArrived, Group.watch). The
 // caller owns the accept loop: it limits how many connections it opens at once and
 // recovers from a panic there (AGENTS.md section 6). Nothing here writes to a log.
 
@@ -171,12 +171,19 @@ func (s *Session) Send(data []byte) error {
 	if len(data) == 0 || len(data) > MaxDataLength {
 		return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("message has %d bytes, want 1 to %d", len(data), MaxDataLength)}
 	}
+	// A Send after a removal returns at once, without waiting for sendMu, which a removal that writes to a
+	// peer that does not read may hold (Y-2).
 	if err := s.ended(); err != nil {
 		return err
 	}
-	// One Write for the whole frame, so that frames of several callers do not mix.
+	// The check of the end comes under sendMu, so that a removal that marks the session first is seen
+	// here, and no DATA follows its REMOVAL_NOTICE (Y-8). One Write for the whole frame keeps frames of
+	// several callers apart.
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
+	if err := s.ended(); err != nil {
+		return err
+	}
 	if _, err := s.tls.Write(encodeFrame(frameData, data)); err != nil {
 		return s.transportError(err)
 	}
@@ -191,6 +198,11 @@ func (s *Session) Send(data []byte) error {
 // Receive is called only after open has completed the stages, the last of which is the
 // clock exchange (P-29). From then on DATA is the only type that is accepted here.
 func (s *Session) Receive() ([]byte, error) {
+	// The first check returns at once when a removal has ended the session, without waiting for the
+	// reading lock, which the removal drain may hold (Y-2).
+	if err := s.ended(); err != nil {
+		return nil, err
+	}
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 	if err := s.ended(); err != nil {
@@ -199,6 +211,10 @@ func (s *Session) Receive() ([]byte, error) {
 	f, err := readFrame(s.tls, s.accepts(dataOnly))
 	if rerr := s.arrived(f, err); rerr != nil {
 		return nil, rerr
+	}
+	// A frame that arrived after the removal was marked is not delivered (Y-8).
+	if s.isRemoving() {
+		return nil, s.ended()
 	}
 	return f.payload, nil
 }

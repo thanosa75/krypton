@@ -433,7 +433,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-28 | Rule fixed, work planned | KR-004, KR-082, KR-083, later (phase 6) |
 | GAP-29 | Rule fixed, work planned | KR-066 |
 | GAP-30 | Rule fixed, work planned | KR-023, KR-031, KR-032, KR-035, KR-037, KR-144, KR-129 |
-| GAP-31 | Rule fixed, work planned | KR-023, KR-032, KR-038, KR-039, KR-059, KR-102 |
+| GAP-31 | Rule fixed, built in part | KR-023, KR-032, KR-038, KR-039, KR-059, KR-102 |
 | GAP-32 | Rule fixed, work planned | KR-060, KR-062, KR-080 |
 | GAP-33 | Rule fixed, work planned | KR-033, KR-050, KR-052, KR-057 |
 | GAP-34 | Rule fixed, work planned | KR-022, KR-025, KR-030 |
