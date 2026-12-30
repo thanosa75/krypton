@@ -37,7 +37,7 @@ type RegionsConfig struct {
 	Settings Settings
 	Clock    Clock // nil means the system clock
 
-	// pause waits d between the two probes of the home region. Nil waits on Clock. Tests replace it.
+	// pause waits d between two attempts on the home region. Nil waits on Clock. Tests replace it.
 	pause func(ctx context.Context, d time.Duration) error
 }
 
@@ -114,7 +114,7 @@ func openRegions(ctx context.Context, cfg RegionsConfig, probe regionProbe) (*Re
 	r := newRegions(cfg, probe, session)
 	r.evalMu.Lock()
 	defer r.evalMu.Unlock()
-	if err := r.evaluateLocked(ctx, order, all); err != nil {
+	if err := r.evaluateLocked(ctx, order, all, 0); err != nil {
 		r.cancelLife()
 		clear(session)
 		return nil, err
@@ -245,7 +245,7 @@ func (r *Regions) Update(ctx context.Context, group []uint16, list []RelayRegion
 	}
 	ectx, cancel := r.callContext(ctx)
 	defer cancel()
-	return r.evaluateLocked(ectx, order, all)
+	return r.evaluateLocked(ectx, order, all, 0) // a new choice: one probe for each region
 }
 
 // Check checks now: the home region when one answers, otherwise all three regions. It returns
@@ -259,7 +259,7 @@ func (r *Regions) Check(ctx context.Context) error {
 	ectx, cancel := r.callContext(ctx)
 	defer cancel()
 	if len(r.state.Usable) == 0 {
-		if err := r.evaluateLocked(ectx, r.order, r.all); err != nil {
+		if err := r.evaluateLocked(ectx, r.order, r.all, 0); err != nil {
 			return err
 		}
 	} else {
@@ -339,16 +339,19 @@ func (r *Regions) runDueLocked() {
 	now := r.clock.Now()
 	switch {
 	case !r.nextFull.IsZero() && !now.Before(r.nextFull):
-		_ = r.evaluateLocked(r.life, r.order, r.all)
+		var home uint16 // 0 is no region
+		if len(r.state.Usable) > 0 {
+			home = r.state.Usable[0]
+		}
+		_ = r.evaluateLocked(r.life, r.order, r.all, home)
 	case !r.nextHome.IsZero() && !now.Before(r.nextHome):
 		r.homeCheckLocked(r.life)
 	}
 	r.armLocked()
 }
 
-// homeCheckLocked checks the home region (N-31). Attempts are repeated after regionRetryPause
-// until one answers or RegionTimeout has passed on the clock since the first one. Only then
-// the home region is lost, and dropHomeLocked runs.
+// homeCheckLocked checks the home region (N-31). Only when homeAnswers reports it lost,
+// dropHomeLocked runs.
 func (r *Regions) homeCheckLocked(ctx context.Context) {
 	if len(r.state.Usable) == 0 {
 		return
@@ -358,24 +361,42 @@ func (r *Regions) homeCheckLocked(ctx context.Context) {
 	if !ok {
 		return
 	}
-	start := r.clock.Now()
-	for {
-		if r.reachable(ctx, d) {
-			r.nextHome = r.clock.Now().Add(r.settings.PathLost)
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		left := r.settings.RegionTimeout - r.clock.Now().Sub(start)
-		if left <= 0 {
-			break
-		}
-		if err := r.pause(ctx, min(regionRetryPause, left)); err != nil {
-			return
-		}
+	if r.homeAnswers(ctx, d) {
+		r.nextHome = r.clock.Now().Add(r.settings.PathLost)
+		return
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	r.dropHomeLocked(ctx, home)
+}
+
+// homeAnswers reports whether the home region answers (N-54). Attempts are repeated after
+// regionRetryPause until one answers or RegionTimeout has passed on the clock since the
+// first one. No attempt gets more than the time that is left. False with a ctx that has not
+// ended means that the home region is lost.
+func (r *Regions) homeAnswers(ctx context.Context, d NetRelayRegion) bool {
+	start := r.clock.Now()
+	left := r.settings.RegionTimeout
+	for {
+		if r.reachable(ctx, d, left) {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		left = r.settings.RegionTimeout - r.clock.Now().Sub(start)
+		if left <= 0 {
+			return false
+		}
+		if err := r.pause(ctx, min(regionRetryPause, left)); err != nil {
+			return false
+		}
+		left = r.settings.RegionTimeout - r.clock.Now().Sub(start)
+		if left <= 0 {
+			return false
+		}
+	}
 }
 
 // dropHomeLocked publishes the state without the lost home region. The other regions of the
@@ -387,7 +408,7 @@ func (r *Regions) dropHomeLocked(ctx context.Context, home uint16) {
 			defs = append(defs, r.all[i])
 		}
 	}
-	ok := r.probeAll(ctx, defs)
+	ok := r.probeAll(ctx, defs, 0)
 	if ctx.Err() != nil {
 		return
 	}
@@ -406,9 +427,10 @@ func (r *Regions) dropHomeLocked(ctx context.Context, home uint16) {
 }
 
 // evaluateLocked probes all the regions in parallel, publishes the new state and schedules
-// the next checks. A cancelled ctx leaves the state as it was.
-func (r *Regions) evaluateLocked(ctx context.Context, order []uint16, all []NetRelayRegion) error {
-	ok := r.probeAll(ctx, all)
+// the next checks. The region home, when it is not 0, is not dropped for one failed probe: it
+// gets the attempts of homeAnswers. A cancelled ctx leaves the state as it was.
+func (r *Regions) evaluateLocked(ctx context.Context, order []uint16, all []NetRelayRegion, home uint16) error {
+	ok := r.probeAll(ctx, all, home)
 	if err := ctx.Err(); err != nil {
 		return probeError(ctx, err)
 	}
@@ -426,24 +448,29 @@ func (r *Regions) evaluateLocked(ctx context.Context, order []uint16, all []NetR
 	return nil
 }
 
-// probeAll probes every region once, in parallel, and reports which ones answer.
-func (r *Regions) probeAll(ctx context.Context, defs []NetRelayRegion) []bool {
+// probeAll probes the regions in parallel and reports which ones answer. Each region gets
+// one probe, except the region home, which gets the attempts of homeAnswers.
+func (r *Regions) probeAll(ctx context.Context, defs []NetRelayRegion, home uint16) []bool {
 	ok := make([]bool, len(defs))
 	var wg sync.WaitGroup
 	for i := range defs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok[i] = r.reachable(ctx, defs[i])
+			if defs[i].ID == home {
+				ok[i] = r.homeAnswers(ctx, defs[i])
+				return
+			}
+			ok[i] = r.reachable(ctx, defs[i], r.settings.RegionTimeout)
 		}()
 	}
 	wg.Wait()
 	return ok
 }
 
-// reachable reports whether the region answers within RegionTimeout (N-31).
-func (r *Regions) reachable(ctx context.Context, d NetRelayRegion) bool {
-	pctx, cancel := context.WithTimeout(ctx, r.settings.RegionTimeout)
+// reachable reports whether the region answers within timeout.
+func (r *Regions) reachable(ctx context.Context, d NetRelayRegion, timeout time.Duration) bool {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	_, err := r.probe(pctx, d)
 	return err == nil

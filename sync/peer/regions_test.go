@@ -363,6 +363,89 @@ func TestRegionsOneFailureDoesNotSwitch(t *testing.T) {
 	}
 }
 
+// TestRegionsOneFailureInFullProbeDoesNotSwitch: one failed probe of the home region during
+// the probe of all three regions, after EarlierRegionRetry, is repeated and changes nothing.
+func TestRegionsOneFailureInFullProbeDoesNotSwitch(t *testing.T) {
+	list := regionTestRelays()
+	order := wantOrder(t, regionTestGroup(), list)
+	probe := newRegionTestProbe(list)
+	clock := newRegionTestClock()
+	r := openRegionTest(t, regionTestGroup(), list, probe, clock)
+	_, changed := r.Current()
+
+	base := probe.count()
+	probe.failNextProbes(order[0], 1)
+	startCheck(t, clock, DefaultSettings().EarlierRegionRetry)
+	tick(t, clock) // the retry answers
+
+	waitFor(t, "full probe and one retry", func() bool { return probe.count() == base+4 })
+	st, _ := r.Current()
+	if !slices.Equal(st.Usable, order) {
+		t.Fatalf("usable = %v, want %v with the home region still first", st.Usable, order)
+	}
+	select {
+	case <-changed:
+		t.Fatal("one short failure in the full probe changed the regions")
+	default:
+	}
+}
+
+// TestRegionsHomeAttemptsLimitedToTimeLeft: a repeated attempt on the home region gets only
+// the rest of RegionTimeout, so a check does not stretch to twice that time.
+func TestRegionsHomeAttemptsLimitedToTimeLeft(t *testing.T) {
+	list := regionTestRelays()
+	order := wantOrder(t, regionTestGroup(), list)
+	probe := newRegionTestProbe(list)
+	clock := newRegionTestClock()
+	settings := DefaultSettings()
+	const used = 6 * time.Second // simulated time that the first attempt takes
+	var fail atomic.Bool
+	var mu sync.Mutex
+	var limits []time.Duration // time that each attempt on the home region got
+	fake := func(ctx context.Context, d NetRelayRegion) (time.Duration, error) {
+		if !fail.Load() || d.ID != order[0] {
+			return probe.probe(ctx, d)
+		}
+		deadline, _ := ctx.Deadline()
+		mu.Lock()
+		defer mu.Unlock()
+		limits = append(limits, time.Until(deadline))
+		if len(limits) == 1 {
+			clock.Advance(used)
+		}
+		return 0, context.DeadlineExceeded
+	}
+	r, err := openRegions(context.Background(), RegionsConfig{
+		Identity: regionTestIdentity(t, 1),
+		Group:    regionTestGroup(),
+		List:     list,
+		Logger:   discardRegionLogger(),
+		Settings: settings,
+		Clock:    clock,
+		pause: func(_ context.Context, d time.Duration) error {
+			clock.Advance(d)
+			return nil
+		},
+	}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+
+	fail.Store(true)
+	if err := r.Check(context.Background()); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(limits) < 2 {
+		t.Fatalf("attempts = %d, want at least 2", len(limits))
+	}
+	if left := settings.RegionTimeout - used - regionRetryPause; limits[1] > left {
+		t.Fatalf("second attempt got %v, want at most the %v left", limits[1], left)
+	}
+}
+
 // TestRegionsHangingHomeDroppedInTime uses DefaultSettings and a home region that never answers:
 // each attempt takes its whole RegionTimeout of simulated time. The home region must be dropped
 // within PathLost + 2*RegionTimeout, which leaves room inside the 60 s of criterion 2.
