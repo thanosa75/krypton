@@ -3,7 +3,6 @@
 package peer
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"net/netip"
@@ -20,15 +19,14 @@ func TestDiscoveryOnRealSockets(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	part := testSessionPart()
-	idA := identityWithKey(t, 1, part)
-	idB := identityWithKey(t, 1, part)
+	groupA, groupB := pairGroups(t, testSessionPart())
+	idA, idB := groupA.Identity(), groupB.Identity()
 	_, portA := listenAny(t)
 	lnB, portB := listenAny(t)
 
-	a := realDiscovery(t, ctx, idA, portA, idB)
+	a := realDiscovery(t, ctx, groupA, portA, idB)
 	defer closeDiscovery(t, a)
-	b := realDiscovery(t, ctx, idB, portB, idA)
+	b := realDiscovery(t, ctx, groupB, portB, idA)
 	defer closeDiscovery(t, b)
 
 	findCtx, findCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -44,7 +42,7 @@ func TestDiscoveryOnRealSockets(t *testing.T) {
 			accepted <- localAcceptResult{err: err}
 			return
 		}
-		sess, err := acceptSession(ctx, conn, idB, []DeviceID{idA.DeviceID()})
+		sess, err := groupB.Accept(ctx, conn)
 		accepted <- localAcceptResult{sess: sess, err: err}
 	}()
 
@@ -79,10 +77,11 @@ func TestDiscoveryOnRealSockets(t *testing.T) {
 	}
 }
 
-// realDiscovery starts a discovery on the system's local network, with the member id and the announced port.
-func realDiscovery(t *testing.T, ctx context.Context, own *Identity, port uint16, member *Identity) *Discovery {
+// realDiscovery starts a discovery on the system's local network for the device of own, with the member id and
+// the announced port.
+func realDiscovery(t *testing.T, ctx context.Context, own *Group, port uint16, member *Identity) *Discovery {
 	t.Helper()
-	d, err := NewDiscovery(ctx, DiscoveryConfig{Identity: own, Port: port, Settings: DefaultSettings()})
+	d, err := NewDiscovery(ctx, DiscoveryConfig{Identity: own.Identity(), Group: own, Port: port, Settings: DefaultSettings()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,35 +116,18 @@ func listenAny(t *testing.T) (net.Listener, uint16) {
 	return ln, addr.AddrPort().Port()
 }
 
-// Public test values: the two identities of the manual check are made from these fixed byte patterns, so that
-// both machines derive the same identifiers without an exchange. They protect nothing.
-const (
-	twoMachinesSeedA = 0xa0
-	twoMachinesSeedB = 0x40
-)
-
-// twoMachinesIdentity makes one of the fixed identities of the manual check.
-func twoMachinesIdentity(t *testing.T, seed byte) *Identity {
-	t.Helper()
-	ctx := t.Context()
-	id, err := create(ctx, newMemoryStore(), 1, bytes.NewReader(pattern(seed, len(identityKeys)*seedLength)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := id.StoreSessionPart(ctx, 1, testSessionPart()); err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
-// TestDiscoveryTwoMachinesIdentities checks that both machines of the manual check derive the same identifiers.
+// TestDiscoveryTwoMachinesIdentities checks that both machines of the manual check derive the same identifiers
+// and the same group. The groups are those of pairGroups, made from fixed public byte patterns, so that both
+// machines derive them without an exchange. They protect nothing.
 func TestDiscoveryTwoMachinesIdentities(t *testing.T) {
-	a, b := twoMachinesIdentity(t, twoMachinesSeedA), twoMachinesIdentity(t, twoMachinesSeedB)
-	if a.DeviceID() != twoMachinesIdentity(t, twoMachinesSeedA).DeviceID() ||
-		b.DeviceID() != twoMachinesIdentity(t, twoMachinesSeedB).DeviceID() {
-		t.Fatal("an identity of the manual check is not the same each time")
+	a, b := pairGroups(t, testSessionPart())
+	againA, againB := pairGroups(t, testSessionPart())
+	// The signatures differ from one run to the next; the group identifier, the digest of the create link, does not.
+	if a.Identity().DeviceID() != againA.Identity().DeviceID() || b.Identity().DeviceID() != againB.Identity().DeviceID() ||
+		a.ID() != againA.ID() {
+		t.Fatal("a group of the manual check is not the same each time")
 	}
-	if a.DeviceID() == b.DeviceID() {
+	if a.Identity().DeviceID() == b.Identity().DeviceID() {
 		t.Fatal("the two identities are the same")
 	}
 }
@@ -158,20 +140,20 @@ func TestDiscoveryTwoMachines(t *testing.T) {
 	if role != "a" && role != "b" && role != "state" {
 		t.Skip("set KRYPTON_LOCAL_CHECK to a, b or state for the manual check")
 	}
-	idA, idB := twoMachinesIdentity(t, twoMachinesSeedA), twoMachinesIdentity(t, twoMachinesSeedB)
+	a, b := pairGroups(t, testSessionPart())
 	switch role {
 	case "a":
-		twoMachinesAccept(t, idA, idB)
+		twoMachinesAccept(t, a, b.Identity())
 	case "b":
-		twoMachinesDial(t, idB, idA, os.Getenv("KRYPTON_LOCAL_ADDRESS"))
+		twoMachinesDial(t, b, a.Identity(), os.Getenv("KRYPTON_LOCAL_ADDRESS"))
 	default:
-		twoMachinesState(t, idA, idB)
+		twoMachinesState(t, a, b.Identity())
 	}
 }
 
 // twoMachinesAccept is role a: it announces, accepts only the other identity, echoes one message and ends
 // after the session, or fails after 5 minutes.
-func twoMachinesAccept(t *testing.T, own, other *Identity) {
+func twoMachinesAccept(t *testing.T, own *Group, other *Identity) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -194,7 +176,7 @@ func twoMachinesAccept(t *testing.T, own, other *Identity) {
 			t.Fatalf("no session within 5 minutes: %v", err)
 		}
 		t.Log("connection received")
-		sess, err := acceptSession(ctx, conn, own, []DeviceID{other.DeviceID()})
+		sess, err := own.Accept(ctx, conn)
 		if err != nil {
 			t.Logf("session refused: %v", err)
 			continue
@@ -219,7 +201,7 @@ func twoMachinesAccept(t *testing.T, own, other *Identity) {
 
 // twoMachinesDial is role b: it finds a within 10 s after its start, or takes the given address, opens a
 // session and exchanges one message.
-func twoMachinesDial(t *testing.T, own, other *Identity, address string) {
+func twoMachinesDial(t *testing.T, own *Group, other *Identity, address string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -267,7 +249,7 @@ func twoMachinesDial(t *testing.T, own, other *Identity, address string) {
 }
 
 // twoMachinesState is role state: it runs discovery for 10 s and logs the state and its cause.
-func twoMachinesState(t *testing.T, own, other *Identity) {
+func twoMachinesState(t *testing.T, own *Group, other *Identity) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
