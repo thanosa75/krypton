@@ -79,7 +79,8 @@ func simOpen(h *simHost) openLocalNetwork {
 // Its member list holds the admin device of the scenario (seed 0x01).
 func discoveryGroup(t *testing.T, id *Identity) *Group {
 	t.Helper()
-	return groupAs(t, newScenarioGroup(t, newMemoryStore()), id)
+	_, scenario, _ := scenarioCopy(t)
+	return groupAs(t, scenario, id)
 }
 
 // pairGroups returns two devices of one group with the session part part. The first is the admin, which has added
@@ -87,12 +88,9 @@ func discoveryGroup(t *testing.T, id *Identity) *Group {
 // until an exchange of the member list.
 func pairGroups(t *testing.T, part []byte) (admin, added *Group) {
 	t.Helper()
-	scenario := newScenarioGroup(t, newMemoryStore())
+	_, scenario, _ := scenarioCopy(t)
 	device := func(seed byte) *Group {
-		id, err := create(t.Context(), newMemoryStore(), 1, memberSeeds(seed))
-		check(t, err)
-		check(t, id.StoreSessionPart(t.Context(), 1, part))
-		return groupAs(t, scenario, id)
+		return groupAs(t, scenario, memberIdentityWith(t, seed, part))
 	}
 	admin, added = device(0x01), device(0x31)
 	f := fixtures(t)
@@ -479,6 +477,7 @@ func exchangeAccepted(t *testing.T, sess *Session, accepted <-chan localAcceptRe
 // TestDiscoveryFindsAndOpensSession covers criterion 1: without a relay or a node, each device finds the other
 // within 10 seconds of the start of the second one, and a session carries a message both ways.
 func TestDiscoveryFindsAndOpensSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		lost time.Duration // time from the start of B in which every packet is lost
@@ -540,6 +539,7 @@ func TestDiscoveryFindsAndOpensSession(t *testing.T) {
 // with Group.Accept, and only after the exchange of the member list: the addition that only A holds is held by B
 // when they return.
 func TestDiscoveryOpenExchangesMemberList(t *testing.T) {
+	t.Parallel()
 	for _, typed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("typed address %t", typed), func(t *testing.T) {
 			discoveryBubble(t, func(t *testing.T) {
@@ -741,6 +741,7 @@ func TestAnnouncementHoldsOnlySpecFields(t *testing.T) {
 }
 
 func TestDiscoveryStates(t *testing.T) {
+	t.Parallel()
 	permission := &Error{Code: CodeLocalPermission, Err: errors.New("denied")}
 	t.Run("permission refused at open, then granted", func(t *testing.T) {
 		discoveryBubble(t, func(t *testing.T) {
@@ -897,6 +898,7 @@ func TestDiscoveryStates(t *testing.T) {
 }
 
 func TestLocalNetworkIsReplaceable(t *testing.T) {
+	t.Parallel()
 	discoveryBubble(t, func(t *testing.T) {
 		fake := &fakeLocal{echo: true}
 		d, err := newDiscovery(t.Context(), testDiscoveryConfig(t, DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}), newNetPolicy(), fake.open)
@@ -975,6 +977,7 @@ func (b *brokenAddresses) addresses() ([]netip.Addr, error) {
 // TestDiscoveryAddressFailure checks LD-12: while the own addresses cannot be read, the loop wakes at its
 // usual pace, and an address that is not heard any more still expires.
 func TestDiscoveryAddressFailure(t *testing.T) {
+	t.Parallel()
 	discoveryBubble(t, func(t *testing.T) {
 		ctx := t.Context()
 		n := newSimNet()
@@ -1148,6 +1151,7 @@ func capturedOf(t *testing.T, n *simNet, port uint16) announcement {
 // TestFalseAnnouncement checks LD-1, LD-9 and LD-11 with announcements that no member can verify, and with
 // a replay of a genuine one.
 func TestFalseAnnouncement(t *testing.T) {
+	t.Parallel()
 	t.Run("wrong tag", func(t *testing.T) {
 		discoveryBubble(t, func(t *testing.T) {
 			ctx := t.Context()
@@ -1390,6 +1394,7 @@ func TestFalseAnnouncement(t *testing.T) {
 }
 
 func TestDiscoveryBadConfiguration(t *testing.T) {
+	t.Parallel()
 	part := testSessionPart()
 	valid := func(t *testing.T) DiscoveryConfig {
 		return testDiscoveryConfig(t, DiscoveryConfig{Identity: identityWithKey(t, 2, part), Port: 40001, Settings: DefaultSettings()})
@@ -1559,6 +1564,7 @@ func TestDialFailure(t *testing.T) {
 }
 
 func TestDiscoveryLogsNoSecrets(t *testing.T) {
+	t.Parallel()
 	discoveryBubble(t, func(t *testing.T) {
 		var buf lockedBuffer
 		f := newFixture(t, t.Context())

@@ -18,9 +18,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -49,31 +51,107 @@ func memberSeeds(seed byte) io.Reader {
 // with the session part of the scenario group (group key 0x6b), so that its proofs match.
 func memberIdentity(t *testing.T, seed byte) *Identity {
 	t.Helper()
-	ctx := t.Context()
-	id, err := create(ctx, newMemoryStore(), 1, memberSeeds(seed))
-	check(t, err)
 	part, err := sessionPart(pattern(0x6b, secretLength))
 	check(t, err)
-	check(t, id.StoreSessionPart(ctx, 1, part))
+	return memberIdentityWith(t, seed, part)
+}
+
+// memberIdentityWith is memberIdentity with another session part. The keys are made once for each seed;
+// every caller gets its own copy of the store.
+func memberIdentityWith(t *testing.T, seed byte, part []byte) *Identity {
+	t.Helper()
+	once, _ := memberCache.LoadOrStore(seed, sync.OnceValues(func() (*Identity, error) {
+		return create(context.Background(), newMemoryStore(), 1, memberSeeds(seed))
+	}))
+	made, err := once.(func() (*Identity, error))()
+	check(t, err)
+	id := copyIdentity(made, copyStore(made.store.(*memoryStore)))
+	check(t, id.StoreSessionPart(t.Context(), 1, part))
 	return id
+}
+
+// The costly fixtures of these tests: ML-DSA keys and signatures are slow under the race detector, and the
+// push gate repeats the tests. memberCache and deviceCache hold one entry for each seed.
+var (
+	memberCache, deviceCache sync.Map
+
+	scenarioOnce = sync.OnceValues(func() (*Group, error) {
+		return createGroup(context.Background(), newMemoryStore(), testOptions(), scenarioRandom(pattern(0x6b, secretLength)))
+	})
+)
+
+// copyStore returns a store with its own copy of the items and the write counts of s.
+func copyStore(s *memoryStore) *memoryStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := newMemoryStore()
+	for name, value := range s.items {
+		c.items[name] = bytes.Clone(value)
+	}
+	maps.Copy(c.avail, s.avail)
+	c.puts, c.replaces, c.deletes = s.puts, s.replaces, s.deletes
+	return c
+}
+
+// copyIdentity returns id on the store.
+func copyIdentity(id *Identity, store *memoryStore) *Identity {
+	return &Identity{store: store, id: id.id, keyNumber: id.keyNumber, public: maps.Clone(id.public)}
+}
+
+// scenarioCopy is scenarioWith with a group that is made once: each caller gets its own store, identity and
+// list. The state of a list is never changed in place, so the copies start from the same one.
+func scenarioCopy(t *testing.T) (*memoryStore, *Group, *listFixture) {
+	t.Helper()
+	g, err := scenarioOnce()
+	check(t, err)
+	f := fixtures(t)
+	if g.ID() != GroupID(f.group) {
+		t.Fatalf("the group identifier %s is not the one of the fixtures", g.ID())
+	}
+	c := copyGroup(g)
+	return c.store.(*memoryStore), c, f
+}
+
+// copyGroup returns g with its own copies of the stores.
+func copyGroup(g *Group) *Group {
+	g.list.mu.Lock()
+	state := g.list.state
+	g.list.mu.Unlock()
+	store := copyStore(g.store.(*memoryStore))
+	identityStore := store
+	if g.identity.store != g.store {
+		identityStore = copyStore(g.identity.store.(*memoryStore))
+	}
+	return &Group{
+		store: store, id: g.id, identity: copyIdentity(g.identity, identityStore), link: g.link,
+		signedLink: g.SignedLink(), list: &groupList{state: state},
+	}
+}
+
+// cachedDevice is newListDevice with the keys of each seed made once.
+func cachedDevice(t *testing.T, name string, person []byte, seed byte) listDevice {
+	t.Helper()
+	once, _ := deviceCache.LoadOrStore(seed, sync.OnceValues(func() (listDevice, error) {
+		return newListDevice("", nil, seed)
+	}))
+	d, err := once.(func() (listDevice, error))()
+	check(t, err)
+	d.entry.name, d.entry.person = name, person
+	return d
 }
 
 // joiner returns the device "Laptop 2" of the fixtures: a second device of the admin's person (seed 0x31).
 // An addition signed by the admin adds it to the group.
 func joiner(t *testing.T, f *listFixture) listDevice {
 	t.Helper()
-	d, err := newListDevice("Laptop 2", f.person1, 0x31)
-	check(t, err)
-	return d
+	return cachedDevice(t, "Laptop 2", f.person1, 0x31)
 }
 
 // personalPhone returns the phone of the fixtures (seed 0x81) as a device of the admin's person, so that the admin
 // can add it. Its identifier is the one of the fixture phone, because it comes from the same transport key.
 func personalPhone(t *testing.T, f *listFixture) listDevice {
 	t.Helper()
-	d, err := newListDevice("Phone", f.person1, 0x81)
-	check(t, err)
-	return d
+	return cachedDevice(t, "Phone", f.person1, 0x81)
 }
 
 // addJoiner applies the addition of the joiner, signed by the admin, and fails the test on any refusal.
@@ -154,7 +232,7 @@ func listsDevice(l *MemberList, id DeviceID) bool {
 // takes from the phone the addition that it lacks, so it lists itself.
 func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	// The phone is offline: its copy of the group is made before the admin lists the phone or the laptop.
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
@@ -185,7 +263,7 @@ func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 // has signed, and the admin is not met again. The phone, which lists the laptop, learns the tablet from the laptop.
 func TestDeviceLearnedThroughThirdDevice(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, personalPhone(t, f))
@@ -194,8 +272,7 @@ func TestDeviceLearnedThroughThirdDevice(t *testing.T) {
 		t.Fatalf("phone and admin: dial %v; accept %v", derr, aerr)
 	}
 
-	tablet, err := newListDevice("Tablet", f.person1, 0x03)
-	check(t, err)
+	tablet := cachedDevice(t, "Tablet", f.person1, 0x03)
 	laptopGroup, _ := joinerGroup(t, admin)
 	addJoiner(t, laptopGroup, f, personalPhone(t, f))
 	addJoiner(t, laptopGroup, f, tablet)
@@ -219,7 +296,7 @@ func TestDeviceLearnedThroughThirdDevice(t *testing.T) {
 // writes nothing to its store.
 func TestUnknownDeviceRefusedBeforeData(t *testing.T) {
 	t.Parallel()
-	store, admin, _ := scenarioWith(t)
+	store, admin, _ := scenarioCopy(t)
 	stranger := groupAs(t, admin, memberIdentity(t, 0x91))
 	puts, replaces := store.puts, store.replaces
 
@@ -238,7 +315,7 @@ func TestUnknownDeviceRefusedBeforeData(t *testing.T) {
 // version of its confirmation on the other side, and a device that was never met shows 0.
 func TestConfirmedVersionsAfterSessions(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, personalPhone(t, f))
@@ -264,7 +341,7 @@ func TestConfirmedVersionsAfterSessions(t *testing.T) {
 // sessions open and neither list changes.
 func TestEqualListsExchange(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	joined, _ := joinerGroup(t, admin)
@@ -286,7 +363,7 @@ func TestEqualListsExchange(t *testing.T) {
 // nil context, closes the connection that was passed.
 func TestDialAndAcceptCloseConnOnError(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	var zero Group
 	var nilGroup *Group
 	var nilCtx context.Context
@@ -321,7 +398,7 @@ func TestDialAndAcceptCloseConnOnError(t *testing.T) {
 // the device itself and a device that the list does not hold, and closes the connection.
 func TestDialRefusesOwnAndUnlistedDevice(t *testing.T) {
 	t.Parallel()
-	_, admin, _ := scenarioWith(t)
+	_, admin, _ := scenarioCopy(t)
 	unknown := memberIdentity(t, 0x91).DeviceID()
 	for name, expected := range map[string]DeviceID{
 		"own device": admin.identity.DeviceID(),
@@ -342,7 +419,7 @@ func TestDialRefusesOwnAndUnlistedDevice(t *testing.T) {
 func TestExchangeOutOfOrderFrame(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	raw := memberIdentity(t, 0x31)
@@ -451,7 +528,7 @@ func linkObject(a *listAssembler, raw []byte) error {
 // link of another digest is CODE_WRONG_GROUP, and a link that names another group is CODE_WRONG_GROUP.
 func TestListLinkChecks(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	raw := admin.SignedLink()
 
 	a := &listAssembler{group: f.group, linkDigest: f.linkDigest}
@@ -474,7 +551,7 @@ func TestListLinkChecks(t *testing.T) {
 // and it must name this group and that device.
 func TestConfirmationVerified(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	list := MemberList{Devices: []Device{{ID: f.phone.entry.id, TransportKey: f.phone.entry.transport}}}
 	sign := func(c confirmationBody, signer listDevice) []byte {
 		signed, err := signObject(signer.transport, labelSignConfirmation, encodeConfirmation(c))
@@ -551,7 +628,7 @@ func rawListPeer(t *testing.T, listener, rawGroup *Group) (*tls.Conn, <-chan lis
 // CONFIRM and its clock response.
 func TestExchangeRecordsMessageOrder(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	rawGroup, rawIdentity := joinerGroup(t, admin)
@@ -633,7 +710,7 @@ func TestExchangeRecordsMessageOrder(t *testing.T) {
 // CODE_MESSAGE_OUT_OF_ORDER, and nothing of the raw device is taken.
 func TestDataBeforeConfirmOutOfOrder(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	rawGroup, _ := joinerGroup(t, admin)
@@ -654,7 +731,7 @@ func TestDataBeforeConfirmOutOfOrder(t *testing.T) {
 // session takes the objects, and the list is the new one.
 func TestStoreFailureKeepsOldList(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, personalPhone(t, f))
@@ -770,21 +847,36 @@ func storedList(t *testing.T, g *Group) (list, confirmations string) {
 }
 
 // differingPair returns the administrator and the laptop, each with additions that the other lacks: the
-// administrator holds two further devices, and the laptop holds one that it signed itself.
+// administrator holds two further devices, and the laptop holds one that it signed itself. The pair is made
+// once, and each caller gets copies of it.
 func differingPair(t *testing.T) (admin, laptopGroup *Group) {
 	t.Helper()
-	_, admin, f := scenarioWith(t)
+	pairMu.Lock()
+	defer pairMu.Unlock()
+	if pair[0] == nil {
+		admin, laptopGroup = newDifferingPair(t)
+		pair = [2]*Group{admin, laptopGroup}
+	}
+	return copyGroup(pair[0]), copyGroup(pair[1])
+}
+
+var (
+	pairMu sync.Mutex
+	pair   [2]*Group
+)
+
+func newDifferingPair(t *testing.T) (admin, laptopGroup *Group) {
+	t.Helper()
+	_, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	laptopGroup, _ = joinerGroup(t, admin)
 	addJoiner(t, laptopGroup, f, laptop)
 	for name, seed := range map[string]byte{"Tablet": 0x03, "Watch": 0x04} {
-		d, err := newListDevice(name, f.person1, seed)
-		check(t, err)
+		d := cachedDevice(t, name, f.person1, seed)
 		addJoiner(t, admin, f, d)
 	}
-	desk, err := newListDevice("Desk", f.person1, 0x05)
-	check(t, err)
+	desk := cachedDevice(t, "Desk", f.person1, 0x05)
 	mustApply(t, laptopGroup, asObject(f.addition(t, laptop, desk.entry)))
 	return admin, laptopGroup
 }
@@ -992,7 +1084,7 @@ type laptopSetup struct {
 
 func newLaptopSetup(t *testing.T) *laptopSetup {
 	t.Helper()
-	store, admin, f := scenarioWith(t)
+	store, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	group, id := joinerGroup(t, admin)
@@ -1029,8 +1121,7 @@ func (l *laptopSetup) confirmation(t *testing.T, change func(c *confirmationBody
 // tablet returns a further device that the administrator can add.
 func (l *laptopSetup) tablet(t *testing.T) listDevice {
 	t.Helper()
-	d, err := newListDevice("Tablet", l.f.person1, 0x03)
-	check(t, err)
+	d := cachedDevice(t, "Tablet", l.f.person1, 0x03)
 	return d
 }
 
@@ -1070,7 +1161,7 @@ func TestExchangeRefusesUpdateOfOtherSigner(t *testing.T) {
 // session and is applied.
 func TestExchangeAppliesUpdateOfTheDevice(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	group, _ := joinerGroup(t, admin)
@@ -1132,7 +1223,7 @@ func TestExchangeHoldsBackListDone(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				_, admin, f := scenarioWith(t)
+				_, admin, f := scenarioCopy(t)
 				laptop := joiner(t, f)
 				addJoiner(t, admin, f, laptop)
 				addJoiner(t, admin, f, personalPhone(t, f))
@@ -1342,7 +1433,7 @@ func TestExchangeRemovedDevice(t *testing.T) {
 // REFUSE, and Accept returns CODE_WRONG_DEVICE_KEY.
 func TestExchangeUnlistedPeer(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	mustApply(t, admin, asObject(f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry))))
 	view, ok := admin.viewOfList()
 	if !ok {
@@ -1456,7 +1547,7 @@ func TestExchangeSilenceWhenPeerStopsReading(t *testing.T) {
 // without a deadlock, and DATA flows in both directions after Dial and Accept have returned.
 func TestExchangeOverUnbufferedPipe(t *testing.T) {
 	t.Parallel()
-	_, admin, f := scenarioWith(t)
+	_, admin, f := scenarioCopy(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
 	group, _ := joinerGroup(t, admin)
