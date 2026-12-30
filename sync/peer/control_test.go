@@ -20,8 +20,10 @@ import (
 	"time"
 
 	"tailscale.com/control/controlhttp"
+	"tailscale.com/health"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
+	"tailscale.com/util/eventbus"
 	"tailscale.com/util/zstdframe"
 )
 
@@ -179,6 +181,9 @@ func dialTo(s *controlServer) func(ctx context.Context, network, addr string) (n
 // HTTP client for the requests inside the connection.
 func noiseClient(t *testing.T, s *controlServer, machine key.MachinePrivate) (*http.Client, error) {
 	t.Helper()
+	// The tracker is set because tailscale warns, in tests, about a nil one.
+	bus := eventbus.New()
+	t.Cleanup(bus.Close)
 	dialer := controlhttp.Dialer{
 		Hostname:        "192.0.2.1",
 		MachineKey:      machine,
@@ -187,6 +192,7 @@ func noiseClient(t *testing.T, s *controlServer, machine key.MachinePrivate) (*h
 		HTTPPort:        "80",
 		HTTPSPort:       controlhttp.NoPort,
 		Dialer:          dialTo(s),
+		HealthTracker:   health.NewTracker(bus),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

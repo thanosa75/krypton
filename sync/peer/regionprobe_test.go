@@ -410,3 +410,17 @@ func TestMeasureRegionsWithLoopbackRelays(t *testing.T) {
 		t.Fatalf("regions = %v, want the two reachable regions 3 and 12", got)
 	}
 }
+
+// TestAnsweredAfterIsPositive pins the rule that a received answer never measures as zero, even
+// on a clock with coarse steps.
+func TestAnsweredAfterIsPositive(t *testing.T) {
+	if got := answeredAfter(0); got != time.Nanosecond {
+		t.Fatalf("zero step gave %v, want 1ns", got)
+	}
+	if got := answeredAfter(-time.Millisecond); got != time.Nanosecond {
+		t.Fatalf("negative step gave %v, want 1ns", got)
+	}
+	if got := answeredAfter(3 * time.Millisecond); got != 3*time.Millisecond {
+		t.Fatalf("3ms gave %v", got)
+	}
+}
