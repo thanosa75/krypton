@@ -27,7 +27,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// KR-006 was deferred and chose no implementation (VD-44). The working default, VD-57, is one Go
+// KR-006 was deferred and chose no implementation (VD-44). The working default, VD-59, is one Go
 // implementation of multicast DNS over IPv4 for macOS, Windows and Linux: this file and mdnssocket.go.
 // A system Bonjour implementation (needed on iOS, GAP-23) would replace it behind localNetwork.
 
@@ -38,7 +38,7 @@ type sighting struct {
 }
 
 // localNetwork is the one interface between Discovery and the system.
-// KR-006 was deferred and chose nothing. VD-57 uses this one implementation on macOS, Windows and Linux;
+// KR-006 was deferred and chose nothing. VD-59 uses this one implementation on macOS, Windows and Linux;
 // a system Bonjour implementation (needed on iOS, GAP-23) would replace it here.
 type localNetwork interface {
 	// publish replaces the announcement of this device, sends it, and asks the other devices to announce themselves. It may be called again with the same value.
