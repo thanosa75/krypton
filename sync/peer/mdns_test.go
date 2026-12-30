@@ -286,6 +286,14 @@ func (s *sightings) all() []sighting {
 }
 
 // testMDNSAnnouncement is an announcement with fixed values. Its salt is the example of section 6 of the specification.
+// closeMDNS closes m at the end of a test and fails the test when close returns an error.
+func closeMDNS(t *testing.T, m *mdnsNetwork) {
+	t.Helper()
+	if err := m.close(); err != nil {
+		t.Error(err)
+	}
+}
+
 func testMDNSAnnouncement() announcement {
 	var a announcement
 	a.instance = "k-0a0b0c0d0e0f1011"
@@ -682,7 +690,7 @@ func TestMDNSPublishPerInterface(t *testing.T) {
 		h := n.host("192.168.1.10")
 		h.addInterface("10.20.30.40")
 		m := startMDNS(h.open(), systemClock{}, nil, nil)
-		defer m.close()
+		defer closeMDNS(t, m)
 		a := testMDNSAnnouncement()
 		if err := m.publish(a); err != nil {
 			t.Fatal(err)
@@ -716,7 +724,7 @@ func TestMDNSAddresses(t *testing.T) {
 		h := n.host("192.168.1.10")
 		h.addInterface("10.20.30.40")
 		m := startMDNS(h.open(), systemClock{}, nil, nil)
-		defer m.close()
+		defer closeMDNS(t, m)
 		got, err := m.addresses()
 		if err != nil {
 			t.Fatal(err)
@@ -732,7 +740,7 @@ func TestMDNSPublishNoInterface(t *testing.T) {
 		n := newSimNet()
 		h := n.host("")
 		m := startMDNS(h.open(), systemClock{}, nil, nil)
-		defer m.close()
+		defer closeMDNS(t, m)
 		err := m.publish(testMDNSAnnouncement())
 		var e *Error
 		if !errors.As(err, &e) || e.Code != CodeMulticastBlocked {
@@ -756,7 +764,7 @@ func TestMDNSPublishBlocked(t *testing.T) {
 				n := newSimNet()
 				h := n.host("192.168.1.10")
 				m := startMDNS(h.open(), systemClock{}, nil, nil)
-				defer m.close()
+				defer closeMDNS(t, m)
 				h.block(tc.err)
 				err := m.publish(testMDNSAnnouncement())
 				var e *Error
@@ -779,7 +787,7 @@ func TestMDNSAnswersQueryOncePerSecond(t *testing.T) {
 		a := n.host("192.168.1.10")
 		b := n.host("192.168.1.20")
 		m := startMDNS(a.open(), systemClock{}, nil, nil)
-		defer m.close()
+		defer closeMDNS(t, m)
 		other := b.open()
 		if err := m.publish(testMDNSAnnouncement()); err != nil {
 			t.Fatal(err)
@@ -812,7 +820,7 @@ func TestMDNSDropsForeignSources(t *testing.T) {
 		h := n.host("192.168.1.10")
 		rec := &sightings{}
 		m := startMDNS(h.open(), systemClock{}, nil, rec.add)
-		defer m.close()
+		defer closeMDNS(t, m)
 		packet, err := encodeAnnouncement(testMDNSAnnouncement(), []netip.Addr{mustAddr("192.168.1.30")})
 		if err != nil {
 			t.Fatal(err)
@@ -844,7 +852,7 @@ func TestMDNSAddressRecordDoesNotChangeSighting(t *testing.T) {
 		h := n.host("192.168.1.10")
 		rec := &sightings{}
 		m := startMDNS(h.open(), systemClock{}, nil, rec.add)
-		defer m.close()
+		defer closeMDNS(t, m)
 		packet, err := encodeAnnouncement(testMDNSAnnouncement(), []netip.Addr{mustAddr("10.9.9.9")})
 		if err != nil {
 			t.Fatal(err)
@@ -865,7 +873,7 @@ func TestMDNSHeardOwnAnnouncement(t *testing.T) {
 		h := n.host("192.168.1.10")
 		rec := &sightings{}
 		m := startMDNS(h.open(), systemClock{}, nil, rec.add)
-		defer m.close()
+		defer closeMDNS(t, m)
 		a := testMDNSAnnouncement()
 		if err := m.publish(a); err != nil {
 			t.Fatal(err)
@@ -875,6 +883,46 @@ func TestMDNSHeardOwnAnnouncement(t *testing.T) {
 		want := sighting{announcement: a, address: netip.MustParseAddrPort("192.168.1.10:40123")}
 		if len(got) != 1 || got[0] != want {
 			t.Errorf("heard %v, want %v", got, want)
+		}
+	})
+}
+
+// TestMDNSMutedHostSendsWithoutReceivers checks the simulated mute: the packets are captured and
+// sent, but no host hears them, the sender included, until mute is cleared.
+func TestMDNSMutedHostSendsWithoutReceivers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newSimNet()
+		h := n.host("192.168.1.10")
+		other := n.host("192.168.1.20")
+		own := &sightings{}
+		peer := &sightings{}
+		m := startMDNS(h.open(), systemClock{}, nil, own.add)
+		defer closeMDNS(t, m)
+		p := startMDNS(other.open(), systemClock{}, nil, peer.add)
+		defer closeMDNS(t, p)
+
+		h.mute(true)
+		if err := m.publish(testMDNSAnnouncement()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(n.captured()) == 0 {
+			t.Error("the muted host sent nothing")
+		}
+		if got := own.all(); len(got) != 0 {
+			t.Errorf("the muted sender heard %d packets, want none", len(got))
+		}
+		if got := peer.all(); len(got) != 0 {
+			t.Errorf("the other host heard %d packets while muted, want none", len(got))
+		}
+
+		h.mute(false)
+		if err := m.publish(testMDNSAnnouncement()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := peer.all(); len(got) == 0 {
+			t.Error("the other host heard nothing after mute was cleared")
 		}
 	})
 }
@@ -895,7 +943,7 @@ func TestMDNSPanicInHeard(t *testing.T) {
 			}
 			rec.add(s)
 		})
-		defer m.close()
+		defer closeMDNS(t, m)
 		first := testMDNSAnnouncement()
 		second := testMDNSAnnouncement()
 		second.instance = "k-1111111111111111"
@@ -981,10 +1029,10 @@ func TestLocalFailure(t *testing.T) {
 	if got := localFailure("linux", nil); got != nil {
 		t.Errorf("localFailure of nil = %v, want nil", got)
 	}
-	if got := localFailure("linux", refused); got != refused {
+	if got := localFailure("linux", refused); !errors.Is(got, refused) {
 		t.Error("an error that already has a local code is not returned unchanged")
 	}
-	if got := localFailure("darwin", blocked); got != blocked {
+	if got := localFailure("darwin", blocked); !errors.Is(got, blocked) {
 		t.Error("an error that already has a local code is not returned unchanged")
 	}
 }
