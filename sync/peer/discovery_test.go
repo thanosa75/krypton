@@ -143,7 +143,7 @@ func newFixture(t *testing.T, ctx context.Context) *fixture {
 // serveAt makes an address serve sessions as device B, and reports each result on the accepted channel.
 func (f *fixture) serveAt(addr string) {
 	f.serve.set(addr, func(conn net.Conn) {
-		sess, err := Accept(f.ctx, conn, f.idB, []DeviceID{f.idA.DeviceID()})
+		sess, err := acceptSession(f.ctx, conn, f.idB, []DeviceID{f.idA.DeviceID()})
 		f.accepted <- localAcceptResult{sess: sess, err: err}
 	})
 }
@@ -768,7 +768,7 @@ func TestDiscoveryStates(t *testing.T) {
 				f.serveAt("10.0.0.2:40002")
 				other := identityWithKey(t, 1, testSessionPart())
 				f.serve.set("10.0.0.7:40002", func(conn net.Conn) {
-					if sess, err := Accept(ctx, conn, other, []DeviceID{f.idA.DeviceID()}); err == nil {
+					if sess, err := acceptSession(ctx, conn, other, []DeviceID{f.idA.DeviceID()}); err == nil {
 						_ = sess.Close()
 					}
 				})
@@ -1205,7 +1205,7 @@ func TestFalseAnnouncement(t *testing.T) {
 				waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
 				attacker := identityWithKey(t, 1, tc.part)
 				f.serve.set("10.0.0.7:40666", func(conn net.Conn) {
-					if sess, err := Accept(ctx, conn, attacker, []DeviceID{f.idA.DeviceID()}); err == nil {
+					if sess, err := acceptSession(ctx, conn, attacker, []DeviceID{f.idA.DeviceID()}); err == nil {
 						_ = sess.Close()
 					}
 				})

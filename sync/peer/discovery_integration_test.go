@@ -44,7 +44,7 @@ func TestDiscoveryOnRealSockets(t *testing.T) {
 			accepted <- localAcceptResult{err: err}
 			return
 		}
-		sess, err := Accept(ctx, conn, idB, []DeviceID{idA.DeviceID()})
+		sess, err := acceptSession(ctx, conn, idB, []DeviceID{idA.DeviceID()})
 		accepted <- localAcceptResult{sess: sess, err: err}
 	}()
 
@@ -194,7 +194,7 @@ func twoMachinesAccept(t *testing.T, own, other *Identity) {
 			t.Fatalf("no session within 5 minutes: %v", err)
 		}
 		t.Log("connection received")
-		sess, err := Accept(ctx, conn, own, []DeviceID{other.DeviceID()})
+		sess, err := acceptSession(ctx, conn, own, []DeviceID{other.DeviceID()})
 		if err != nil {
 			t.Logf("session refused: %v", err)
 			continue

@@ -6,9 +6,9 @@ package peer
 // the destination policy and the opener of the local network, which NewDiscovery takes from systemLocalNetwork
 // and tests replace; the member list of SetDevices; the sightings of the local network; and the addresses,
 // identifiers and sessions of Open and OpenAddress. Outputs: LocalView with a channel that closes at its next
-// change; sessions of Dial; errors with codes of error.go. Calls: localNetwork (mdns.go, mdnssocket.go),
+// change; sessions of dialSession; errors with codes of error.go. Calls: localNetwork (mdns.go, mdnssocket.go),
 // foundDevice (localdevices.go), newDeviceAnnouncement and localDeviceTag (announcement.go), readItem and nameOf
-// (store.go, identity.go), Dial (session.go) and netPolicy (netpolicy.go). Logs: state changes only, by name.
+// (store.go, identity.go), dialSession (session.go) and netPolicy (netpolicy.go). Logs: state changes only, by name.
 // Nothing here logs or prints an identifier, tag, salt, address or session part.
 //
 // Obligations, each pinned by a test:
@@ -321,8 +321,9 @@ func (d *Discovery) OpenAddress(ctx context.Context, id DeviceID, addr netip.Add
 	return d.dialDevice(ctx, id, addr)
 }
 
-// dialDevice opens a TCP connection to the address under the local dial policy, then runs Dial with the identity.
-// Dial closes the connection on every error, so this function does not. The state is read for dialFailure.
+// dialDevice opens a TCP connection to the address under the local dial policy, then runs dialSession with the identity.
+// dialSession closes the connection on every error, so this function does not. The state is read for dialFailure.
+// Discovery holds no Group, so the session does not run the exchange of the member list (stage 2); see KR-032.
 func (d *Discovery) dialDevice(ctx context.Context, id DeviceID, addr netip.AddrPort) (*Session, error) {
 	dctx, cancel := context.WithTimeout(ctx, localDialLimit)
 	conn, err := d.policy.dial(dctx, purposeLocal, "tcp", addr.String())
@@ -330,7 +331,7 @@ func (d *Discovery) dialDevice(ctx context.Context, id DeviceID, addr netip.Addr
 	if err != nil {
 		return nil, dialFailure(runtime.GOOS, err, d.localState())
 	}
-	sess, err := Dial(ctx, conn, d.cfg.Identity, id)
+	sess, err := dialSession(ctx, conn, d.cfg.Identity, id)
 	if err != nil {
 		return nil, dialFailure(runtime.GOOS, err, d.localState())
 	}
