@@ -375,6 +375,40 @@ func TestRelayGateRefusalWaitsThenRetries(t *testing.T) {
 	}
 }
 
+// TestRelayGateShortProbeDelaysNextConnection plays what a node does when its STUN probes
+// get no answer: the latency probe over HTTPS of tailscale's netcheck opens a short
+// connection through the gate, and the DERP connection follows. The gate cannot read TLS,
+// so it counts the probe as a refusal (N-46), and the DERP connection gets through only
+// after RetryFirst.
+func TestRelayGateShortProbeDelaysNextConnection(t *testing.T) {
+	s := DefaultSettings()
+	f := newGateFixture(t, gateRegionsFor(1), s)
+	port := f.gate.groups[0].ports[0]
+
+	probe := dialGate(t, port)
+	relay := f.relay.next(t)
+	defer func() { _ = relay.Close() }()
+	_ = probe.Close()
+	waitFor(t, "the probe is counted", func() bool {
+		st := stateOf(t, f.gate, 1)
+		return st.Status == RelayWaiting && st.Reason != nil
+	})
+
+	f.clock.Advance(s.RetryFirst - time.Millisecond)
+	expectClosed(t, dialGate(t, port))
+	if got := f.relay.dials(); got != 1 {
+		t.Fatalf("dials before RetryFirst = %d, want only the probe", got)
+	}
+
+	f.clock.Advance(time.Millisecond)
+	_ = dialGate(t, port)
+	derp := f.relay.next(t)
+	defer func() { _ = derp.Close() }()
+	waitFor(t, "the DERP connection is open", func() bool {
+		return stateOf(t, f.gate, 1).Status == RelayConnected
+	})
+}
+
 // TestRelayGateDialsAtMostTwentyTimesAnHour runs refused attempts for one simulated hour,
 // each one at the end of the wait before it, and counts the dials (N-46).
 func TestRelayGateDialsAtMostTwentyTimesAnHour(t *testing.T) {

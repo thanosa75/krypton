@@ -94,12 +94,37 @@ func startNodeIn(t *testing.T, dir string, id *Identity, relays []NetRelayRegion
 		Settings: DefaultSettings(),
 	})
 	if err != nil {
-		// The debug log holds the relay gate's listeners and attempts (relaygate.go), so
-		// a start that fails shows why the relay did not connect.
-		t.Fatalf("start node: %v\nlast log lines:\n%s", err, logTail(logs.String(), 8<<10))
+		t.Fatalf("start node: %v\n%s", err, relayDiagnostics(logs.String()))
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	logOnFailure(t, n, logs)
 	return n
+}
+
+// logOnFailure logs the state of each relay region and the debug log of the node when the
+// test has failed, so that a wait after the start shows what the relay gate did. Call it
+// after the cleanup that closes the node is registered, because cleanups run in reverse order.
+func logOnFailure(t *testing.T, n *Node, logs *syncBuffer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			states, _ := n.RelayStates()
+			t.Logf("relay states: %+v\n%s", states, relayDiagnostics(logs.String()))
+		}
+	})
+}
+
+// relayDiagnostics returns the lines of the relay gate and the end of the log. The gate
+// lines are given apart, because the end of the log can leave out the early ones.
+func relayDiagnostics(log string) string {
+	var gate []string
+	for line := range strings.Lines(log) {
+		if strings.Contains(line, "relay gate") {
+			gate = append(gate, line)
+		}
+	}
+	return "relay gate lines:\n" + logTail(strings.Join(gate, ""), 8<<10) +
+		"last log lines:\n" + logTail(log, 8<<10)
 }
 
 // logTail returns the last n bytes of s, starting at a line break, for a failure message.
@@ -598,6 +623,7 @@ func TestCancelStopsNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = n.Close() })
+		logOnFailure(t, n, logs)
 		nodes[i] = n
 	}
 	a, b := nodes[0], nodes[1]

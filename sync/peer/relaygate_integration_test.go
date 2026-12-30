@@ -199,13 +199,14 @@ func (c *gateCountedConn) Close() error {
 func TestRelayGateNodeConnects(t *testing.T) {
 	relays := startTestRelay(t)
 	var open openConns
+	var logs syncBuffer
 	// The identity and the folder are made here, on the test goroutine: t.Fatal must not
 	// run in the goroutine that startWithin starts.
 	cfg := NodeConfig{
 		Identity: deviceIdentity(t),
 		Dir:      t.TempDir(),
 		Relays:   []NetRelayRegion{relays},
-		Logger:   slog.New(slog.DiscardHandler),
+		Logger:   slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Settings: DefaultSettings(),
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -230,9 +231,10 @@ func TestRelayGateNodeConnects(t *testing.T) {
 		})
 	})
 	if err != nil {
-		t.Fatalf("start node: %v", err)
+		t.Fatalf("start node: %v\n%s", err, relayDiagnostics(logs.String()))
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	logOnFailure(t, n, &logs)
 
 	waitUntil(t, "the region is connected", func() bool {
 		states, _ := n.RelayStates()
