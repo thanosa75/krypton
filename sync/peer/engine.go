@@ -30,7 +30,9 @@ package peer
 //     in the second region in both dial directions. The contact ping is needed: with
 //     it switched off, TestOneSideSeesFirstRegion fails in both cases. When the first
 //     region returns, the home region returns to it, and a transfer that spans the
-//     change arrives complete. Not seen: that a region change closes the DERP connection
+//     change arrives complete. The return needs preferRelay: without it a netcheck
+//     that ran during the outage can leave the second region as home, and netcheck
+//     keeps it while traffic arrives from it. Not seen: that a region change closes the DERP connection
 //     of the changed region (only the outcomes were checked). Netcheck measures each
 //     region at /derp/latency-check (net/netcheck/netcheck.go); the test relays answer
 //     that path too, so the choice of home in the tests does not depend on a missing answer.
@@ -84,6 +86,9 @@ type engine interface {
 	// contact sends a disco ping to an address of the tunnel, so that the node reaches the
 	// relay region of the peer (N-32). It returns when the peer answers or ctx ends.
 	contact(ctx context.Context, to netip.Addr) error
+	// preferRelay makes a relay region the home region of a running node at its next check of
+	// the regions, also while the node still receives from another region (N-31, N-34).
+	preferRelay(region uint16)
 	// close stops the node. It does not close the control server.
 	close() error
 }
@@ -219,6 +224,19 @@ func (e *tsnetEngine) contact(ctx context.Context, to netip.Addr) error {
 		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("ping: %s", res.Err)}
 	}
 	return nil
+}
+
+// preferRelay sets the home region that netcheck takes. Without it netcheck keeps the old home
+// while the node hears from it and does not measure it, which is so for every region with
+// NoMeasureNoHome: a busy session would not return to an earlier region. The call is a debug
+// call of magicsock, so an update of tailscale has to be checked against it.
+func (e *tsnetEngine) preferRelay(region uint16) {
+	if !e.started.Load() {
+		return
+	}
+	if ms, ok := e.srv.Sys().MagicSock.GetOK(); ok {
+		ms.DebugForcePreferDERP(tailcfg.DERPRegionID(region))
+	}
 }
 
 // listen listens for TCP connections on the tunnel address and the given port.

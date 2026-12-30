@@ -418,8 +418,9 @@ func TestMeetInSecondRegion(t *testing.T) {
 }
 
 // TestReturnToFirstRegion checks criterion 3: a session that moved to the second region
-// goes back to the first when the first region returns. The transfer runs across the
-// two changes, and every byte arrives in order on the same connection.
+// goes back to the first when the first region returns. A transfer runs when the first
+// region stops, and another one goes through the first region after the return. Every
+// byte arrives in order on the same connection.
 func TestReturnToFirstRegion(t *testing.T) {
 	f := startRegionFixture(t)
 	ida, idb := freshIdentity(t), freshIdentity(t)
@@ -454,10 +455,25 @@ func TestReturnToFirstRegion(t *testing.T) {
 	waitUsable(t, "the other side has the first region at home", rb, isHome(first))
 	relist(t, p.a, regionDevice(idb, p.lb, usableOf(rb), false))
 	relist(t, p.b, regionDevice(ida, p.la, usableOf(ra), false))
+	checkTransfer(t, "transfer across the return", within(t, moving, integrationTimeout), data)
+
+	// The first transfer may end before the return, and a node may keep or take the second
+	// region as home for a while: a netcheck that was under way at the return can finish
+	// after it. So send on the same connection until a block takes the first region.
+	sendBlock := func(size int) (atFirst bool) {
+		t.Helper()
+		block := sessionRandomBytes(t, size)
+		before := f.relays[first].bytesBetween(ka, kb)
+		sent := async(func() transferResult { return transfer(sa, sb, block) })
+		checkTransfer(t, "transfer after the return", within(t, sent, integrationTimeout), block)
+		return f.relays[first].bytesBetween(ka, kb)-before >= size
+	}
+	waitUntil(t, "a block through the first region", func() bool { return sendBlock(64 << 10) })
 	waitLocalRegion(t, p.a, first)
 	waitLocalRegion(t, p.b, first)
-
-	checkTransfer(t, "transfer across the return", within(t, moving, integrationTimeout), data)
+	if !sendBlock(1 << 20) {
+		t.Fatalf("the data after the return did not go through the first region %d", first)
+	}
 }
 
 // TestOneSideSeesFirstRegion checks criterion 4: when one side does not see the first

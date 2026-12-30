@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -37,6 +39,7 @@ type fakeEngine struct {
 	closed      int
 	dialed      []netip.AddrPort
 	contacted   []netip.Addr
+	preferred   []uint16
 }
 
 func newFakeEngine() *fakeEngine {
@@ -100,6 +103,22 @@ func (f *fakeEngine) contactedAddrs() []netip.Addr {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.contacted)
+}
+
+func (f *fakeEngine) preferRelay(region uint16) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.preferred = append(f.preferred, region)
+}
+
+// preferredRegion returns the region that the node last asked to be its home, or 0.
+func (f *fakeEngine) preferredRegion() uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.preferred) == 0 {
+		return 0
+	}
+	return f.preferred[len(f.preferred)-1]
 }
 
 func (f *fakeEngine) close() error {
@@ -1291,7 +1310,11 @@ func TestNodeFollowsRegionsChange(t *testing.T) {
 	cfg := testNodeConfig(t, &manualClock{})
 	cfg.Relays = nil
 	cfg.Regions = regions
-	n := startNodeCfg(t, cfg, newFakeEngine())
+	eng := newFakeEngine()
+	n := startNodeCfg(t, cfg, eng)
+	if got := eng.preferredRegion(); got != state.Usable[0] {
+		t.Fatalf("home region at start %d, want %d", got, state.Usable[0])
+	}
 	if !slices.Equal(nodeRelayIDs(n), state.Usable) {
 		t.Fatalf("node relays %v, want the usable regions %v", nodeRelayIDs(n), state.Usable)
 	}
@@ -1304,6 +1327,9 @@ func TestNodeFollowsRegionsChange(t *testing.T) {
 	want := state.Usable[1:]
 	waitFor(t, "the node follows the change of regions", func() bool {
 		return slices.Equal(nodeRelayIDs(n), want)
+	})
+	waitFor(t, "the node asks for the new home region", func() bool {
+		return eng.preferredRegion() == want[0]
 	})
 }
 
@@ -1340,6 +1366,49 @@ func TestComputedRegionFromDeviceRegions(t *testing.T) {
 	}
 }
 
+// TestSetRelaysFailedPublishRestoresOldState lets the relay list pass and the control update
+// fail, after the policy has already taken the new relays and devices.
+func TestSetRelaysFailedPublishRestoresOldState(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
+	if err := n.setRelays(relaysOf(10, 4), []uint16{10, 4}); err != nil {
+		t.Fatal(err)
+	}
+	dev := memberDevice(t, 2, AccessMember)
+	dev.Regions = []uint16{25, 4}
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	// A second device with the same network key makes the control server refuse the update.
+	twin := dev
+	twin.ID = DeviceID{3}
+	twin.Addresses = []netip.AddrPort{netip.MustParseAddrPort("198.51.100.8:41641")}
+	n.mu.Lock()
+	n.listed = map[DeviceID]NetDevice{dev.ID: n.listed[dev.ID], twin.ID: twin}
+	relays, usable, effective := n.relays, slices.Clone(n.usable), maps.Clone(n.effective)
+	n.mu.Unlock()
+	policyState := func() ([]NetRelay, map[netip.AddrPort]struct{}) {
+		n.policy.mu.Lock()
+		defer n.policy.mu.Unlock()
+		return slices.Clone(n.policy.relays), maps.Clone(n.policy.devices)
+	}
+	policyRelays, policyDevices := policyState()
+
+	wantNodeCode(t, n.setRelays(relaysOf(25, 4), []uint16{25, 4}), CodeInvalidArgument)
+
+	gotRelays, gotDevices := policyState()
+	if !reflect.DeepEqual(gotRelays, policyRelays) || !maps.Equal(gotDevices, policyDevices) {
+		t.Fatalf("policy %v %v, want %v %v", gotRelays, gotDevices, policyRelays, policyDevices)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !reflect.DeepEqual(n.relays, relays) || !slices.Equal(n.usable, usable) {
+		t.Fatalf("relays %v usable %v, want %v %v", relayIDs(n.relays), n.usable, relayIDs(relays), usable)
+	}
+	if !reflect.DeepEqual(n.effective, effective) {
+		t.Fatalf("served devices %v, want %v", n.effective, effective)
+	}
+}
+
 func TestSetRelaysRefusedKeepsOldState(t *testing.T) {
 	eng := newFakeEngine()
 	n := startTestNode(t, eng, &manualClock{})
@@ -1366,6 +1435,56 @@ func TestSetRelaysRefusedKeepsOldState(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantNodeCode(t, n.setRelays(relaysOf(10), []uint16{10}), CodeNodeStopped)
+}
+
+// TestSetRelaysFailedUpdateRestoresState makes the control update fail after the policy
+// has taken the new relays and devices: everything is as before.
+func TestSetRelaysFailedUpdateRestoresState(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &manualClock{})
+	if err := n.setRelays(relaysOf(10, 4, 25), []uint16{4, 25}); err != nil {
+		t.Fatal(err)
+	}
+	dev := memberDevice(t, 2, AccessMember)
+	dev.Regions = []uint16{4}
+	dev.Addresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.2:4000")}
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The control server refuses a device with the network key of the node. No caller can
+	// list such a device, so the test puts it in the list itself.
+	bad := memberDevice(t, 3, AccessMember)
+	bad.NetworkKey = n.netKey
+	bad.Addresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.3:4000")}
+	n.mu.Lock()
+	n.listed[bad.ID] = bad
+	effective := maps.Clone(n.effective)
+	n.mu.Unlock()
+	policyState := func() ([]NetRelay, map[netip.AddrPort]struct{}) {
+		n.policy.mu.Lock()
+		defer n.policy.mu.Unlock()
+		return slices.Clone(n.policy.relays), maps.Clone(n.policy.devices)
+	}
+	relays, addresses := policyState()
+
+	wantNodeCode(t, n.setRelays(relaysOf(5), []uint16{5}), CodeInvalidArgument)
+
+	if got := nodeRelayIDs(n); !slices.Equal(got, []uint16{10, 4, 25}) {
+		t.Fatalf("node relays %v after the failed change", got)
+	}
+	gotRelays, gotAddresses := policyState()
+	if !reflect.DeepEqual(gotRelays, relays) || !maps.Equal(gotAddresses, addresses) {
+		t.Fatalf("policy %v %v, want %v %v", gotRelays, gotAddresses, relays, addresses)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !slices.Equal(n.usable, []uint16{4, 25}) {
+		t.Fatalf("usable regions %v after the failed change", n.usable)
+	}
+	if !reflect.DeepEqual(n.effective, effective) {
+		t.Fatalf("served devices %v, want %v", n.effective, effective)
+	}
 }
 
 func TestContactOnlyOutsideHomeRegion(t *testing.T) {

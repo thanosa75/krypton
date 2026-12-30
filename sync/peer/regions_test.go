@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,6 +24,7 @@ type regionTestClock struct {
 	mu     sync.Mutex
 	now    time.Time
 	timers []*regionTestTimer
+	regs   int // number of AfterFunc calls so far
 }
 
 type regionTestTimer struct {
@@ -48,6 +50,7 @@ func (c *regionTestClock) AfterFunc(d time.Duration, f func()) func() bool {
 	defer c.mu.Unlock()
 	t := &regionTestTimer{due: c.now.Add(d), f: f}
 	c.timers = append(c.timers, t)
+	c.regs++
 	return func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -57,6 +60,14 @@ func (c *regionTestClock) AfterFunc(d time.Duration, f func()) func() bool {
 		t.done = true
 		return true
 	}
+}
+
+// registrations counts the timers ever registered. The worker registers one each time it
+// has finished a check and waits for the next, so a rise shows that a check has run.
+func (c *regionTestClock) registrations() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.regs
 }
 
 // pending counts the timers that have neither fired nor been stopped.
@@ -261,18 +272,63 @@ func TestRegionsFirstRegionDownAtStart(t *testing.T) {
 	}
 }
 
-func TestRegionsHomeLostSwitchesAfterTwoFailures(t *testing.T) {
+// tick moves the simulated clock forward one second and waits until the worker has run the
+// check that the second made due and armed its next wait.
+func tick(t *testing.T, clock *regionTestClock) {
+	t.Helper()
+	base := clock.registrations()
+	clock.Advance(time.Second)
+	waitFor(t, "worker armed its next check", func() bool { return clock.registrations() > base })
+}
+
+// startCheck moves the simulated clock by d, which makes the worker run the check that is due at its end,
+// and waits until the worker has armed its next wait.
+func startCheck(t *testing.T, clock *regionTestClock, d time.Duration) {
+	t.Helper()
+	base := clock.registrations()
+	clock.Advance(d)
+	waitFor(t, "worker armed its next check", func() bool { return clock.registrations() > base })
+}
+
+// tickUntil moves the clock one second at a time, at most limit times, until cond holds.
+func tickUntil(t *testing.T, clock *regionTestClock, what string, limit int, cond func() bool) {
+	t.Helper()
+	for range limit {
+		if cond() {
+			return
+		}
+		tick(t, clock)
+	}
+	waitFor(t, what, cond)
+}
+
+// TestRegionsHomeLostSwitchesAfterRegionTimeout: a silent home region is kept for RegionTimeout
+// of attempts, and is dropped only when that time has passed.
+func TestRegionsHomeLostSwitchesAfterRegionTimeout(t *testing.T) {
 	list := regionTestRelays()
 	order := wantOrder(t, regionTestGroup(), list)
 	probe := newRegionTestProbe(list)
 	clock := newRegionTestClock()
+	settings := DefaultSettings()
 	r := openRegionTest(t, regionTestGroup(), list, probe, clock)
 	_, changed := r.Current()
 
 	probe.set(order[0], false)
-	clock.Advance(DefaultSettings().PathLost)
-	waitFor(t, "pause before the second probe", func() bool { return clock.pending() > 0 })
-	clock.Advance(regionRetryPause)
+	startCheck(t, clock, settings.PathLost)
+	for elapsed := 1; elapsed < int(settings.RegionTimeout/time.Second); elapsed++ {
+		tick(t, clock)
+		st, _ := r.Current()
+		if len(st.Usable) == 0 || st.Usable[0] != order[0] {
+			t.Fatalf("after %d s of failures usable = %v, want the home region %d still first", elapsed, st.Usable, order[0])
+		}
+	}
+	select {
+	case <-changed:
+		t.Fatal("home region dropped before RegionTimeout had passed")
+	default:
+	}
+
+	tick(t, clock)
 	waitFor(t, "switch to the second region", func() bool {
 		st, _ := r.Current()
 		return slices.Equal(st.Usable, order[1:])
@@ -293,10 +349,8 @@ func TestRegionsOneFailureDoesNotSwitch(t *testing.T) {
 	_, changed := r.Current()
 
 	probe.failNextProbes(order[0], 1)
-	clock.Advance(DefaultSettings().PathLost)
-	waitFor(t, "pause before the second probe", func() bool { return clock.pending() > 0 })
-	clock.Advance(regionRetryPause)
-	waitFor(t, "home check armed again", func() bool { return clock.pending() > 0 })
+	startCheck(t, clock, DefaultSettings().PathLost)
+	tick(t, clock) // the retry answers
 
 	st, _ := r.Current()
 	if len(st.Usable) == 0 || st.Usable[0] != order[0] {
@@ -309,6 +363,79 @@ func TestRegionsOneFailureDoesNotSwitch(t *testing.T) {
 	}
 }
 
+// TestRegionsHangingHomeDroppedInTime uses DefaultSettings and a home region that never answers:
+// each attempt takes its whole RegionTimeout of simulated time. The home region must be dropped
+// within PathLost + 2*RegionTimeout, which leaves room inside the 60 s of criterion 2.
+func TestRegionsHangingHomeDroppedInTime(t *testing.T) {
+	list := regionTestRelays()
+	order := wantOrder(t, regionTestGroup(), list)
+	probe := newRegionTestProbe(list)
+	clock := newRegionTestClock()
+	settings := DefaultSettings()
+	var hang atomic.Bool
+	fake := func(ctx context.Context, d NetRelayRegion) (time.Duration, error) {
+		if hang.Load() && d.ID == order[0] {
+			clock.Advance(settings.RegionTimeout)
+			return 0, context.DeadlineExceeded
+		}
+		return probe.probe(ctx, d)
+	}
+	r, err := openRegions(context.Background(), RegionsConfig{
+		Identity: regionTestIdentity(t, 1),
+		Group:    regionTestGroup(),
+		List:     list,
+		Logger:   discardRegionLogger(),
+		Settings: settings,
+		Clock:    clock,
+	}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+
+	hang.Store(true)
+	start := clock.Now()
+	startCheck(t, clock, settings.PathLost)
+	waitFor(t, "home region dropped", func() bool {
+		st, _ := r.Current()
+		return len(st.Usable) > 0 && st.Usable[0] != order[0]
+	})
+	if lost := clock.Now().Sub(start); lost > settings.PathLost+2*settings.RegionTimeout {
+		t.Fatalf("silent home region dropped after %v, want within %v", lost, settings.PathLost+2*settings.RegionTimeout)
+	}
+}
+
+func TestRegionsLaterRegionReturns(t *testing.T) {
+	list := regionTestRelays()
+	order := wantOrder(t, regionTestGroup(), list)
+	probe := newRegionTestProbe(list)
+	probe.set(order[1], false)
+	clock := newRegionTestClock()
+	settings := DefaultSettings()
+	r := openRegionTest(t, regionTestGroup(), list, probe, clock)
+
+	want := []uint16{order[0], order[2]}
+	if st, _ := r.Current(); !slices.Equal(st.Usable, want) {
+		t.Fatalf("usable at start = %v, want %v", st.Usable, want)
+	}
+
+	// The second region answers again. The home region does not change, and the second region
+	// is taken again at the next full probe, after EarlierRegionRetry.
+	probe.set(order[1], true)
+	startCheck(t, clock, settings.EarlierRegionRetry-time.Second)
+	if st, _ := r.Current(); !slices.Equal(st.Usable, want) {
+		t.Fatalf("usable = %v before EarlierRegionRetry, want %v", st.Usable, want)
+	}
+	clock.Advance(time.Second)
+	waitFor(t, "second region back in use", func() bool {
+		st, _ := r.Current()
+		return slices.Equal(st.Usable, order)
+	})
+	if st, _ := r.Current(); st.Usable[0] != order[0] {
+		t.Fatalf("home region = %d, want %d", st.Usable[0], order[0])
+	}
+}
+
 func TestRegionsReturnsOnlyAfterEarlierRegionRetry(t *testing.T) {
 	list := regionTestRelays()
 	order := wantOrder(t, regionTestGroup(), list)
@@ -318,17 +445,15 @@ func TestRegionsReturnsOnlyAfterEarlierRegionRetry(t *testing.T) {
 	r := openRegionTest(t, regionTestGroup(), list, probe, clock)
 
 	probe.set(order[0], false)
-	clock.Advance(settings.PathLost)
-	waitFor(t, "pause before the second probe", func() bool { return clock.pending() > 0 })
-	clock.Advance(regionRetryPause)
-	waitFor(t, "switch to the second region", func() bool {
+	startCheck(t, clock, settings.PathLost)
+	tickUntil(t, clock, "switch to the second region", 2*int(settings.RegionTimeout/time.Second), func() bool {
 		st, _ := r.Current()
 		return len(st.Usable) > 0 && st.Usable[0] == order[1]
 	})
 
 	// The first region answers again, but the device stays where it is until EarlierRegionRetry.
 	probe.set(order[0], true)
-	clock.Advance(settings.EarlierRegionRetry - time.Second)
+	startCheck(t, clock, settings.EarlierRegionRetry-time.Second)
 	if st, _ := r.Current(); st.Usable[0] != order[1] {
 		t.Fatalf("returned to region %d before EarlierRegionRetry", order[0])
 	}
@@ -393,14 +518,11 @@ func TestRegionsBackoffDoublesAndResets(t *testing.T) {
 	waitFor(t, "home check armed", func() bool { return clock.pending() > 0 })
 
 	probe.setAll(false)
-	clock.Advance(settings.PathLost)
-	waitFor(t, "pause before the second probe", func() bool { return clock.pending() > 0 })
-	clock.Advance(regionRetryPause)
-	waitFor(t, "none usable again", func() bool {
+	startCheck(t, clock, settings.PathLost)
+	tickUntil(t, clock, "none usable again", 2*int(settings.RegionTimeout/time.Second), func() bool {
 		st, _ := r.Current()
 		return len(st.Usable) == 0
 	})
-	waitFor(t, "wait after loss armed", func() bool { return clock.pending() > 0 })
 
 	before := probe.count()
 	clock.Advance(settings.RegionTimeout)

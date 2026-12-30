@@ -265,6 +265,7 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 		return nil, startFailed(err)
 	}
 	n.eng, n.control, n.policy = eng, control, policy
+	n.preferHome(relays)
 
 	if cfg.Regions != nil {
 		n.wg.Add(1)
@@ -335,7 +336,15 @@ func (n *Node) setRelays(relays []NetRelayRegion, usable []uint16) error {
 		_ = n.policy.setRelays(oldRelays)
 		return err
 	}
+	n.preferHome(relays)
 	return nil
+}
+
+// preferHome tells the engine that the first region of relays is the home region.
+func (n *Node) preferHome(relays []NetRelayRegion) {
+	if len(relays) > 0 {
+		n.eng.preferRelay(relays[0].ID)
+	}
 }
 
 // relayIDs returns the identifiers of the regions, in order.

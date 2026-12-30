@@ -26,7 +26,7 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 25 | Check the 50 s keep-alive that `tsnet` sends to the control server, which the tests did not reach, and logout at close. Both are open in the notes of `sync/peer/engine.go` (B-03) | none |
 | 26 | Check which path a connection between two nodes takes when the addresses are known, direct or through a relay. Not recorded yet. With the addresses left out, KR-043 shows the relay path (`TestRelaySessionMiB`). `TestNodesConnectThroughRelay` does not record the path (B-04) | none |
 | 27 | Check that `tsnet` opens no IPv4 address. The tests show only the IPv6 address of N-03 (B-05) | none |
-| 28 | Test more than one region and relay further. The tests of KR-046 use loopback relays only. They do not cover the loss of the second or third region while the home region answers (N-54), or relays of Tailscale (B-06) | none |
+| 28 | Test more than one region and relay further. The tests of KR-046 use loopback relays only. No integration test covers the loss of the second or third region while the home region answers; such a loss is seen only at the interval of EarlierRegionRetry (N-54). Relays of Tailscale are not tested (B-06) | none |
 | 29 | Confirm on macOS and Windows that DERP, WireGuard and UDP connections do not reach the network through the destination hook. The `tsnet` doc comment says they do not use it, and no UDP hook was found (B-07, not confirmed) | none |
 | 30 | Check port mapping (UPnP, NAT-PMP, PCP) and proxy environment variables for `tsnet`. No setting turns port mapping off in `peer` | none |
 | 31 | Check name lookups of `tsnet` for the other addresses. The control address is a literal IP, so the control connection makes no name lookup | none |
@@ -35,8 +35,7 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 34 | Build the `old-key` session: the rules of Table 7 of [PEER_SPEC.md](PEER_SPEC.md) for a lower and a higher key number, and the second `PROOF`. `sync/peer/proof.go` refuses every other key number until then (VD-56) | KR-039 |
 | 35 | Accept `REMOVAL_NOTICE` after the first `PROOF` of the other side (P-35). Stage 1 refuses it as out of order until then | KR-038 |
 | 36 | Nothing calls `Regions.Update` or `OpenRegions` outside the tests. The relay list refresh does not yet change the regions of a running node, and the member list is not passed to the node (item 32) | KR-044 |
-| 37 | While the home region answers, the other two regions of a device are not probed (N-54). A silent home region is noticed in up to 61 s (N-44), above the 60 s of KR-046. Decide whether to probe all three regions more often, or to shorten the home check, and change N-44 and N-54 with the decision | KR-046 (open part) |
-| 38 | KR-044 must put the checks of N-53 and N-54 into its limits: at most 8 probes at a time, one short TLS connection every `PathLost` for each group and device, and the probe times of `RegionTimeout` (VD-59) | KR-044 |
+| 37 | KR-044 must put the checks of N-53 and N-54 into its limits: at most 8 probes at a time, one short TLS connection every `PathLost` to the home region of each group and device, one to each other region every `EarlierRegionRetry`, and the probe times of `RegionTimeout` (VD-59) | KR-044 |
 
 ## Dark factory
 

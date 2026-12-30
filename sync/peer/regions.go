@@ -24,8 +24,8 @@ import (
 // errNoUsableRegion is the cause of CodeNoRelay in RegionState.Err.
 var errNoUsableRegion = errors.New("no relay region can be reached")
 
-// regionRetryPause is the wait before the second probe of the home region, 1 s. One
-// failure does not move the device; two in a row do.
+// regionRetryPause is the wait between two attempts on the home region while RegionTimeout
+// runs, 1 s. The home region counts as lost only when no attempt answers in that time.
 const regionRetryPause = time.Second
 
 // RegionsConfig is what OpenRegions needs for one group.
@@ -248,7 +248,8 @@ func (r *Regions) Update(ctx context.Context, group []uint16, list []RelayRegion
 	return r.evaluateLocked(ectx, order, all)
 }
 
-// Check probes the three regions now and returns CodeNoRelay when none answers.
+// Check checks now: the home region when one answers, otherwise all three regions. It returns
+// CodeNoRelay when none answers.
 func (r *Regions) Check(ctx context.Context) error {
 	r.evalMu.Lock()
 	defer r.evalMu.Unlock()
@@ -257,8 +258,16 @@ func (r *Regions) Check(ctx context.Context) error {
 	}
 	ectx, cancel := r.callContext(ctx)
 	defer cancel()
-	if err := r.evaluateLocked(ectx, r.order, r.all); err != nil {
-		return err
+	if len(r.state.Usable) == 0 {
+		if err := r.evaluateLocked(ectx, r.order, r.all); err != nil {
+			return err
+		}
+	} else {
+		r.homeCheckLocked(ectx)
+		r.armLocked()
+		if err := ectx.Err(); err != nil {
+			return probeError(ectx, err)
+		}
 	}
 	return r.state.Err()
 }
@@ -332,31 +341,68 @@ func (r *Regions) runDueLocked() {
 	case !r.nextFull.IsZero() && !now.Before(r.nextFull):
 		_ = r.evaluateLocked(r.life, r.order, r.all)
 	case !r.nextHome.IsZero() && !now.Before(r.nextHome):
-		r.homeCheckLocked()
+		r.homeCheckLocked(r.life)
 	}
 	r.armLocked()
 }
 
-// homeCheckLocked probes the home region. One failure is retried after regionRetryPause; a
-// second one makes the device probe all three regions again.
-func (r *Regions) homeCheckLocked() {
+// homeCheckLocked checks the home region (N-31). Attempts are repeated after regionRetryPause
+// until one answers or RegionTimeout has passed on the clock since the first one. Only then
+// the home region is lost, and dropHomeLocked runs.
+func (r *Regions) homeCheckLocked(ctx context.Context) {
+	if len(r.state.Usable) == 0 {
+		return
+	}
 	home := r.state.Usable[0]
 	d, ok := definitionOf(home, r.all)
 	if !ok {
 		return
 	}
-	if r.reachable(r.life, d) {
-		r.nextHome = r.clock.Now().Add(r.settings.PathLost)
+	start := r.clock.Now()
+	for {
+		if r.reachable(ctx, d) {
+			r.nextHome = r.clock.Now().Add(r.settings.PathLost)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		left := r.settings.RegionTimeout - r.clock.Now().Sub(start)
+		if left <= 0 {
+			break
+		}
+		if err := r.pause(ctx, min(regionRetryPause, left)); err != nil {
+			return
+		}
+	}
+	r.dropHomeLocked(ctx, home)
+}
+
+// dropHomeLocked publishes the state without the lost home region. The other regions of the
+// order are probed once, in parallel; those that answer stay usable, in order.
+func (r *Regions) dropHomeLocked(ctx context.Context, home uint16) {
+	var defs []NetRelayRegion
+	for i, id := range r.order {
+		if id != home {
+			defs = append(defs, r.all[i])
+		}
+	}
+	ok := r.probeAll(ctx, defs)
+	if ctx.Err() != nil {
 		return
 	}
-	if err := r.pause(r.life, regionRetryPause); err != nil {
-		return
+	answers := make(map[uint16]bool, len(defs))
+	for i, d := range defs {
+		answers[d.ID] = ok[i]
 	}
-	if r.reachable(r.life, d) {
-		r.nextHome = r.clock.Now().Add(r.settings.PathLost)
-		return
+	usable := make([]uint16, 0, len(r.order))
+	for _, id := range r.order {
+		if answers[id] {
+			usable = append(usable, id)
+		}
 	}
-	_ = r.evaluateLocked(r.life, r.order, r.all)
+	r.publishLocked(RegionState{Order: slices.Clone(r.order), Usable: usable}, r.all)
+	r.scheduleLocked(r.clock.Now())
 }
 
 // evaluateLocked probes all the regions in parallel, publishes the new state and schedules
@@ -403,10 +449,10 @@ func (r *Regions) reachable(ctx context.Context, d NetRelayRegion) bool {
 	return err == nil
 }
 
-// scheduleLocked sets the times of the next checks from the state just published (N-34).
+// scheduleLocked sets the times of the next checks from the state just published (N-31, N-34).
 // With no usable region it backs off: RegionTimeout, doubling, up to EarlierRegionRetry.
-// Otherwise it checks the home region every PathLost, and, when the home region is not the
-// first region of the order, all regions every EarlierRegionRetry.
+// Otherwise it checks the home region every PathLost, and it probes all three regions every
+// EarlierRegionRetry, so that an earlier region that comes back is taken again.
 func (r *Regions) scheduleLocked(now time.Time) {
 	r.nextHome = time.Time{}
 	r.nextFull = time.Time{}
@@ -417,9 +463,7 @@ func (r *Regions) scheduleLocked(now time.Time) {
 	}
 	r.backoff = r.settings.RegionTimeout
 	r.nextHome = now.Add(r.settings.PathLost)
-	if r.state.Usable[0] != r.order[0] {
-		r.nextFull = now.Add(r.settings.EarlierRegionRetry)
-	}
+	r.nextFull = now.Add(r.settings.EarlierRegionRetry)
 }
 
 // armLocked starts the timer for the earliest of the due checks; its callback only wakes the worker.
