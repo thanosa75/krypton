@@ -1,9 +1,11 @@
 package peer
 
 // Inputs: the relay regions of the group, the device records that the node
-// holds, the https address of the relay list, the router addresses, and the
-// network and address of each connection that a caller wants to open on the
-// ordinary network, with the purpose of that connection. Outputs: connections
+// holds, the https address of the relay list, the router addresses, the TCP
+// addresses that local discovery found with a valid tag, the typed or last known
+// addresses of a caller, and the network and address of each connection that a
+// caller wants to open on the ordinary network, with the purpose of that
+// connection. Outputs: connections
 // from the dial function, and CodeDestinationRefused errors that name the
 // refused address. Calls: net.Dialer.DialContext by default, and the tests
 // replace it; net/netip, net/url. Nothing here writes to a log.
@@ -11,7 +13,8 @@ package peer
 // N-42: dial is the one function of this package that opens a connection to the
 // ordinary network. It allows the destinations of Table 12 and refuses all
 // others. It never dials after a refusal. A tunnel address (fd7a:115c:a1e0::/48)
-// is always refused.
+// is always refused. Table 12 allows the addresses with a valid local tag and the
+// typed or last known addresses over TCP, for local discovery (purposeLocal).
 
 import (
 	"context"
@@ -144,6 +147,9 @@ const (
 	purposeMulticast
 	// purposeRouter is port mapping with the local router.
 	purposeRouter
+	// purposeLocal is a TCP connection to an address that local discovery found with a valid
+	// tag, or to a typed or last known address (Table 12, N-39).
+	purposeLocal
 )
 
 // dialFunc opens a connection. The default is net.Dialer.DialContext.
@@ -157,6 +163,8 @@ type netPolicy struct {
 	listHost string                      // normalised host of the relay list; "" when none is set
 	listPort uint16
 	routers  map[netip.Addr]struct{}
+	local    map[netip.AddrPort]struct{} // addresses that local discovery found with a valid tag
+	typed    map[netip.AddrPort]struct{} // typed or last known addresses
 	dialer   dialFunc
 }
 
@@ -165,8 +173,40 @@ func newNetPolicy() *netPolicy {
 	return &netPolicy{
 		devices: map[netip.AddrPort]struct{}{},
 		routers: map[netip.Addr]struct{}{},
+		local:   map[netip.AddrPort]struct{}{},
+		typed:   map[netip.AddrPort]struct{}{},
 		dialer:  (&net.Dialer{}).DialContext,
 	}
+}
+
+// usableLocal reports whether an address can be dialled for local discovery: it is valid, its port is not 0,
+// and it is neither unspecified nor multicast.
+func usableLocal(ap netip.AddrPort) bool {
+	return ap.IsValid() && ap.Port() != 0 && !ap.Addr().IsUnspecified() && !ap.Addr().IsMulticast()
+}
+
+// setLocal replaces the addresses with a valid local tag. Unusable entries are skipped.
+func (n *netPolicy) setLocal(addrs []netip.AddrPort) {
+	set := make(map[netip.AddrPort]struct{}, len(addrs))
+	for _, ap := range addrs {
+		if usableLocal(ap) {
+			set[netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())] = struct{}{}
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.local = set
+}
+
+// addTyped adds one typed or last known address. An unusable address gives CodeInvalidArgument.
+func (n *netPolicy) addTyped(addr netip.AddrPort) error {
+	if !usableLocal(addr) {
+		return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("address %s is not a usable device address", addr.Addr())}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.typed[netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())] = struct{}{}
+	return nil
 }
 
 // setRelays replaces the relays of the group. It refuses an invalid list and keeps the old one.
@@ -292,6 +332,15 @@ func (n *netPolicy) allow(p purpose, d destination) (string, bool) {
 	case purposeRouter:
 		if _, ok := n.routers[d.ip]; ok && d.ip.IsValid() {
 			return d.hostPort(), true
+		}
+	case purposeLocal:
+		if d.proto == "tcp" && d.ip.IsValid() {
+			key := netip.AddrPortFrom(d.ip, d.port)
+			_, local := n.local[key]
+			_, typed := n.typed[key]
+			if local || typed {
+				return d.hostPort(), true
+			}
 		}
 	}
 	return "", false

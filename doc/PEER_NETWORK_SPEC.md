@@ -4,17 +4,17 @@
 |---|---|
 | Status | version 2 **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md); the changes of version 3 come from KR-143 and are not reviewed |
 | Specification version | 3 |
-| Date | 2026-12-29 |
+| Date | 2026-12-30 |
 | Story | KR-024, reviewed under KR-025; version 3 from KR-143 |
 | Test vectors | `doc/vectors/network.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file and checks this document |
 | Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, in `PEER_GROUPS_SPEC.md`. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
 
 ## 0. Scope, status and conventions
 
-This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The joining code (N-07 to N-09) and its validity (N-10) are implemented there too (KR-034). The tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16) are implemented in KR-031; sending a record is not. The relay list of N-28, and the check and separate storage of its address (N-29), are implemented too (KR-045, working default VD-52). Taking the address from the signed base and the announcement are not. Since KR-143, `sync/peer` also runs the network node of each group, with its control server inside the app (N-41), its packet filter (N-05) and its destination policy (N-42). Sessions over a connection that the caller provides are implemented (KR-028). Since KR-043, a session also runs over two nodes through a relay, in the test process. The rest, the joining exchange and the relay order among it, is planned behaviour. The external security review (SEC-V13) follows in phase 5.
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The joining code (N-07 to N-09) and its validity (N-10) are implemented there too (KR-034). The tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16) are implemented in KR-031; sending a record is not. The relay list of N-28, and the check and separate storage of its address (N-29), are implemented too (KR-045, working default VD-52). Taking the address from the signed base and the announcement are not. Since KR-143, `sync/peer` also runs the network node of each group, with its control server inside the app (N-41), its packet filter (N-05) and its destination policy (N-42). Since KR-048, `sync/peer` also announces each device on the local network and finds the devices of the group there. The local announcement of a device (N-36 to N-38) is implemented in KR-048, without the `INTRODUCTION` that KR-144 adds. Sessions over a connection that the caller provides are implemented (KR-028). Since KR-043, a session also runs over two nodes through a relay, in the test process. The rest, the joining exchange and the relay order among it, is planned behaviour. The external security review (SEC-V13) follows in phase 5.
 
 - Every number is a proposed value.
-- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. Table 15 gives the results of the tests of KR-143 for B-03 to B-07. The other assumptions are not verified.
+- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. Table 15 gives the results of the tests of KR-143 for B-03 to B-07, of KR-043 for B-04, and of KR-048 for B-01 and B-02. The other assumptions are not verified.
 - The review accepts the working answers to Q-08, Q-20, Q-24, Q-29 and Q-36 that `doc/stories/README.md` records, until the owner confirms them (B-11).
 
 Conventions:
@@ -296,6 +296,17 @@ Example, made from the vectors `local-device-tag` and `join-local-tag`, with the
 
 An observer on the local network still sees that the Krypton service is present, the IP and MAC addresses of the device, and the times and sizes of the announcements (N-37).
 
+Implementation (KR-048, `sync/peer/discovery.go`, `sync/peer/localdevices.go` and `sync/peer/mdns.go`). The packets are multicast DNS over IPv4, written in Go. The same code runs on macOS, Windows and Linux (VD-59); it has been run on Linux only. A device sends its announcement at the start, 1 s later and 3 s later, and then every `AnnounceInterval`. After a change of its own addresses, it sends the announcement at the next check, which comes at least every 5 s, and again 1 s and 3 s later. It answers a query with the stored announcement, at most once per second. The address of a device is the source address of the packet, with the announced port. An address in an A record is never used. Limits:
+
+- A source address may send 5 announcements a second that are checked. At most 64 source addresses are counted in one second; a further one is dropped, unless a device already lists it.
+- A device keeps at most 4 addresses. At most 2 of them have the same IP address.
+- An address that was not heard for 2 × `AnnounceInterval` is dropped. The device still remembers up to 256 salt and tag pairs.
+- The own addresses are compared at each check, at least every 5 s. A change makes a new announcement, with a new instance name, salt and tag (N-37).
+
+A recorded announcement can be replayed by anyone on the link, with any port and from any address, because the tag covers only the salt and the device identifier. Each device therefore remembers, for each salt and tag pair, the first address from which it came. An address is "original" when it is the first address of a pair, or when a new pair came from it. Original addresses are listed first, the newest first. A replay of a known pair never evicts an original address. Only a new pair can do that. The address of the last session is not evicted until a session through it fails. A replay can still add a false address in a free place; dialling it ends in a refused session. One limit remains: an announcement recorded while a device was not listening counts as new to that device, so its address is listed as original. One host can then take only 2 of the 4 places. The same holds for a pair that is older than the last 256.
+
+Discovery reports the states starting, searching, no permission, blocked and stopped. "No permission" means that the system refuses the local network to the app. "Blocked" means that sending fails, or that the own announcement does not come back within 3 s. In a state other than searching, the announcement is sent again at each check. Multicast that an access point drops gives no error. It cannot be told from a network without other devices. On macOS, a unicast dial that fails with EHOSTUNREACH counts as a refused permission only when discovery already is in the state no permission. Otherwise it is a failed connection, because a device that is switched off gives the same error. IPv6-only networks are not covered. Announcements of invitations (`k=j`) are ignored so far. `INTRODUCTION` is not sent (KR-144), so the session goes straight to the announced TCP port until then. `tsnet` does not get the addresses yet (KR-049).
+
 ## 7. Paths and the control server
 
 **N-40** `tsnet` and `peer` decide different things. Table 10 divides them. `peer` gives `tsnet` the discovered, last known and typed addresses of each device, and the device's relay region. `peer` does not choose between local, direct and relay paths. `tsnet` makes that choice.
@@ -347,6 +358,8 @@ Table 12. Destinations allowed by the function of N-42.
 A tunnel address is dialled only after the device record has been loaded. Until then the call waits. It never goes to the ordinary network.
 
 Implementation (KR-143, `sync/peer/netpolicy.go` and `sync/peer/engine.go`). The one function is `netPolicy.dial`. `tsnet` reaches it through its `SystemDial` hook, which calls `systemDial` in `engine.go`. That method sends the control address to the control server, and every other host-network dial to `netPolicy.dial`. The hook asks the policy with the purpose of a relay, so only relays of the list pass there. Device addresses, the list address, multicast and the router are refused on that hook, because the hook never asks for those purposes; the rules for them are tested on the function in `netpolicy_test.go`. Tunnel addresses are refused by the function for every purpose. The engine dials tunnel addresses with the netstack dialer, and it refuses any address outside `fd7a:115c:a1e0::/48` before it dials.
+
+Implementation (KR-048, `sync/peer/mdnssocket.go` and `sync/peer/discovery.go`). Local discovery asks the same policy as `netPolicy.dial` before it opens the multicast socket: the check `allowed` with the purpose of multicast, `udp4` and `224.0.0.251:5353`. It dials the found and the typed addresses through `dial`, each with the purpose of a local address. A last known address that the caller gives goes the same way as a typed one. The multicast packets themselves are sent on that socket and do not pass through `dial`.
 
 The `SystemDial` doc comment of `tsnet` v1.106.8 says that DERP and WireGuard traffic does not use this hook. No other public hook for the UDP sockets was found (B-07). For those connections the destinations are limited only by what the control server gives the node: the relays of the list, the device addresses, no default relays, and the features of Table 11 switched off. So Table 12 is not fully enforced for `tsnet`. GAP-57 records this.
 
@@ -443,10 +456,10 @@ The other choice is an own list. The administering device changes the list addre
 
 Table 15. Assumptions that have not been verified. Each choice is behind the settings of Table 13, or behind the small interface around `tsnet` (GAP-38).
 
-| No. | Assumption | Trial or test | What changes if it is wrong | Result of the tests of KR-143 |
+| No. | Assumption | Trial or test | What changes if it is wrong | Result of the tests of KR-143, KR-043 and KR-048 |
 |---|---|---|---|---|
-| B-01 | Bonjour works with this service type, with a random host name and with own TXT fields, on macOS and Windows | KR-006 | Local discovery needs another form of announcement (section 6) | Not run. Local discovery is not built yet |
-| B-02 | Inbound TCP on the local network passes the firewall | KR-006 | The local connection fails. Relays remain | Not run |
+| B-01 | Bonjour works with this service type, with a random host name and with own TXT fields, on macOS and Windows | KR-006 | Local discovery needs another form of announcement (section 6) | Built in KR-048 with our own packets, not with Bonjour (VD-59). Tested on a simulated network. `TestDiscoveryOnRealSockets` runs two devices on the real sockets of one computer, which find each other and open a session. Not verified between two machines, nor with Bonjour of macOS or Windows |
+| B-02 | Inbound TCP on the local network passes the firewall | KR-006 | The local connection fails. Relays remain | Not verified. The manual check of KR-048 with a Mac and a PC is not done |
 | B-03 | The requests of Table 11 are all that the node makes, and the keep-alive of 50 s works | KR-007, tests of KR-143 | Joining or the control channel fails. A request that is missing from the list gets HTTP 404 | Partly verified. `TestEnginesConnect`: the node asked only for the four paths of Table 11, and each was asked at least once. Not verified: the keep-alive as `tsnet` sends it, and logout at close |
 | B-04 | The node reports a discovery key that other devices need | KR-007, tests of KR-143 and KR-043 | The devices cannot find each other's node | Partly verified. `TestEnginesConnect` and `TestNodesConnect`: the nodes report their discovery keys and connect. `TestRelaySessionMiB`: with the addresses left out, the bytes of a session pass through the test relay. Not verified: which path a connection takes when the addresses are known. `TestNodesConnectThroughRelay` does not record the path |
 | B-05 | A tunnel works with IPv6 only and with the addresses of N-03 | KR-007, tests of KR-143 | The addressing of section 1 changes | Partly verified. `TestNodesConnect` and `TestEnginesConnect` exchange data on the IPv6 address of N-03. `TestControlFirstAnswerHoldsOwnNodeDevicesAndFilter`: the control server sends no IPv4 address. Not verified: that `tsnet` adds no IPv4 address itself |
@@ -457,7 +470,7 @@ Table 15. Assumptions that have not been verified. Each choice is behind the set
 | B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version | Not verified |
 | B-11 | The owner answers Q-08, Q-20, Q-24, Q-29 and Q-36 as recorded in `doc/stories/README.md` | Owner decision | Sections 2, 4, 5, 7 and 8 change | Owner decision. Not made in KR-143 |
 
-The review accepts B-01 to B-11 in R-20 until the trials, the tests and the owner decisions are done. The results of the tests of KR-143 and KR-043 are in the last column. Every other assumption is not verified.
+The review accepts B-01 to B-11 in R-20 until the trials, the tests and the owner decisions are done. The results of the tests of KR-143, KR-043 and KR-048 are in the last column. Every other assumption is not verified.
 
 ## 11. Test vectors
 
@@ -542,7 +555,7 @@ Checks against related stories:
 - **KR-044.** Naming, limits and waits: N-45 to N-49. The count of at most 20 attempts in an hour is set by N-46.
 - **KR-046.** Devices meet in the same region within 60 s (N-31 to N-35, N-44). The replacement regions follow N-30 and vector 24.
 - **KR-047.** Joining from another network (N-07 to N-12, N-23).
-- **KR-048.** Local discovery (section 6). N-37 sends a new announcement after each change of address. Whether that meets the 2-minute limit is decided by the test of KR-048.
+- **KR-048.** Local discovery (section 6). `TestDiscoveryAfterAddressChange` shows, in simulated time, that the new address is listed first within 10 s, inside the 2-minute limit. The same test checks that a new announcement is sent after the change. The check with a Mac and a PC is not done.
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
@@ -562,5 +575,12 @@ The tests of KR-143 also check these obligations, in part:
 - N-25 (removed device): only the removal of a device from the node, the one recovery connection and `RecoveryWait`, in `node_test.go` and `TestRemovedDevice`. The rest of N-25 is not built. `sync/peer` has no introduction exchange, no signature check of an introduction, no `REMOVAL` message and no recovery attachment.
 - N-41 (control server): the requests of Table 11 and the limits, in `control_test.go`, and the paths that the nodes ask for in `TestEnginesConnect`.
 - N-42 (destinations): the policy function and the `SystemDial` hook. The traced test `TestOrdinaryNetworkDestinations` covers Linux amd64 only. DERP, WireGuard and UDP are not covered (B-07).
+
+The tests of KR-048 also check these obligations, in part:
+
+- N-36 and N-37 (announcement): the TXT strings and the records of a packet in `TestAnnouncementTXTExample` and `TestMDNSAnnouncementRecords`; new values for each announcement in `TestNewDeviceAnnouncement`. `TestAnnouncementHoldsOnlySpecFields` checks the record types, record names and TXT keys of the captured packets. It searches every packet for sample person, group and device names, and for the host name if that has 4 characters or more. It also searches for both device identifiers and their first 8 bytes in raw, hex and base64 form. The sample names are not inputs of discovery. The test also checks that no announcement repeats an instance name, salt or tag.
+- N-38 (tags and matching): `TestLocalDeviceTagVector`, `TestDiscoveryIgnoresOthers`, `TestDiscoveryFindsOlderKeyNumber` and `TestFalseAnnouncement`. The rules against replayed announcements are tested in the `TestFoundDevice` tests of `localdevices_test.go`.
+- N-39 (states and typed address): `TestDiscoveryStates` for the states. With each injected send or open fault, it also opens a session through a typed address. It checks that a wrong device or a tunnel address is refused there. `TestDialFailure` for the error codes, a refused connection and a typed address with port 0.
+- N-42 (two purposes): the multicast purpose in `TestSystemLocalNetworkPolicy` and `TestPolicyTable`; the local purpose in `TestPolicyTable`, `TestSetLocalReplacesAndSkips` and `TestAddTypedRefusesBadValues`.
 
 The settings of Table 13 are checked against this document by `sync/peer/settings_spec_test.go`. The integration tests named in Table 15 run real nodes, except `TestRelayPacketLimit`, which uses two raw clients of the library against the test relay. Table 15 gives the result for each assumption. Every other obligation of this document is not built or not tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.

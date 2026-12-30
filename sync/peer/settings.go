@@ -27,6 +27,8 @@ type Settings struct {
 	NodeStop time.Duration
 	// RecoveryWait is the time after which a recovery device without a connection is removed again (N-25).
 	RecoveryWait time.Duration
+	// AnnounceInterval is the interval of the local announcement (N-37).
+	AnnounceInterval time.Duration
 }
 
 // DefaultSettings returns the proposed defaults of Table 13. It is the only definition of these values.
@@ -38,6 +40,7 @@ func DefaultSettings() Settings {
 		RemovalClose:     10 * time.Second,
 		NodeStop:         5 * time.Second,
 		RecoveryWait:     60 * time.Second,
+		AnnounceInterval: 60 * time.Second,
 	}
 }
 
@@ -53,6 +56,7 @@ func (s Settings) validate() error {
 		{"RemovalClose", s.RemovalClose},
 		{"NodeStop", s.NodeStop},
 		{"RecoveryWait", s.RecoveryWait},
+		{"AnnounceInterval", s.AnnounceInterval},
 	}
 	for _, f := range fields {
 		if f.value <= 0 {
