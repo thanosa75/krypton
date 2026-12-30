@@ -375,38 +375,81 @@ func TestRelayGateRefusalWaitsThenRetries(t *testing.T) {
 	}
 }
 
-// TestRelayGateShortProbeDelaysNextConnection plays what a node does when its STUN probes
-// get no answer: the latency probe over HTTPS of tailscale's netcheck opens a short
-// connection through the gate, and the DERP connection follows. The gate cannot read TLS,
-// so it counts the probe as a refusal (N-46), and the DERP connection gets through only
-// after RetryFirst.
-func TestRelayGateShortProbeDelaysNextConnection(t *testing.T) {
+// TestRelayGateHoldsConnectionThatFollowsShortProbe plays what a node does when its STUN
+// probes get no answer: the latency probe over HTTPS of tailscale's netcheck opens a short
+// connection through the gate, and the DERP connection follows at once. The gate cannot
+// read TLS, so it counts the probe as a refusal (N-46). It keeps the DERP connection open
+// and dials for it when the wait is over, so that the node does not lose its first packets.
+func TestRelayGateHoldsConnectionThatFollowsShortProbe(t *testing.T) {
 	s := DefaultSettings()
 	f := newGateFixture(t, gateRegionsFor(1), s)
 	port := f.gate.groups[0].ports[0]
 
-	probe := dialGate(t, port)
-	relay := f.relay.next(t)
-	defer func() { _ = relay.Close() }()
-	_ = probe.Close()
-	waitFor(t, "the probe is counted", func() bool {
-		st := stateOf(t, f.gate, 1)
-		return st.Status == RelayWaiting && st.Reason != nil
-	})
+	shortProbe(t, f, port)
 
-	f.clock.Advance(s.RetryFirst - time.Millisecond)
+	derp := dialGate(t, port)
+	waitFor(t, "the DERP connection is held", func() bool { return gateHolds(f.gate) })
+	// A second connection finds the slot of the region taken (N-49).
 	expectClosed(t, dialGate(t, port))
+	if _, err := derp.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(s.RetryFirst - time.Millisecond)
 	if got := f.relay.dials(); got != 1 {
 		t.Fatalf("dials before RetryFirst = %d, want only the probe", got)
 	}
 
 	f.clock.Advance(time.Millisecond)
-	_ = dialGate(t, port)
-	derp := f.relay.next(t)
-	defer func() { _ = derp.Close() }()
+	relay := f.relay.next(t)
+	defer func() { _ = relay.Close() }()
+	got := make([]byte, 5)
+	if _, err := io.ReadFull(relay, got); err != nil || string(got) != "hello" {
+		t.Fatalf("relay read %q, %v, want the bytes sent during the wait", got, err)
+	}
 	waitFor(t, "the DERP connection is open", func() bool {
 		return stateOf(t, f.gate, 1).Status == RelayConnected
 	})
+}
+
+// TestRelayGateCloseEndsHeldConnection checks that close ends a held connection without a dial.
+func TestRelayGateCloseEndsHeldConnection(t *testing.T) {
+	f := newGateFixture(t, gateRegionsFor(1), DefaultSettings())
+	port := f.gate.groups[0].ports[0]
+
+	shortProbe(t, f, port)
+	derp := dialGate(t, port)
+	waitFor(t, "the DERP connection is held", func() bool { return gateHolds(f.gate) })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := f.gate.close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expectClosed(t, derp)
+	if got := f.relay.dials(); got != 1 {
+		t.Fatalf("dials = %d, want only the probe", got)
+	}
+}
+
+// shortProbe opens a connection through the gate, closes it at once and waits until the
+// gate has counted it.
+func shortProbe(t *testing.T, f gateFixture, port int) {
+	t.Helper()
+	probe := dialGate(t, port)
+	relay := f.relay.next(t)
+	t.Cleanup(func() { _ = relay.Close() })
+	_ = probe.Close()
+	waitFor(t, "the probe is counted", func() bool {
+		st := stateOf(t, f.gate, 1)
+		return st.Status == RelayWaiting && st.Reason != nil
+	})
+}
+
+// gateHolds reports whether the first region of the gate holds a connection.
+func gateHolds(g *relayGate) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.groups[0].held
 }
 
 // TestRelayGateDialsAtMostTwentyTimesAnHour runs refused attempts for one simulated hour,
@@ -452,8 +495,11 @@ func TestRelayGateResetsCountAfterLongConnection(t *testing.T) {
 
 	f.clock.Advance(s.RetryReset)
 	_ = relay.Close()
-	f.relay.setErr(errors.New("relay refused in the test"))
-	st := refuseOnce(t, f.gate, 1, port)
+	var st RelayRegionState
+	waitFor(t, "end of the long connection is counted", func() bool {
+		st = stateOf(t, f.gate, 1)
+		return st.Status == RelayWaiting && st.Reason != nil
+	})
 	if got := st.Until.Sub(f.clock.Now()); got != s.RetryFirst {
 		t.Fatalf("wait after the long connection = %v, want %v", got, s.RetryFirst)
 	}
@@ -884,8 +930,12 @@ func TestRelayGateShortConnectionKeepsCount(t *testing.T) {
 	f.clock.Advance(s.RetryReset - time.Second)
 	_ = relay.Close()
 
-	f.relay.setErr(errors.New("relay refused in the test"))
-	st = refuseOnce(t, f.gate, 1, port)
+	waitFor(t, "end of the short connection is counted", func() bool {
+		st = stateOf(t, f.gate, 1)
+		return st.Status == RelayWaiting && st.Reason != nil
+	})
+	// This wait is longer than a first wait, so a new connection is not held.
+	expectClosed(t, dialGate(t, port))
 	if got := st.Until.Sub(f.clock.Now()); got != 2*s.RetryFirst {
 		t.Fatalf("wait after the short connection = %v, want %v", got, 2*s.RetryFirst)
 	}
