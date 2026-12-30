@@ -2,18 +2,24 @@ package peer
 
 // Inputs: the group identifier and the digest of the link of the group, the parsed
 // link (groupLink, from parseLink), the state held from earlier calls, and the signed
-// objects that arrived in this call: bases, additions, device updates, confirmations
-// and device records (signedObject, from parseObject). Outputs: a new listState, the refusals of
-// the objects that have one, as Refusal values in ascending (kind, digest) order, and
+// objects that arrived in this call: links, bases, additions, device updates,
+// confirmations and device records (signedObject, from parseObject). Outputs: a new listState,
+// the refusals of the objects that have one, as Refusal values in ascending (kind, digest) order, and
 // an error when the call is refused as a whole; an error means that nothing was
 // applied. The member list is a MemberList of deep copies. Calls: signedObject.verify
-// and the decoded bodies of decode.go, tunnelAddress, the codes of error.go and
-// codeOf of identity.go; crypto/sha256, bytes, cmp, encoding/hex, net/netip and slices.
+// and the decoded bodies of decode.go, chain.follow and chooseChain of chain.go, tunnelAddress, the codes
+// of error.go and codeOf of identity.go; crypto/sha256, bytes, cmp, encoding/hex, maps, net/netip and slices.
 // Nothing here writes to a log or to stdout, and nothing here holds a secret.
 //
+// The state holds one chain in force: the links from the anchor (the link the state was made with) to
+// the last link. Links are held in memory only, with the bases and confirmations that wait for them,
+// so that a later call resolves them again from the anchor. A link that is not in the chain in force
+// is not stored and is not in the list, only in links or waiting (G-09, G-10). Limits of the state are in
+// the constants below, and each is the limit of one class of object (section 14).
+//
 // Obligations, each pinned by a test in memberlist_test.go (named in the test text):
-//   M-1  A base is in force only if it names the group and the last link and is
-//        signed with the group signing key of the link (WrongGroup, StaleLink, BadSignature).
+//   M-1  A base is in force only if it names the group and the last link of the chain in force, and is
+//        signed with the group signing key of that link (WrongGroup, StaleLink, BadSignature).
 //   M-2  The admin is listed in the base, no device is listed and removed, and every
 //        key number is within the ceiling and not below the lowest allowed (AdminMissing,
 //        DeviceRemoved, LimitExceeded, KeyNumberTooLow).
@@ -32,18 +38,45 @@ package peer
 //   M-8  A bad signature on a new object is an error that leaves the state unchanged, unless a
 //        copy with the same digest is kept; on a held object it is a refusal.
 //   M-9  Objects without effect are kept aside, at most maxKeptAside lowest by digest per class.
-//   M-10 The result depends on the set of objects, not on their order or on the number of calls.
+//   M-10 The result depends on the set of objects, not on their order or on the number of calls (G-09).
+//        Links are resolved from the anchor in ascending digest order, repeated until no link is added,
+//        and the chains are ranked by chooseChain, so the same set always gives the same chain in force.
 //   M-11 merge never changes its receiver.
-//   M-12 A link is not merged: CodeInvalidArgument.
+//   M-12 A link is resolved only when it follows a link that is known (C-1 to C-9 of chain.go). A create
+//        link of the group is skipped without a code; any other create link, and a link of another group,
+//        is WrongGroup. A link whose previous link is unknown is BrokenChain and is kept in waiting. A
+//        link that fails its checks is refused with its code, and a new one that is not a replaced
+//        recovery key closes the call. A link is never in the list itself; it gives the chain in force.
 //   M-13 The member list holds every field of section 7; the relay data and network key of a
 //        device come from its record of the current key number, or else from its update (N-17),
 //        and its tunnel address comes from tunnelAddress; the list is nil while no base is held.
-//   M-14 Per device of the list, under the current link, the highest base version of its
+//   M-14 Per device of the list, under the chain in force, the highest base version of its
 //        confirmations wins, then the lower digest; the losers are OlderVersion or SameVersionLost.
-//        A confirmation of another link is StaleLink, one of a removed device is DeviceRemoved,
-//        one of a device not in the list is kept aside as UnknownSigner, and a bad signature is
-//        BadSignature. The winner's base version is Device.ConfirmedVersion, 0 when there is none.
-//        A confirmation never changes the base or the chain.
+//        A confirmation of a removed device is DeviceRemoved, one of a device not in the list is kept
+//        aside as UnknownSigner, and a bad signature is BadSignature. A confirmation of another link
+//        is StaleLink; it is kept in waiting when its link is unknown or better than the chain in
+//        force (M-21), and dropped otherwise. The winner's base version is Device.ConfirmedVersion,
+//        0 when there is none. A confirmation never changes the base or the chain.
+//   M-15 The chain in force is the best resolved chain with a base that passes under its last link
+//        (G-10: "a chain is applied only together with a base signed under its last link"). When no
+//        chain has one, the anchor is in force without a base. A better chain without a base does not
+//        apply: the older chain and its base stay in force, and the better link is held with no code.
+//   M-16 A recovery wins whatever the version of the bases under the older chain: those bases are
+//        StaleLink and are dropped without their signature being checked (G-12). A link alone, without
+//        a base, leaves the old list in force.
+//   M-17 A chain that loses to the chain in force, and whose loss is reported by chooseChain, refuses its
+//        last link with LostFork. A prefix of the chain in force is not refused (G-10).
+//   M-18 A recovery signed with the recovery key of an earlier link is refused ReplacedRecoveryKey, and
+//        the link is not held (G-11).
+//   M-19 A recovery whose number is not one more than the last, or a handover whose number is raised, is
+//        refused by chain.follow, and a recovery signed with the group signing key is BadSignature; the
+//        state is unchanged (G-04, G-10).
+//   M-20 The state holds at most maxHeldChains chains (the links of the best ones, and the chain in force),
+//        maxWaitingLinks links, maxWaitingBases bases and maxWaitingConfirmations confirmations, and the
+//        lowest digests win in each class. A dropped object may come again in a later session, and the
+//        bound does not change what the chain in force is, as long as at most maxHeldChains chains are held.
+//   M-21 A base naming a link that is unknown is StaleLink and waits (kept in waiting); it passes when its
+//        link arrives later, and then it is judged as any other base, so the order of arrival has no effect.
 
 import (
 	"bytes"
@@ -51,12 +84,27 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 )
 
 // maxKeptAside is the number of objects without effect that are kept per class (M-9).
 const maxKeptAside = 256
+
+// maxHeldChains is the number of best chains whose links the state holds (M-20). The links of
+// a chain are held even when it loses, so that a later base can make it the chain in force.
+const maxHeldChains = 16
+
+// maxWaitingLinks is the number of links with an unknown previous link that the state holds (M-20).
+const maxWaitingLinks = 64
+
+// maxWaitingBases is the number of bases that wait for their link (M-20, M-21). A base can be up to
+// 2 MB, so this bounds the memory that waiting bases take.
+const maxWaitingBases = 8
+
+// maxWaitingConfirmations is the number of confirmations that wait for their link (M-20).
+const maxWaitingConfirmations = 64
 
 // PersonID is the identifier of a person (section 3.2).
 type PersonID [personLength]byte
@@ -136,6 +184,8 @@ type Refusal struct {
 }
 
 // listState is the state of the member list of a group. Every call of merge builds a new state from it.
+// chain holds the anchor at index 0 and the chain in force after it; linkDigest and link are its last link.
+// links and waiting are held in memory only: they are not stored and not in digest().
 type listState struct {
 	group, linkDigest [identifierLength]byte
 	link              groupLink
@@ -143,21 +193,37 @@ type listState struct {
 	changes           []*signedObject
 	codes             map[*signedObject]Code
 	list              *MemberList
+	chain             chain
+	links             []*signedObject // held valid links of the best chains, without the anchor (M-20)
+	waiting           []*signedObject // links with an unknown previous link, and bases and confirmations that wait (M-21)
 }
 
-// newListState returns the state of a group that holds no base yet.
+// newListState returns the state of a group that holds no base yet. The link is the anchor, and
+// the chain in force is the anchor alone.
 func newListState(group, linkDigest [identifierLength]byte, link groupLink) *listState {
-	return &listState{group: group, linkDigest: linkDigest, link: link, codes: map[*signedObject]Code{}}
+	anchor := chainLink{digest: linkDigest, link: link}
+	return &listState{group: group, linkDigest: linkDigest, link: link, chain: chain{anchor}, codes: map[*signedObject]Code{}}
+}
+
+// under returns the state that the chain c gives: the same group, codes and anchor, with c as the chain in
+// force, its last link as the current link, and no base. A base is added by merge (M-15).
+func (s *listState) under(c chain) *listState {
+	last := c.last()
+	return &listState{group: s.group, linkDigest: last.digest, link: last.link, chain: c, codes: s.codes}
 }
 
 // mergeRun holds the working data of one call of merge. The state it was made from is only read.
 type mergeRun struct {
-	s        *listState
+	s        *listState // the state the call was made from
+	cur      *listState // the state under the chain in force, set once it is chosen
+	ranked   []chain    // the resolved chains, the best first; the anchor alone is the last one
+	force    int        // the index in ranked of the chain in force
 	held     map[*signedObject]bool
 	codes    map[*signedObject]Code
 	pending  []pendingRefusal
 	unknown  []*signedObject // additions whose signer is not in the base, kept aside
 	noEffect []*signedObject // additions without effect, kept aside
+	waiting  []*signedObject // objects that wait for a link (M-21)
 }
 
 // pendingRefusal is a new object with a bad signature. The call is an error unless a copy survives (M-8).
@@ -170,12 +236,17 @@ type pendingRefusal struct {
 // objects that have one, and an error when the call is refused as a whole. The
 // receiver is not changed (M-11), and an error leaves nothing applied (M-8).
 func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error) {
-	m := &mergeRun{s: s, held: map[*signedObject]bool{}, codes: map[*signedObject]Code{}}
-	pool, err := m.collect(objects)
+	m := &mergeRun{s: s, cur: s, held: map[*signedObject]bool{}, codes: map[*signedObject]Code{}}
+	pool, links, err := m.collect(objects)
 	if err != nil {
 		return nil, nil, err
 	}
-	base, err := m.chooseBase(pool)
+	if err := m.resolve(links); err != nil {
+		return nil, nil, err
+	}
+	m.force = m.chooseForce(pool)
+	m.cur = s.under(m.ranked[m.force])
+	base, err := m.judgeBases(pool)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -189,6 +260,7 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	updates, asideUpdates := m.judgeUpdates(pool, devices)
 	records, asideRecords := m.judgeRecords(pool, devices, keyNumber)
 	confirmations, asideConfirmations := m.judgeConfirmations(pool, devices, removed)
+	m.judgeForks()
 
 	var kept []*signedObject
 	kept = append(kept, additions...)
@@ -208,9 +280,12 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	kept = append(kept, keepLowest(asideConfirmations)...)
 	slices.SortFunc(kept, byKindDigest)
 
-	survivors := kept
+	held := m.keptLinks()
+	waiting := m.boundWaiting()
+	survivors := append(slices.Clone(kept), held...)
+	survivors = append(survivors, waiting...)
 	if base != nil {
-		survivors = append(slices.Clone(kept), base)
+		survivors = append(survivors, base)
 	}
 	for _, p := range m.pending {
 		if !hasCopy(survivors, p.obj) {
@@ -218,11 +293,15 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 		}
 	}
 
-	list, err := s.memberList(base, devices, updates, records, confirmations)
+	list, err := m.cur.memberList(base, devices, updates, records, confirmations)
 	if err != nil {
 		return nil, nil, err
 	}
-	next := &listState{group: s.group, linkDigest: s.linkDigest, link: s.link, base: base, changes: kept, codes: map[*signedObject]Code{}, list: list}
+	forced := m.ranked[m.force]
+	next := &listState{
+		group: s.group, linkDigest: forced.last().digest, link: forced.last().link, chain: forced,
+		base: base, changes: kept, codes: map[*signedObject]Code{}, list: list, links: held, waiting: waiting,
+	}
 	for _, o := range survivors {
 		if c := m.codes[o]; c != "" {
 			next.codes[o] = c
@@ -231,74 +310,170 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	return next, m.refusals(), nil
 }
 
-// collect returns the objects of the call: the held ones, then the new ones that are
-// not copies of them (M-10). A copy is one with the same kind and bytes (step 0), so a
-// copy with the same digest and another signature is judged as well: a bad one must
-// not hide a good one (M-8). A link is refused (M-12), and an addition or update of
-// another group is an error (M-1).
-func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
+// collect returns the objects that are not links, and the links, of the call: the held ones, then the
+// new ones that are not copies of them (M-10). A copy is one with the same kind and bytes (step 0), so a
+// copy with the same digest and another signature is judged as well: a bad one must not hide a good
+// one (M-8). A create link of the group is skipped (M-12). An addition or update of another group, and a
+// link of another group, is an error (M-1, M-12).
+func (m *mergeRun) collect(objects []*signedObject) (pool, links []*signedObject, err error) {
 	s := m.s
-	var pool []*signedObject
 	seen := map[string]bool{}
+	add := func(o *signedObject) {
+		if o.kind == ObjectLink {
+			links = append(links, o)
+			return
+		}
+		pool = append(pool, o)
+	}
 	held := slices.Clone(s.changes)
 	if s.base != nil {
 		held = append([]*signedObject{s.base}, held...)
 	}
+	held = append(held, s.waiting...)
+	held = append(held, s.links...)
 	for _, o := range held {
 		m.held[o] = true
+		if seen[identityKey(o)] {
+			continue
+		}
 		seen[identityKey(o)] = true
-		pool = append(pool, o)
+		add(o)
 	}
 	for _, o := range objects {
 		if o == nil {
-			return nil, invalid("object is nil")
-		}
-		switch o.kind {
-		case ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
-		case ObjectLink:
-			return nil, invalid("a link is not merged into the member list")
-		default:
-			return nil, invalid("object kind %d is not known", o.kind)
+			return nil, nil, invalid("object is nil")
 		}
 		if seen[identityKey(o)] {
 			continue
 		}
 		seen[identityKey(o)] = true
+		switch o.kind {
+		case ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
+		case ObjectLink:
+			if o.link.kind == linkKindCreate {
+				if o.digest == s.group {
+					continue
+				}
+				return nil, nil, &Error{Code: WrongGroup, Err: errors.New("create link of another group")}
+			}
+			if o.link.group != s.group {
+				return nil, nil, &Error{Code: WrongGroup, Err: errors.New("link of another group")}
+			}
+		default:
+			return nil, nil, invalid("object kind %d is not known", o.kind)
+		}
 		if o.kind == ObjectAddition && o.addition.group != s.group {
-			return nil, &Error{Code: WrongGroup, Err: errors.New("addition of another group")}
+			return nil, nil, &Error{Code: WrongGroup, Err: errors.New("addition of another group")}
 		}
 		if o.kind == ObjectUpdate && o.update.group != s.group {
-			return nil, &Error{Code: WrongGroup, Err: errors.New("update of another group")}
+			return nil, nil, &Error{Code: WrongGroup, Err: errors.New("update of another group")}
 		}
 		if o.kind == ObjectConfirmation && o.confirmation.group != s.group {
-			return nil, &Error{Code: WrongGroup, Err: errors.New("confirmation of another group")}
+			return nil, nil, &Error{Code: WrongGroup, Err: errors.New("confirmation of another group")}
 		}
-		pool = append(pool, o)
+		add(o)
 	}
-	return pool, nil
+	return pool, links, nil
 }
 
-// chooseBase checks every base of the call (M-1, M-2) and returns the base in force (M-3).
-func (m *mergeRun) chooseBase(pool []*signedObject) (*signedObject, error) {
+// resolve follows the links of the call from the anchor (M-10, M-12). It sets ranked to the resolved chains,
+// the best first. The links are taken in ascending digest order, and the pass is repeated while a link is
+// added, so that a link whose previous link comes later in the order is still resolved. A link that is
+// already resolved is dropped without a code. A link with an unknown previous link is waiting.
+func (m *mergeRun) resolve(links []*signedObject) error {
+	anchor := chain{m.s.chain[0]}
+	resolved := map[[identifierLength]byte]chain{anchor.last().digest: anchor}
+	pending := slices.Clone(links)
+	slices.SortFunc(pending, byDigest)
+	for changed := true; changed; {
+		changed = false
+		var rest []*signedObject
+		for _, o := range pending {
+			if _, done := resolved[o.digest]; done {
+				changed = true
+				continue
+			}
+			prev, ok := resolved[o.link.prev]
+			if !ok {
+				rest = append(rest, o)
+				continue
+			}
+			changed = true
+			next, err := prev.follow(o)
+			if err != nil {
+				if err := m.judged(o, err); err != nil {
+					return err
+				}
+				continue
+			}
+			resolved[o.digest] = next
+		}
+		pending = rest
+	}
+	for _, o := range pending {
+		m.codes[o] = BrokenChain
+		m.waiting = append(m.waiting, o)
+	}
+	m.ranked = slices.Collect(maps.Values(resolved))
+	slices.SortFunc(m.ranked, compareChains)
+	return nil
+}
+
+// compareChains orders two chains, the best first, by chooseChain (C-10). Two chains with the same last
+// link are equal; distinct chains are never equal, so the order is total and does not depend on input order.
+func compareChains(a, b chain) int {
+	if a.last().digest == b.last().digest {
+		return 0
+	}
+	if w, _ := chooseChain(a, b); w.last().digest == a.last().digest {
+		return -1
+	}
+	return 1
+}
+
+// chooseForce returns the index in ranked of the chain in force: the first chain, best first, that has a
+// base passing under its last link (M-15). With none, the anchor, which is the last one of ranked, is in
+// force, with no base.
+func (m *mergeRun) chooseForce(pool []*signedObject) int {
+	for i, c := range m.ranked {
+		s := m.s.under(c)
+		for _, o := range pool {
+			if o.kind == ObjectBase && o.base.head.link == c.last().digest && s.checkBase(o) == nil {
+				return i
+			}
+		}
+	}
+	return len(m.ranked) - 1
+}
+
+// position returns the index in ranked of the chain whose last link has the digest.
+func (m *mergeRun) position(digest [identifierLength]byte) (int, bool) {
+	for i, c := range m.ranked {
+		if c.last().digest == digest {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// judgeBases judges the bases of the call (M-1, M-2, M-16, M-21). It returns the base in force, the winner
+// among the passing bases under the chain in force (M-3), and an error when a new base closes the call.
+func (m *mergeRun) judgeBases(pool []*signedObject) (*signedObject, error) {
 	var passing []*signedObject
 	for _, o := range pool {
 		if o.kind != ObjectBase {
 			continue
 		}
-		err := m.s.checkBase(o)
-		if err == nil {
-			passing = append(passing, o)
-			continue
-		}
-		code := codeOf(err)
-		switch {
-		case code == StaleLink || (m.held[o] && code != ""):
-			m.codes[o] = code
-		case code == BadSignature:
-			m.badSignature(o, err)
-		default:
+		ok, err := m.judgeBase(o)
+		if err != nil {
 			return nil, err
 		}
+		if ok {
+			passing = append(passing, o)
+		}
+	}
+	if len(passing) == 0 {
+		return nil, nil
 	}
 	slices.SortFunc(passing, func(a, b *signedObject) int {
 		if c := cmp.Compare(b.base.head.version, a.base.head.version); c != 0 {
@@ -306,9 +481,6 @@ func (m *mergeRun) chooseBase(pool []*signedObject) (*signedObject, error) {
 		}
 		return byDigest(a, b)
 	})
-	if len(passing) == 0 {
-		return nil, nil
-	}
 	winner := passing[0]
 	for _, o := range passing[1:] {
 		switch {
@@ -321,6 +493,102 @@ func (m *mergeRun) chooseBase(pool []*signedObject) (*signedObject, error) {
 		}
 	}
 	return winner, nil
+}
+
+// judgeBase judges one base against the chain that it names. It reports whether the base passes under the
+// chain in force. A base of another group is WrongGroup; a base naming an unknown link waits (M-21); a base
+// naming a chain worse than the chain in force is StaleLink, dropped without a signature check (M-16).
+func (m *mergeRun) judgeBase(o *signedObject) (bool, error) {
+	if o.base.head.group != m.s.group {
+		return false, m.judged(o, &Error{Code: WrongGroup, Err: errors.New("base of another group")})
+	}
+	i, known := m.position(o.base.head.link)
+	switch {
+	case !known:
+		m.park(o, StaleLink, &m.waiting)
+		return false, nil
+	case i > m.force:
+		m.codes[o] = StaleLink
+		return false, nil
+	case i == m.force:
+		err := m.cur.checkBase(o)
+		if err == nil {
+			return true, nil
+		}
+		return false, m.judged(o, err)
+	default:
+		return false, m.judged(o, m.s.under(m.ranked[i]).checkBase(o))
+	}
+}
+
+// judged records the refusal of an object by a check (M-8). StaleLink, ReplacedRecoveryKey and the refusal
+// of a held object are codes. A bad signature is a code, and for a new object it is pending. Any other error
+// of a new object is returned, and the call fails.
+func (m *mergeRun) judged(o *signedObject, err error) error {
+	code := codeOf(err)
+	switch {
+	case code == StaleLink || code == ReplacedRecoveryKey || (m.held[o] && code != ""):
+		m.codes[o] = code
+		return nil
+	case code == BadSignature:
+		m.badSignature(o, err)
+		return nil
+	default:
+		return err
+	}
+}
+
+// judgeForks refuses the last link of each chain that loses to the chain in force, when chooseChain reports
+// the loss (M-17). A prefix of the chain in force, and a chain that wins, are not refused.
+func (m *mergeRun) judgeForks() {
+	forced := m.ranked[m.force]
+	for i, c := range m.ranked {
+		if i == m.force || len(c) == 1 {
+			continue
+		}
+		if w, reported := chooseChain(c, forced); reported && w.last().digest == forced.last().digest {
+			m.codes[c.last().object] = LostFork
+		}
+	}
+}
+
+// keptLinks returns the links that the state holds, sorted by digest (M-20): the links of the best maxHeldChains
+// chains, and the links of the chain in force, whichever rank it has.
+func (m *mergeRun) keptLinks() []*signedObject {
+	seen := map[[identifierLength]byte]bool{}
+	var out []*signedObject
+	add := func(c chain) {
+		for _, l := range c[1:] {
+			if !seen[l.digest] {
+				seen[l.digest] = true
+				out = append(out, l.object)
+			}
+		}
+	}
+	for _, c := range m.ranked[:min(maxHeldChains, len(m.ranked))] {
+		add(c)
+	}
+	add(m.ranked[m.force])
+	slices.SortFunc(out, byDigest)
+	return out
+}
+
+// boundWaiting returns the waiting objects within their bounds (M-20): the lowest digests of each class.
+func (m *mergeRun) boundWaiting() []*signedObject {
+	var links, bases, confirmations []*signedObject
+	for _, o := range m.waiting {
+		switch o.kind {
+		case ObjectLink:
+			links = append(links, o)
+		case ObjectBase:
+			bases = append(bases, o)
+		default:
+			confirmations = append(confirmations, o)
+		}
+	}
+	out := keepLowestN(links, maxWaitingLinks)
+	out = append(out, keepLowestN(bases, maxWaitingBases)...)
+	return append(out, keepLowestN(confirmations, maxWaitingConfirmations)...)
 }
 
 // checkBase decides whether a base is in force under the state (M-1, M-2).
@@ -555,11 +823,10 @@ func (m *mergeRun) judgeRecords(pool []*signedObject, devices []deviceEntry, key
 	return current, aside
 }
 
-// judgeConfirmations keeps the winning confirmation of each device under the current
-// link (M-14): the highest base version, then the lower digest. A confirmation of
-// another link is StaleLink, one of a removed device is DeviceRemoved, and one of a
-// device that is not in the list is kept aside as UnknownSigner. The result decides
-// neither the base nor the chain (G-16).
+// judgeConfirmations keeps the winning confirmation of each device under the chain in force
+// (M-14): the highest base version, then the lower digest. A confirmation of another link is
+// StaleLink (M-14), one of a removed device is DeviceRemoved, and one of a device that is not in the
+// list is kept aside as UnknownSigner. The result decides neither the base nor the chain (G-16).
 func (m *mergeRun) judgeConfirmations(pool []*signedObject, devices []deviceEntry, removed []removedDevice) (map[DeviceID]*signedObject, []*signedObject) {
 	var aside, verified []*signedObject
 	for _, o := range pool {
@@ -567,8 +834,8 @@ func (m *mergeRun) judgeConfirmations(pool []*signedObject, devices []deviceEntr
 			continue
 		}
 		c := o.confirmation
-		if c.link != m.s.linkDigest {
-			m.codes[o] = StaleLink
+		if c.link != m.cur.linkDigest {
+			m.elsewhere(o)
 			continue
 		}
 		if isRemoved(removed, c.device) {
@@ -613,11 +880,26 @@ func (m *mergeRun) judgeConfirmations(pool []*signedObject, devices []deviceEntr
 	return winners, aside
 }
 
+// elsewhere judges a confirmation of a link other than the chain in force (M-14). It is StaleLink. It waits
+// (M-21) when its link is unknown or a chain better than the chain in force, so that it counts once that chain
+// is in force; a confirmation of an earlier or losing link is dropped.
+func (m *mergeRun) elsewhere(o *signedObject) {
+	m.codes[o] = StaleLink
+	if i, known := m.position(o.confirmation.link); !known || i < m.force {
+		m.waiting = append(m.waiting, o)
+	}
+}
+
 // keepLowest returns at most maxKeptAside objects, the lowest by digest (M-9).
 func keepLowest(objs []*signedObject) []*signedObject {
+	return keepLowestN(objs, maxKeptAside)
+}
+
+// keepLowestN returns at most n objects, the lowest by digest (M-9, M-20).
+func keepLowestN(objs []*signedObject, n int) []*signedObject {
 	slices.SortFunc(objs, byDigest)
-	if len(objs) > maxKeptAside {
-		return objs[:maxKeptAside]
+	if len(objs) > n {
+		return objs[:n]
 	}
 	return objs
 }

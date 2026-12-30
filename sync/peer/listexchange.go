@@ -25,9 +25,10 @@ package peer
 //        the limit of its kind, the kind and total stay fixed within it, the offset is the bytes received, and
 //        the session announces at most maxListBytes bytes. A violation is CODE_MALFORMED_MESSAGE, and the
 //        peer receives REFUSE 7.
-//   X-6  A received link with the digest of the own link is ignored. A create link with another digest, or a
-//        link of another group, is CODE_WRONG_GROUP and closes. A handover or recovery link with another digest
-//        is not stored and ends the exchange with CODE_LIST_DIFFERS.
+//   X-6  A received link with the digest of the own link is ignored. The create link of this group (its digest
+//        is the group identifier) is not stored and ends the exchange with CODE_LIST_DIFFERS, as does a handover
+//        or recovery link with another digest. Another create link, or a link of another group, is CODE_WRONG_GROUP
+//        and closes.
 //   X-7  Nothing received is stored before LIST_DONE of the other device has arrived.
 //   X-8  When the link digests are equal and the other device is the administrator, this device sends its own
 //        LIST_DONE only after the LIST_DONE of the other device has arrived (G-50).
@@ -617,6 +618,12 @@ func (a *listAssembler) finish(kind ObjectKind, raw []byte) error {
 			return err
 		}
 		if so.digest == a.linkDigest {
+			return nil
+		}
+		// The create link of this group is an earlier link that this device may not hold yet: it is not
+		// stored, and the lists differ (X-6).
+		if so.digest == a.group {
+			a.linkDiffers = true
 			return nil
 		}
 		// A create link has no group field: its digest is the group identifier (decode.go).

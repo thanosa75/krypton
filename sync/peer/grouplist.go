@@ -28,6 +28,9 @@ package peer
 //        With KEYS_MISSING it confirms the base that is still in force and returns the error with the confirmation.
 //   L-10 listState.digest gives the list digest of the state in force (G-48); it covers the link, the base,
 //        additions, updates and confirmations, and not the device records.
+//   L-11 Apply and applyAndConfirm refuse a link with CodeInvalidArgument, after the parse, and change nothing.
+//        The links and the waiting objects of a listState are memory only: they are not written by commit,
+//        are not in digest(), and are lost when the Group is loaded again.
 
 import (
 	"bytes"
@@ -162,13 +165,17 @@ func (g *Group) applyAndConfirm(ctx context.Context, objects []SignedObject) (si
 	return signed, memberListOf(withConfirmation), append(refusals, more...), keysErr
 }
 
-// parseAll parses each object of a call (L-1). The first parse error is returned at once.
+// parseAll parses each object of a call (L-1). The first parse error is returned at once. A link is
+// refused with CodeInvalidArgument (L-11): links reach the list only through the exchange of the chain.
 func parseAll(objects []SignedObject) ([]*signedObject, error) {
 	parsed := make([]*signedObject, 0, len(objects))
 	for _, o := range objects {
 		so, err := parseObject(o.Kind, o.Bytes)
 		if err != nil {
 			return nil, err
+		}
+		if so.kind == ObjectLink {
+			return nil, invalid("a link is not applied with the member list objects")
 		}
 		parsed = append(parsed, so)
 	}
