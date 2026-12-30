@@ -1,8 +1,8 @@
 package peer
 
 // Inputs: the Group and its store, the SignedObject values that the caller passes to
-// Apply (bases, additions, device updates and device records, as another device sends
-// them; the exchange itself is KR-032), and the stored items base and changes. Outputs:
+// Apply (bases, additions, device updates, confirmations, removal notices and device
+// records, as another device sends them; the exchange itself is KR-032), and the stored items base and changes. Outputs:
 // the refusals of Apply as Refusal values, the errors of Apply and of the decoder with
 // codes of error.go, and the MemberList of Members as a copy. Calls: parseObject and
 // listState.merge (decode.go, memberlist.go), replaceItems (store.go), the Group fields
@@ -27,10 +27,13 @@ package peer
 //        in one write (L-5). It reuses a held confirmation of the same base, so a repeat writes nothing.
 //        With KEYS_MISSING it confirms the base that is still in force and returns the error with the confirmation.
 //   L-10 listState.digest gives the list digest of the state in force (G-48); it covers the link, the base,
-//        additions, updates and confirmations, and not the device records.
+//        additions, updates, confirmations and removal notices, and not the device records.
 //   L-11 Apply and applyAndConfirm refuse a link with CodeInvalidArgument, after the parse, and change nothing.
 //        The links and the waiting objects of a listState are memory only: they are not written by commit,
 //        are not in digest(), and are lost when the Group is loaded again.
+//   L-12 After a commit that writes a new base and changes, each registered watcher is called once with the
+//        new state before commit returns, under g.list.mu. A commit that writes nothing and a failed commit
+//        call none. A watcher must not block and must not take g.list.mu or watchMu; it starts any network work in its own goroutine.
 
 import (
 	"bytes"
@@ -50,12 +53,13 @@ const changeHeadLength = 5
 
 // maxStoredChanges is the largest stored changes item: the format byte, then for each of at
 // most maxDevices+2*maxKeptAside additions, maxDevices+maxKeptAside updates, maxDevices+maxKeptAside
-// confirmations and maxDevices+maxKeptAside records its head and its largest signed size (the bounds
-// of M-9 and of section 21).
+// confirmations, maxRemoved+maxKeptAside removal notices and maxDevices+maxKeptAside records its head
+// and its largest signed size (the bounds of M-9, M-22 and of section 21).
 const maxStoredChanges = 1 +
 	(maxDevices+2*maxKeptAside)*(changeHeadLength+maxAdditionSigned) +
 	(maxDevices+maxKeptAside)*(changeHeadLength+maxUpdateSigned) +
 	(maxDevices+maxKeptAside)*(changeHeadLength+signedConfirmationLength) +
+	(maxRemoved+maxKeptAside)*(changeHeadLength+signedRemovalLength) +
 	(maxDevices+maxKeptAside)*(changeHeadLength+maxRecordSigned)
 
 // errNewBaseKeys is the cause of KEYS_MISSING: a base with another key number or key check cannot be opened yet.
@@ -73,6 +77,10 @@ type SignedObject struct {
 type groupList struct {
 	mu    sync.Mutex
 	state *listState
+	// watchMu guards watchers. The lock order is mu, then watchMu (L-12). The map is nil
+	// until the first watcher is added.
+	watchMu  sync.Mutex
+	watchers map[*Session]func(*listState)
 }
 
 // Members returns a deep copy of the member list in force, or nil while the group has no
@@ -222,7 +230,18 @@ func (g *Group) commit(ctx context.Context, cur, next *listState) error {
 		return err
 	}
 	g.list.state = next
+	g.notifyWatchers(next)
 	return nil
+}
+
+// notifyWatchers calls each watcher once with the state that was written (L-12). The caller
+// holds g.list.mu, so the watchers see the same state that the list in memory now holds.
+func (g *Group) notifyWatchers(next *listState) {
+	g.list.watchMu.Lock()
+	defer g.list.watchMu.Unlock()
+	for _, f := range g.list.watchers {
+		f(next)
+	}
 }
 
 // ownConfirmation returns the signed confirmation of this device for the base in force of s.
@@ -272,7 +291,7 @@ type listCopy struct {
 }
 
 // digest returns the list digest of s (G-48): the digests of the current link, of the base,
-// and of the additions, updates and confirmations kept, in listDigest's order.
+// and of the additions, updates, confirmations and removal notices kept, in listDigest's order.
 func (s *listState) digest() [identifierLength]byte {
 	ds := [][identifierLength]byte{s.linkDigest}
 	if s.base != nil {
@@ -280,7 +299,7 @@ func (s *listState) digest() [identifierLength]byte {
 	}
 	for _, o := range s.changes {
 		switch o.kind {
-		case ObjectAddition, ObjectUpdate, ObjectConfirmation:
+		case ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectRemovalNotice:
 			ds = append(ds, o.digest)
 		}
 	}
@@ -330,7 +349,7 @@ func encodeChanges(changes []*signedObject) ([]byte, error) {
 
 // decodeChanges reads the stored item changes (L-8). A wrong format byte gives UNKNOWN_FORMAT.
 // A cut head or a length beyond the remaining bytes gives MALFORMED_OBJECT, and so does a kind that
-// is not an addition, an update, a confirmation or a record. Each object is then parsed by parseObject.
+// is not an addition, an update, a confirmation, a removal notice or a record. Each object is then parsed by parseObject.
 // The lengths are checked before use, and the result grows only as objects are read.
 func decodeChanges(b []byte) ([]*signedObject, error) {
 	if len(b) == 0 {
@@ -347,7 +366,7 @@ func decodeChanges(b []byte) ([]*signedObject, error) {
 		}
 		kind := ObjectKind(rest[0])
 		switch kind {
-		case ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
+		case ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectRemovalNotice, ObjectDeviceRecord:
 		default:
 			return nil, malformed("changes hold kind %d, which is not stored", rest[0])
 		}

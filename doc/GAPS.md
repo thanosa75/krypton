@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, and the chain rules of KR-041 build part of GAP-41**, 2026-12-30. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, the chain rules of KR-041 build part of GAP-41, and the signed removal of KR-038 builds part of GAP-31 (new keys are KR-039)**, 2026-12-30. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -34,7 +34,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-28 | Rule fixed, work planned | 0 trial, 4 desktop, 6 iOS |
 | GAP-29 | Rule fixed, work planned | 4 |
 | GAP-30 | Rule fixed, built in part (KR-032) | 2 |
-| GAP-31 | Rule fixed, built in part (KR-032) | 2 rule, 4 display |
+| GAP-31 | Rule fixed, built in part (KR-032, KR-038) | 2 rule, 4 display |
 | GAP-32 | Rule fixed, work planned | 3 |
 | GAP-33 | Rule fixed, work planned | 3 |
 | GAP-34 | Rule fixed, work planned | 2 |
@@ -77,7 +77,7 @@ None remain here. They belong to esync.
 | GAP-13 | An immutable record history grows without limit, and ML-DSA-65 adds 3,309 bytes to each record. | Keep the full history in the first release and measure it at the capacity target. Decide on cleanup for iPhone in phase 6 (VD-18) | S |
 | GAP-14 | Two administering devices could change membership at the same time while offline. | One administering device in v1, transferable and recoverable (VD-07). The stories assume one for each group (Q-34). Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 5 | M |
 | GAP-30 | Pairing is between two machines. Pairing every pair among 20 devices would take 190 codes. | Signed member list that spreads with the records; each device pairs once. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), sections 3.3 and 11. Built in KR-032: the member list is exchanged in every session, so each device pairs once and the others learn of it through the list. The introduction of an unknown device follows with KR-144. | M |
-| GAP-31 | With many devices, a removal reaches some of them late. Until then they still accept the removed device. | Exchange the member list before records in every session; show which devices have not yet confirmed a removal. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 6. Built in KR-032: the list is exchanged before any other data in every session, and `Members()` shows the list version that each device last confirmed. Showing it in the app is phase 4. | M |
+| GAP-31 | With many devices, a removal reaches some of them late. Until then they still accept the removed device. | Exchange the member list before records in every session; show which devices have not yet confirmed a removal. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 6. Built in KR-032: the list is exchanged before any other data in every session, and `Members()` shows the list version that each device last confirmed. Showing it in the app is phase 4. Built in KR-038: an informed device sends the removed device the signed removal and ends the session with it, and `RemovalUnconfirmed` lists the devices that have not confirmed a removal. New keys (KR-039) are not built, so a removed device still holds the old keys. | M |
 | GAP-32 | Many phones and PCs could all connect to each other at once. | Limit concurrent sessions and prefer devices that are switched on; measure with 25 simulated devices | S |
 | GAP-33 | Records need trustworthy times, but devices work offline and their clocks can be wrong. | Timestamps plus links to replaced versions; clock comparison at each sync | S |
 | GAP-36 | The relays belong to Tailscale. Its documentation describes them for Tailscale clients and does not say whether other apps may use them. Its terms forbid commercial exploitation of the services; whether they bind a user without an account is NOT VERIFIED. For people without an account, Tailscale runs four separate, rate-limited relays for its tool `tailcat`, which it may withdraw at any time [T2]. | Trial in phase 0; written permission before the first release; list address configurable, so that the `tailcat` list or own relays can replace it. The relay protocol lets a client send an app name, but `tsnet` v1.106.8 has no setting for it, so the request to Tailscale should ask how the app is to identify itself | M |

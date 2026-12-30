@@ -225,7 +225,7 @@ Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another 
 - Two devices with no common session part cannot meet this way. Such a device joins again (N-23).
 - Limit: a holder of a replaced recovery kit can build a winning chain (R-03 of `PEER_REVIEW.md`).
 
-**N-26** Limit: once all remaining devices have confirmed the new key, the old session part and the old contact address are erased (Q-24). After that the removed device gets no notice. It is then simply not reachable. KR-038 criterion 2 holds over the exchange only while the old session part is kept.
+**N-26** Limit: once all remaining devices have confirmed the new key, the old session part and the old contact address are erased (Q-24). After that the removed device gets no notice. It is then simply not reachable. KR-038 criterion 2 holds over the exchange only while the old session part is kept (VD-63).
 
 **N-27** A device that is behind by a key change reaches the nodes and contact addresses of its old key number. Those exist until it has confirmed the new key.
 
@@ -562,7 +562,7 @@ Check against a related requirement:
 Checks against related stories:
 
 - **KR-034.** A joining code expires after 10 minutes (N-09, N-10, N-23).
-- **KR-038 criterion 2.** The notice to a removed device holds only while the informed device keeps the old session part (N-25, N-26). Section 9 states this limit.
+- **KR-038 criterion 2.** The notice to a removed device holds only while the informed device keeps the old session part (N-25, N-26). Section 9 states this limit. The notice travels in a session, as PEER_SPEC.md section 3.6 sets out, and that part is built under KR-038. The `REMOVAL` exchange of introductions (N-25) is not built, so a removed device that has no session gets no notice.
 - **KR-043.** Sessions through a relay are sealed (N-19). The tests use loopback relays only (N-51). The traffic limit of N-47 belongs to KR-044.
 - **KR-044.** Naming, limits and waits: N-45 to N-49. The count of at most 20 attempts in an hour is set by N-46.
 - **KR-046.** Choice and order of the regions, meeting region, measurement and checks: N-29 to N-32, N-53 to N-55, Table 13 and vectors 22 to 24. The worst case for a silent home region is 50 s (N-44), below the 60 s of the story. The waits of N-46 (KR-044) and the contact address exchange (KR-144) are not built.

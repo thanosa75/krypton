@@ -485,13 +485,16 @@ func TestListPartChecks(t *testing.T) {
 		{name: "more bytes than the total", bad: true, parts: [][]byte{
 			listPartPayload(ObjectConfirmation, 4, 0, data(5)),
 		}},
-		{name: "removal notice at its exact size is dropped", parts: [][]byte{
-			listPartPayload(kindRemovalNotice, removalNoticeSigned, 0, data(removalNoticeSigned)),
+		{name: "removal notice over its size", bad: true, parts: [][]byte{
+			listPartPayload(ObjectRemovalNotice, signedRemovalLength+1, 0, data(signedRemovalLength+1)),
+		}},
+		{name: "leave notice at its exact size is dropped", parts: [][]byte{
+			listPartPayload(kindLeaveNotice, leaveNoticeSigned, 0, data(leaveNoticeSigned)),
 		}},
 		{name: "list beyond the announced limit", setup: func(a *listAssembler) { a.announced = maxListBytes - 1000 },
 			parts: [][]byte{listPartPayload(ObjectBase, 1001, 0, nil)}, bad: true},
 		{name: "list at the announced limit", setup: func(a *listAssembler) { a.announced = maxListBytes - 1 },
-			parts: [][]byte{listPartPayload(kindRemovalNotice, 1, 0, data(1))}},
+			parts: [][]byte{listPartPayload(kindLeaveNotice, 1, 0, data(1))}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -511,6 +514,22 @@ func TestListPartChecks(t *testing.T) {
 				checkCode(t, err, CodeMalformedMessage)
 			}
 		})
+	}
+}
+
+// TestListAssemblerKeepsRemovalNotice checks that a REMOVAL_NOTICE of a list is kept with the objects to take, so that
+// the removal check of the session finds it (criterion 2, Y-1). A notice that is dropped here would let a removed device
+// that is sent in a list go unnoticed by the device that takes it.
+func TestListAssemblerKeepsRemovalNotice(t *testing.T) {
+	t.Parallel()
+	f := fixtures(t)
+	n := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 4))
+	total, err := u32Length(uint64(len(n.raw)))
+	check(t, err)
+	a := &listAssembler{group: f.group, linkDigest: f.linkDigest}
+	check(t, a.part(listPartPayload(ObjectRemovalNotice, total, 0, n.raw)))
+	if len(a.objects) != 1 || a.objects[0].Kind != ObjectRemovalNotice || !bytes.Equal(a.objects[0].Bytes, n.raw) {
+		t.Fatalf("objects = %+v, want the one removal notice", a.objects)
 	}
 }
 
