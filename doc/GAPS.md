@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57**, 2026-12-29. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, and the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31**, 2026-12-29. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -33,8 +33,8 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-27 | Rule fixed, work planned | 6 |
 | GAP-28 | Rule fixed, work planned | 0 trial, 4 desktop, 6 iOS |
 | GAP-29 | Rule fixed, work planned | 4 |
-| GAP-30 | Rule fixed, work planned | 2 |
-| GAP-31 | Rule fixed, work planned | 2 rule, 4 display |
+| GAP-30 | Rule fixed, built in part (KR-032) | 2 |
+| GAP-31 | Rule fixed, built in part (KR-032) | 2 rule, 4 display |
 | GAP-32 | Rule fixed, work planned | 3 |
 | GAP-33 | Rule fixed, work planned | 3 |
 | GAP-34 | Rule fixed, work planned | 2 |

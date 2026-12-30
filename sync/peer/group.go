@@ -19,8 +19,9 @@ package peer
 //
 // A group is complete or absent: CreateGroup stores its 16 items in one Put (S-2).
 // LoadGroup accepts a group that this device created, with one create link, the
-// base in force and the stored changes of its member list. Devices that join a
-// group come with KR-035, and handover and recovery links with KR-040 to KR-042.
+// base in force and the stored changes of its member list. The exchange of the
+// member list between devices is in listexchange.go. Joining a group comes with
+// KR-035, and handover and recovery links with KR-040 to KR-042; they are not built.
 
 import (
 	"bytes"
@@ -338,7 +339,7 @@ func LoadGroup(ctx context.Context, store Store) (*Group, error) {
 	}
 
 	// The identity is checked by Load. Only the admin of the link may be loaded here:
-	// devices that join a group come with KR-035.
+	// a device that joins a group comes with KR-035, which is not built yet.
 	identity, err := Load(ctx, store, head.keyNumber)
 	if err != nil {
 		return nil, err

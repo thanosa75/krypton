@@ -54,6 +54,10 @@ const (
 	recordAddressLength = 18
 	// recordRegions is the number of relay region slots of a device record.
 	recordRegions = 3
+	// confirmationBodyLength is the length of the body of a confirmation (section 3.5).
+	confirmationBodyLength = 141
+	// signedConfirmationLength is the length of a signed confirmation: the body and the signature (section 3.5).
+	signedConfirmationLength = confirmationBodyLength + signatureLength
 	// Limits of section 21.
 	maxPeople           = 64
 	maxDevices          = 64
@@ -86,6 +90,10 @@ const (
 	labelSignUpdate    = "sign-update"
 	labelDeviceRecord  = "device-record"
 	labelTunnelAddress = "tunnel-address"
+	// labelSignConfirmation is the label of a confirmation, signed by the transport key of its device (section 2).
+	labelSignConfirmation = "sign-confirmation"
+	// labelListDigest is the label of the digest of the member list (G-48).
+	labelListDigest = "list-digest"
 )
 
 // Role is the role of a person in a shared vault (section 3.3).
@@ -146,6 +154,34 @@ func checkLength(field string, value []byte, want int) error {
 // labelled body, without the signature (G-04). The group identifier is the digest of the create link.
 func objectDigest(label string, body []byte) [identifierLength]byte {
 	return sha256.Sum256(labelled(label, body))
+}
+
+// encodeConfirmation returns the body of a confirmation in the layout of section 3.5, which
+// is confirmationBodyLength bytes. The fields are fixed in size, so the encoder cannot fail.
+func encodeConfirmation(c confirmationBody) []byte {
+	out := make([]byte, 0, confirmationBodyLength)
+	out = append(out, objectFormat)
+	out = append(out, c.group[:]...)
+	out = append(out, c.device[:]...)
+	out = append(out, c.link[:]...)
+	out = binary.BigEndian.AppendUint64(out, c.baseVersion)
+	out = append(out, c.baseDigest[:]...)
+	return binary.BigEndian.AppendUint32(out, c.keyNumber)
+}
+
+// listDigest returns the digest of a member list (G-48): SHA-256 of the labelled
+// list-digest, a count of 4 bytes and the digests in ascending order. The argument is
+// copied before it is sorted, so the caller's order does not change.
+func listDigest(digests [][identifierLength]byte) [identifierLength]byte {
+	sorted := slices.Clone(digests)
+	slices.SortFunc(sorted, func(a, b [identifierLength]byte) int {
+		return bytes.Compare(a[:], b[:])
+	})
+	body := binary.BigEndian.AppendUint32(nil, uint32(len(sorted)))
+	for _, d := range sorted {
+		body = append(body, d[:]...)
+	}
+	return objectDigest(labelListDigest, body)
 }
 
 // signObject returns the body followed by its ML-DSA-65 signature of labelled(label, body).

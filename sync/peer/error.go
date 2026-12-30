@@ -56,6 +56,10 @@ const (
 	KeysMissing             Code = "KEYS_MISSING"
 )
 
+// CodeListDiffers is the end of the list exchange with differing confirmations (G-49). The
+// session closes, the objects already stored stay, and no REFUSE is sent with it.
+const CodeListDiffers Code = "LIST_DIFFERS"
+
 // The codes below are local to the store and the keys of this package. They are
 // never sent to another device, and they are not the numeric refusal codes of
 // PEER_SPEC.md, Table 10.

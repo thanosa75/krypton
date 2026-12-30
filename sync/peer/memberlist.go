@@ -2,8 +2,8 @@ package peer
 
 // Inputs: the group identifier and the digest of the link of the group, the parsed
 // link (groupLink, from parseLink), the state held from earlier calls, and the signed
-// objects that arrived in this call: bases, additions, device updates and device
-// records (signedObject, from parseObject). Outputs: a new listState, the refusals of
+// objects that arrived in this call: bases, additions, device updates, confirmations
+// and device records (signedObject, from parseObject). Outputs: a new listState, the refusals of
 // the objects that have one, as Refusal values in ascending (kind, digest) order, and
 // an error when the call is refused as a whole; an error means that nothing was
 // applied. The member list is a MemberList of deep copies. Calls: signedObject.verify
@@ -38,6 +38,12 @@ package peer
 //   M-13 The member list holds every field of section 7; the relay data and network key of a
 //        device come from its record of the current key number, or else from its update (N-17),
 //        and its tunnel address comes from tunnelAddress; the list is nil while no base is held.
+//   M-14 Per device of the list, under the current link, the highest base version of its
+//        confirmations wins, then the lower digest; the losers are OlderVersion or SameVersionLost.
+//        A confirmation of another link is StaleLink, one of a removed device is DeviceRemoved,
+//        one of a device not in the list is kept aside as UnknownSigner, and a bad signature is
+//        BadSignature. The winner's base version is Device.ConfirmedVersion, 0 when there is none.
+//        A confirmation never changes the base or the chain.
 
 import (
 	"bytes"
@@ -103,6 +109,9 @@ type Device struct {
 	TunnelAddress    netip.Addr
 	RelayRegions     []uint16
 	Addresses        []netip.AddrPort
+	// ConfirmedVersion is the base version of the winning confirmation of the device under
+	// the current link (M-14), or 0 when the device has not confirmed.
+	ConfirmedVersion uint64
 }
 
 // Vault is a shared vault of the group and the people that may use it (section 3.3).
@@ -179,6 +188,7 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	additions, devices := m.judgeAdditions(pool, baseDevices, removed)
 	updates, asideUpdates := m.judgeUpdates(pool, devices)
 	records, asideRecords := m.judgeRecords(pool, devices, keyNumber)
+	confirmations, asideConfirmations := m.judgeConfirmations(pool, devices, removed)
 
 	var kept []*signedObject
 	kept = append(kept, additions...)
@@ -188,10 +198,14 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	for _, o := range records {
 		kept = append(kept, o)
 	}
+	for _, o := range confirmations {
+		kept = append(kept, o)
+	}
 	kept = append(kept, keepLowest(m.unknown)...)
 	kept = append(kept, keepLowest(m.noEffect)...)
 	kept = append(kept, keepLowest(asideUpdates)...)
 	kept = append(kept, keepLowest(asideRecords)...)
+	kept = append(kept, keepLowest(asideConfirmations)...)
 	slices.SortFunc(kept, byKindDigest)
 
 	survivors := kept
@@ -204,7 +218,7 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 		}
 	}
 
-	list, err := s.memberList(base, devices, updates, records)
+	list, err := s.memberList(base, devices, updates, records, confirmations)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -240,7 +254,7 @@ func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
 			return nil, invalid("object is nil")
 		}
 		switch o.kind {
-		case ObjectBase, ObjectAddition, ObjectUpdate, ObjectDeviceRecord:
+		case ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
 		case ObjectLink:
 			return nil, invalid("a link is not merged into the member list")
 		default:
@@ -255,6 +269,9 @@ func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
 		}
 		if o.kind == ObjectUpdate && o.update.group != s.group {
 			return nil, &Error{Code: WrongGroup, Err: errors.New("update of another group")}
+		}
+		if o.kind == ObjectConfirmation && o.confirmation.group != s.group {
+			return nil, &Error{Code: WrongGroup, Err: errors.New("confirmation of another group")}
 		}
 		pool = append(pool, o)
 	}
@@ -538,6 +555,64 @@ func (m *mergeRun) judgeRecords(pool []*signedObject, devices []deviceEntry, key
 	return current, aside
 }
 
+// judgeConfirmations keeps the winning confirmation of each device under the current
+// link (M-14): the highest base version, then the lower digest. A confirmation of
+// another link is StaleLink, one of a removed device is DeviceRemoved, and one of a
+// device that is not in the list is kept aside as UnknownSigner. The result decides
+// neither the base nor the chain (G-16).
+func (m *mergeRun) judgeConfirmations(pool []*signedObject, devices []deviceEntry, removed []removedDevice) (map[DeviceID]*signedObject, []*signedObject) {
+	var aside, verified []*signedObject
+	for _, o := range pool {
+		if o.kind != ObjectConfirmation {
+			continue
+		}
+		c := o.confirmation
+		if c.link != m.s.linkDigest {
+			m.codes[o] = StaleLink
+			continue
+		}
+		if isRemoved(removed, c.device) {
+			m.codes[o] = DeviceRemoved
+			continue
+		}
+		dev := findEntry(devices, c.device)
+		if dev == nil {
+			m.codes[o] = UnknownSigner
+			aside = append(aside, o)
+			continue
+		}
+		if err := o.verify(dev.transport); err != nil {
+			m.badSignature(o, err)
+			continue
+		}
+		verified = append(verified, o)
+	}
+	slices.SortFunc(verified, func(a, b *signedObject) int {
+		if c := bytes.Compare(a.confirmation.device[:], b.confirmation.device[:]); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.confirmation.baseVersion, a.confirmation.baseVersion); c != 0 {
+			return c
+		}
+		return byDigest(a, b)
+	})
+	winners := map[DeviceID]*signedObject{}
+	for _, o := range verified {
+		w, ok := winners[o.confirmation.device]
+		switch {
+		case !ok:
+			winners[o.confirmation.device] = o
+		case w.digest == o.digest:
+			// The same confirmation with another signature: dropped without a code.
+		case w.confirmation.baseVersion == o.confirmation.baseVersion:
+			m.codes[o] = SameVersionLost
+		default:
+			m.codes[o] = OlderVersion
+		}
+	}
+	return winners, aside
+}
+
 // keepLowest returns at most maxKeptAside objects, the lowest by digest (M-9).
 func keepLowest(objs []*signedObject) []*signedObject {
 	slices.SortFunc(objs, byDigest)
@@ -568,7 +643,7 @@ func (m *mergeRun) refusals() []Refusal {
 
 // memberList builds the member list from the base in force, the devices of the list
 // and the records and updates in effect (M-13). The base is nil for a state without one.
-func (s *listState) memberList(base *signedObject, devices []deviceEntry, updates map[DeviceID]*signedObject, records map[DeviceID]*signedObject) (*MemberList, error) {
+func (s *listState) memberList(base *signedObject, devices []deviceEntry, updates, records, confirmations map[DeviceID]*signedObject) (*MemberList, error) {
 	if base == nil {
 		return nil, nil
 	}
@@ -592,7 +667,7 @@ func (s *listState) memberList(base *signedObject, devices []deviceEntry, update
 	sorted := slices.Clone(devices)
 	slices.SortFunc(sorted, func(x, y deviceEntry) int { return bytes.Compare(x.id[:], y.id[:]) })
 	for _, d := range sorted {
-		dev, err := deviceOf(d, updates, records)
+		dev, err := deviceOf(d, updates, records, confirmations)
 		if err != nil {
 			return nil, err
 		}
@@ -610,8 +685,9 @@ func (s *listState) memberList(base *signedObject, devices []deviceEntry, update
 
 // deviceOf builds the device of the list. The network key, the relay regions and the
 // addresses come from the record of the current key number when one is held, and
-// otherwise the network key and the region come from the update (N-17).
-func deviceOf(d deviceEntry, updates map[DeviceID]*signedObject, records map[DeviceID]*signedObject) (Device, error) {
+// otherwise the network key and the region come from the update (N-17). The confirmed
+// version comes from the winning confirmation (M-14).
+func deviceOf(d deviceEntry, updates, records, confirmations map[DeviceID]*signedObject) (Device, error) {
 	dev := Device{
 		ID:               d.id,
 		Person:           personID(d.person),
@@ -620,6 +696,9 @@ func deviceOf(d deviceEntry, updates map[DeviceID]*signedObject, records map[Dev
 		RecordSigningKey: cloneBytes(d.recordSigning),
 		ReceivingKey1:    cloneBytes(d.receiving1),
 		ReceivingKey2:    cloneBytes(d.receiving2),
+	}
+	if c, ok := confirmations[d.id]; ok {
+		dev.ConfirmedVersion = c.confirmation.baseVersion
 	}
 	if r, ok := records[d.id]; ok {
 		dev.NetworkKey = cloneBytes(r.record.networkKey)

@@ -1226,6 +1226,232 @@ func TestRecordOfAnotherKeyNumberWaitsForItsBase(t *testing.T) {
 }
 
 // TestLinkIsNotMerged: a link given to merge is CodeInvalidArgument, and nothing is applied (M-12).
+// confirmationOf returns the body of the confirmation of the device for the base b under the
+// link of the group.
+func (f *listFixture) confirmationOf(dev listDevice, b *signedObject) confirmationBody {
+	return confirmationBody{
+		group:       f.group,
+		device:      dev.entry.id,
+		link:        f.linkDigest,
+		baseVersion: b.base.head.version,
+		baseDigest:  b.digest,
+		keyNumber:   b.base.head.keyNumber,
+	}
+}
+
+// sealConfirmation signs the body with the transport key of the signer and parses the object.
+func sealConfirmation(t testing.TB, signer listDevice, c confirmationBody) *signedObject {
+	t.Helper()
+	o, err := seal(ObjectConfirmation, signer.transport, encodeConfirmation(c))
+	check(t, err)
+	return o
+}
+
+// confirmedVersionOf returns the confirmed version of the device of the list of the state.
+func confirmedVersionOf(t testing.TB, s *listState, id DeviceID) uint64 {
+	t.Helper()
+	if s.list == nil {
+		t.Fatal("the state holds no list")
+	}
+	return deviceIn(t, s.list, id).ConfirmedVersion
+}
+
+// TestMembersShowConfirmedVersion checks the confirmed version of each device (M-14): a device
+// with the newest confirmation shows that base version, and a device that never confirmed shows 0.
+// The same objects give the same versions in any order, and a confirmation that names a base
+// version does not change the base in force (G-16).
+func TestMembersShowConfirmedVersion(t *testing.T) {
+	f := fixtures(t)
+	third, err := newListDevice("Third laptop", f.person1, 0x41)
+	check(t, err)
+	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry, third.entry))
+	v2 := f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry, third.entry))
+	phoneV1 := sealConfirmation(t, f.phone, f.confirmationOf(f.phone, v1))
+	adminV2 := sealConfirmation(t, f.admin, f.confirmationOf(f.admin, v2))
+	objs := []*signedObject{v1, v2, phoneV1, adminV2}
+
+	s := mergeAll(t, f.state(), objs)
+	want := map[DeviceID]uint64{f.admin.entry.id: 2, f.phone.entry.id: 1, third.entry.id: 0}
+	for id, version := range want {
+		if got := confirmedVersionOf(t, s, id); got != version {
+			t.Errorf("device %s shows confirmed version %d, want %d", id, got, version)
+		}
+	}
+	if s.base.base.head.version != 2 {
+		t.Errorf("base in force has version %d, want 2", s.base.base.head.version)
+	}
+
+	reversed, _ := mergeOneByOne(t, f.state(), []*signedObject{adminV2, phoneV1, v2, v1})
+	if !sameChanges(s, reversed) {
+		t.Error("one call at a time keeps other objects than one call")
+	}
+	for id, version := range want {
+		if got := confirmedVersionOf(t, reversed, id); got != version {
+			t.Errorf("one at a time: device %s shows %d, want %d", id, got, version)
+		}
+	}
+
+	// A confirmation that names a version above the base in force does not choose the base.
+	high := f.confirmationOf(f.phone, v1)
+	high.baseVersion = 9
+	high.baseDigest = digestPattern(0x77)
+	s9 := mergeAll(t, s, []*signedObject{sealConfirmation(t, f.phone, high)})
+	if s9.base.base.head.version != 2 {
+		t.Errorf("a confirmation changed the base to version %d, want 2", s9.base.base.head.version)
+	}
+}
+
+// TestNewerConfirmationWins checks that a device's confirmation of the higher base version
+// wins, and that the older one is refused with OLDER_VERSION, in both orders (M-14).
+func TestNewerConfirmationWins(t *testing.T) {
+	f := fixtures(t)
+	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+	v2 := f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry))
+	older := sealConfirmation(t, f.phone, f.confirmationOf(f.phone, v1))
+	newer := sealConfirmation(t, f.phone, f.confirmationOf(f.phone, v2))
+
+	s, refusals, err := f.state().merge([]*signedObject{v1, v2, older, newer})
+	check(t, err)
+	if got := confirmedVersionOf(t, s, f.phone.entry.id); got != 2 {
+		t.Errorf("phone shows confirmed version %d, want 2", got)
+	}
+	if !hasRefusal(refusals, ObjectConfirmation, OlderVersion, older.digest) {
+		t.Errorf("the older confirmation is not refused with %s: %v", OlderVersion, refusals)
+	}
+
+	s, refusals = mergeOneByOne(t, f.state(), []*signedObject{newer, older, v2, v1})
+	if got := confirmedVersionOf(t, s, f.phone.entry.id); got != 2 {
+		t.Errorf("one at a time: phone shows confirmed version %d, want 2", got)
+	}
+	if !hasRefusal(refusals, ObjectConfirmation, OlderVersion, older.digest) {
+		t.Errorf("one at a time: the older confirmation is not refused with %s", OlderVersion)
+	}
+}
+
+// TestConfirmationsOfOneVersionLowerDigestWins checks that two confirmations of one version,
+// for two bases of that version, keep the lower digest and refuse the other with SAME_VERSION_LOST (M-14).
+func TestConfirmationsOfOneVersionLowerDigestWins(t *testing.T) {
+	f := fixtures(t)
+	a := f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry))
+	other := f.baseOf(2, 1, f.admin.entry, f.phone.entry)
+	other.groupName = "Family B"
+	b := f.sealBase(t, other)
+	ca := sealConfirmation(t, f.phone, f.confirmationOf(f.phone, a))
+	cb := sealConfirmation(t, f.phone, f.confirmationOf(f.phone, b))
+	lower, higher := ca, cb
+	if bytes.Compare(cb.digest[:], ca.digest[:]) < 0 {
+		lower, higher = cb, ca
+	}
+
+	s, refusals, err := f.state().merge([]*signedObject{a, b, ca, cb})
+	check(t, err)
+	if got := confirmedVersionOf(t, s, f.phone.entry.id); got != 2 {
+		t.Errorf("phone shows confirmed version %d, want 2", got)
+	}
+	if !hasRefusal(refusals, ObjectConfirmation, SameVersionLost, higher.digest) {
+		t.Errorf("the confirmation of the higher digest is not refused with %s", SameVersionLost)
+	}
+	if hasRefusal(refusals, ObjectConfirmation, SameVersionLost, lower.digest) {
+		t.Error("the confirmation of the lower digest is refused")
+	}
+}
+
+// digestPattern returns an identifier-length value that counts up from start.
+func digestPattern(start byte) [identifierLength]byte {
+	var d [identifierLength]byte
+	copy(d[:], pattern(start, identifierLength))
+	return d
+}
+
+// hasRefusal reports whether the refusals hold the code for an object of the kind and the digest.
+func hasRefusal(refusals []Refusal, kind ObjectKind, code Code, digest [identifierLength]byte) bool {
+	for _, r := range refusals {
+		if r.Kind == kind && r.Code == code && r.Digest == digest {
+			return true
+		}
+	}
+	return false
+}
+
+// TestConfirmationRefusals checks the refusals of a confirmation (M-14): another link is
+// STALE_LINK, a removed device is REMOVED_DEVICE, another group is an error, and a confirmation
+// signed by another device is BAD_SIGNATURE and changes nothing.
+func TestConfirmationRefusals(t *testing.T) {
+	f := fixtures(t)
+	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+
+	t.Run("another link is stale", func(t *testing.T) {
+		c := f.confirmationOf(f.phone, v1)
+		c.link = digestPattern(0x55)
+		stale := sealConfirmation(t, f.phone, c)
+		s, refusals, err := f.state().merge([]*signedObject{v1, stale})
+		check(t, err)
+		if !hasRefusal(refusals, ObjectConfirmation, StaleLink, stale.digest) {
+			t.Errorf("the confirmation of another link is not refused with %s: %v", StaleLink, refusals)
+		}
+		if got := confirmedVersionOf(t, s, f.phone.entry.id); got != 0 {
+			t.Errorf("phone shows confirmed version %d, want 0", got)
+		}
+	})
+
+	t.Run("removed device is refused", func(t *testing.T) {
+		b := f.baseOf(1, 1, f.admin.entry)
+		b.removed = []removedDevice{{id: f.phone.entry.id, person: f.person2, recordSigning: f.phone.entry.recordSigning}}
+		base := f.sealBase(t, b)
+		removed := sealConfirmation(t, f.phone, f.confirmationOf(f.phone, base))
+		_, refusals, err := f.state().merge([]*signedObject{base, removed})
+		check(t, err)
+		if !hasRefusal(refusals, ObjectConfirmation, DeviceRemoved, removed.digest) {
+			t.Errorf("the confirmation of a removed device is not refused with %s: %v", DeviceRemoved, refusals)
+		}
+	})
+
+	t.Run("another group is an error", func(t *testing.T) {
+		c := f.confirmationOf(f.phone, v1)
+		c.group = digestPattern(0x56)
+		_, _, err := f.state().merge([]*signedObject{v1, sealConfirmation(t, f.phone, c)})
+		if codeOf(err) != WrongGroup {
+			t.Errorf("error = %v, want %s", err, WrongGroup)
+		}
+	})
+
+	t.Run("signed by another device is refused", func(t *testing.T) {
+		forged := sealConfirmation(t, f.admin, f.confirmationOf(f.phone, v1))
+		s := f.state()
+		next, _, err := s.merge([]*signedObject{v1, forged})
+		if codeOf(err) != BadSignature {
+			t.Errorf("error = %v, want %s", err, BadSignature)
+		}
+		if next != nil {
+			t.Error("a refused call returned a state")
+		}
+		if s.base != nil || len(s.changes) != 0 {
+			t.Error("the state of the receiver changed")
+		}
+	})
+}
+
+// TestConfirmationOfUnknownDeviceCountsWhenAdded checks that a confirmation of a device that is not
+// yet in the list is kept aside as UNKNOWN_SIGNER, and counts once an addition brings the device in (M-14).
+func TestConfirmationOfUnknownDeviceCountsWhenAdded(t *testing.T) {
+	f := fixtures(t)
+	third, err := newListDevice("Third laptop", f.person1, 0x41)
+	check(t, err)
+	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+	early := sealConfirmation(t, third, f.confirmationOf(third, v1))
+	add := f.addition(t, f.admin, third.entry)
+
+	s, refusals, err := f.state().merge([]*signedObject{v1, early})
+	check(t, err)
+	if !hasRefusal(refusals, ObjectConfirmation, UnknownSigner, early.digest) {
+		t.Errorf("the confirmation of an unknown device is not refused with %s", UnknownSigner)
+	}
+	s = mergeAll(t, s, []*signedObject{add})
+	if got := confirmedVersionOf(t, s, third.entry.id); got != 1 {
+		t.Errorf("added device shows confirmed version %d, want 1", got)
+	}
+}
+
 func TestLinkIsNotMerged(t *testing.T) {
 	f := fixtures(t)
 	link, err := parseObject(ObjectLink, vectorOf(t, groupsDocument, "link-create").output(t))
