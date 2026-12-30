@@ -89,6 +89,11 @@ type Session struct {
 	peer    DeviceID
 	dialler bool
 
+	// proofWait and closeWait are proofLimit and closeLimit. open sets them, and they do
+	// not change. A test sets shorter ones for a limit that needs real time.
+	proofWait time.Duration
+	closeWait time.Duration
+
 	// readMu serialises Receive.
 	readMu sync.Mutex
 
@@ -212,7 +217,7 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 		_ = conn.Close()
 		return nil, handshakeError(ctx, hctx, err)
 	}
-	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler}
+	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit}
 	exporter, err := exporterValue(tc.ConnectionState())
 	if err != nil {
 		s.release()
@@ -254,7 +259,7 @@ func (s *Session) prove(p *groupProof) error {
 
 	expired := make(chan struct{})
 	var closer *time.Timer
-	limit := time.AfterFunc(proofLimit, func() {
+	limit := time.AfterFunc(s.proofWait, func() {
 		defer close(expired)
 		_ = s.record(&Error{Code: CodeTimedOut, Err: errNoProof})
 		closer = s.sendRefusal(CodeTimedOut)
@@ -516,7 +521,7 @@ func (s *Session) answerRefusal(code Code) {
 // close_notify. It starts the timer of closeLimit that closes the connection, and
 // returns the timer: the caller stops it once the other side has closed (P-41).
 func (s *Session) sendRefusal(code Code) *time.Timer {
-	timer := time.AfterFunc(closeLimit, func() { _ = s.raw.Close() })
+	timer := time.AfterFunc(s.closeWait, func() { _ = s.raw.Close() })
 	if number, ok := wireCode(code); ok {
 		_, _ = s.tls.Write(encodeRefuse(number))
 	}

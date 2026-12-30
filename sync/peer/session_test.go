@@ -642,6 +642,12 @@ func acceptRawPeer(t *testing.T, cfg *tls.Config, listenID *Identity, accepted [
 			_, _ = client.Write(frame)
 		}
 	}
+	// The raw peer closes when the listener has ended its direction, so that a refusing
+	// listener does not wait for closeLimit.
+	go func() {
+		_, _ = io.Copy(io.Discard, client)
+		_ = client.Close()
+	}()
 	got := within(t, accepting, networkLimit)
 	if got.s != nil {
 		t.Cleanup(func() { _ = got.s.Close() })
@@ -2050,8 +2056,15 @@ func TestReflectedProof(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = tc.Write(encodeFrame(frameProof, f.payload))
-		return err
+		if _, err := tc.Write(encodeFrame(frameProof, f.payload)); err != nil {
+			return err
+		}
+		// Read REFUSE and close, so that the dialler does not wait for closeLimit.
+		if _, err := io.Copy(io.Discard, tc); err != nil {
+			return err
+		}
+		_ = tc.Close()
+		return nil
 	})
 	s, err := Dial(ctx, dconn, client, server.DeviceID())
 	checkCode(t, err, CodeWrongGroupKey)
@@ -2287,13 +2300,12 @@ func TestCancelDuringProof(t *testing.T) {
 }
 
 // TestBlockedProofWrite pins P-31 for a write that does not return. A listener whose own PROOF is held by
-// the connection receives a valid PROOF from a peer that never reads. Its call ends within proofLimit and
-// closeLimit, with TIMED_OUT. It runs in real time: a blocked TLS write waits for the lock of the connection,
-// which stops the clock of synctest, so the test takes about 12 s and is skipped in short mode.
+// the connection receives a valid PROOF from a peer that never reads. Its call ends within the proof limit
+// and the close limit, with TIMED_OUT. It runs in real time, because a blocked TLS write waits for the lock
+// of the connection, which stops the clock of synctest. So its session has short limits;
+// TestSessionMatchesSpec pins the real ones.
 func TestBlockedProofWrite(t *testing.T) {
-	if testing.Short() {
-		t.Skip("takes 12 s of real time")
-	}
+	const proofWait, closeWait = 200 * time.Millisecond, 100 * time.Millisecond
 	local := freshIdentity(t)
 	raw := freshIdentity(t)
 	ctx := t.Context()
@@ -2337,12 +2349,13 @@ func TestBlockedProofWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &groupProof{key: key, keyNumber: local.keyNumber, exporter: exporter, dialler: peer, listener: local.DeviceID()}
-	s := &Session{tls: tc, raw: bc, ctx: ctx, stop: context.AfterFunc(ctx, func() { _ = bc.Close() }), peer: peer}
+	s := &Session{tls: tc, raw: bc, ctx: ctx, stop: context.AfterFunc(ctx, func() { _ = bc.Close() }), peer: peer, proofWait: proofWait, closeWait: closeWait}
 	err = s.prove(p)
 	took := time.Since(start)
 	checkCode(t, err, CodeTimedOut)
-	if took < proofLimit+closeLimit || took > proofLimit+closeLimit+time.Second {
-		t.Errorf("the listener returned after %v, want about %v", took, proofLimit+closeLimit)
+	// The upper bound is loose for a loaded machine, and still below the real limits.
+	if took < proofWait+closeWait || took > proofWait+closeWait+5*time.Second {
+		t.Errorf("the listener returned after %v, want about %v", took, proofWait+closeWait)
 	}
 	select {
 	case <-bc.done:
