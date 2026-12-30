@@ -72,9 +72,6 @@ func newRegionProbe(dial dialFunc) regionProbe {
 	}
 }
 
-// probeRelay measures one relay. Its policy allows that relay and nothing else. The
-// time runs from just before the request is written on the ready TLS connection until
-// the header of the answer is read, so the name lookup and the TLS handshake are not counted.
 // answeredAfter returns the measured time of an answer that was received. Some clocks (Windows,
 // for example) step in coarse units, so a fast loopback answer can measure as 0; it counts as one
 // nanosecond, so that a successful probe never reports zero.
@@ -85,6 +82,9 @@ func answeredAfter(took time.Duration) time.Duration {
 	return took
 }
 
+// probeRelay measures one relay. Its policy allows that relay and nothing else. The
+// time runs from just before the request is written on the ready TLS connection until
+// the header of the answer is read, so the name lookup and the TLS handshake are not counted.
 func probeRelay(ctx context.Context, dial dialFunc, id uint16, r NetRelay) (time.Duration, error) {
 	policy := newNetPolicy()
 	if dial != nil {
