@@ -17,10 +17,12 @@ package peer
 //   X-1  Dial and Accept close conn on every error, including a nil or zero Group and a nil ctx.
 //        A nil conn has nothing to close.
 //   X-2  Dial refuses with CODE_INVALID_ARGUMENT, before the handshake, an expected device that is this
-//        device or is not in the member list in force.
+//        device or is neither in the member list in force nor removed by it. A removed device is
+//        dialled so that it learns of its removal (P-38).
 //   X-3  Accept accepts the devices of the member list and the removed devices, except this device.
 //   X-4  The frames of stage 2 come in the order LIST_STATE, then LIST_PART or LIST_DONE, then CONFIRM after
-//        LIST_DONE. Any other frame, and a second LIST_STATE, is CODE_MESSAGE_OUT_OF_ORDER.
+//        LIST_DONE. A REMOVAL_NOTICE may come in any of these places, and it is handled as removalsession.go
+//        says. Any other frame, and a second LIST_STATE, is CODE_MESSAGE_OUT_OF_ORDER.
 //   X-5  A part is checked before memory is reserved for it: a new object starts at offset 0, its total is 1 to
 //        the limit of its kind, the kind and total stay fixed within it, the offset is the bytes received, and
 //        the session announces at most maxListBytes bytes. A violation is CODE_MALFORMED_MESSAGE, and the
@@ -36,8 +38,9 @@ package peer
 //   X-10 The CONFIRM of the other device must name this group and the other device, and it is verified with the
 //        transport key of that device. Its link digest, base digest and key number must equal the own
 //        confirmation, else CODE_LIST_DIFFERS without REFUSE (G-49).
-//   X-11 After the merge, a device that the list removes gets REFUSE 10 (DEVICE_REMOVED) instead of CONFIRM. A device
-//        that the list neither lists nor removes gets no REFUSE and CODE_WRONG_DEVICE_KEY.
+//   X-11 After the merge, a device that the list removes gets its REMOVAL_NOTICE, when one is held, and REFUSE 10
+//        (DEVICE_REMOVED) instead of CONFIRM, and the writer of the own CONFIRM is stopped (removalsession.go).
+//        A device that the list neither lists nor removes gets no REFUSE and CODE_WRONG_DEVICE_KEY.
 //   X-12 Each frame received restarts a silence limit of listSilence, and a writer that has not finished
 //        listSilence after the last frame counts as silence too. At the end of the limit the session sends
 //        REFUSE 8 (TIMED_OUT), closes and gives CODE_TIMED_OUT. The own merge does not count against it.
@@ -60,18 +63,16 @@ import (
 // maxListBytes is the most bytes that one session may announce for its member list (X-5).
 const maxListBytes = 33554432
 
-// Signed sizes of the kinds that are sent but not stored yet (KR-038 and KR-039). Their sizes are checked on LIST_PART.
+// Signed sizes of the kinds that are sent but not stored yet (KR-039). Their sizes are checked on LIST_PART.
 const (
-	removalNoticeSigned = 3422
-	leaveNoticeSigned   = 3382
-	keyMessageSigned    = 4628
+	leaveNoticeSigned = 3382
+	keyMessageSigned  = 4628
 )
 
 // Wire kinds of the parts that are checked and dropped. They are not ObjectKind values of this package yet.
 const (
-	kindRemovalNotice = ObjectKind(6)
-	kindLeaveNotice   = ObjectKind(7)
-	kindKeyMessage    = ObjectKind(8)
+	kindLeaveNotice = ObjectKind(7)
+	kindKeyMessage  = ObjectKind(8)
 )
 
 var (
@@ -100,6 +101,22 @@ type listRun struct {
 	confirm    chan []byte    // the own CONFIRM, once, after the merge
 	writerDone chan struct{}  // closed when the writer has ended
 	stop       chan struct{}  // closed when the exchange ends before the own CONFIRM is due
+	stopOnce   sync.Once      // closes stop once, from stopWriter
+}
+
+// stopWriter closes stop, once. The writer then ends without the own CONFIRM.
+func (x *listRun) stopWriter() {
+	x.stopOnce.Do(func() { close(x.stop) })
+}
+
+// stopped reports whether stop is closed, without waiting.
+func (x *listRun) stopped() bool {
+	select {
+	case <-x.stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // listView is the part of the list in force that the exchange needs, copied under the lock of the Group.
@@ -140,12 +157,23 @@ func (g *Group) Dial(ctx context.Context, conn net.Conn, expected DeviceID, opts
 	if expected == g.identity.DeviceID() {
 		return nil, invalidArgument(conn, errOwnDevice)
 	}
-	if !slices.Contains(v.devices, expected) {
+	if !slices.Contains(v.devices, expected) && !slices.Contains(v.removed, expected) {
 		return nil, invalidArgument(conn, errNotInList)
 	}
-	return open(ctx, conn, g.identity, true, map[DeviceID]bool{expected: true}, opts, func(s *Session) error {
+	return open(ctx, conn, g.identity, true, map[DeviceID]bool{expected: true}, groupOpts(g, opts), func(s *Session) error {
 		return s.exchangeList(ctx, g)
 	})
+}
+
+// groupOpts returns the options of a session of g: withGroup first, then the options of the caller.
+func groupOpts(g *Group, opts []SessionOption) []SessionOption {
+	return append([]SessionOption{withGroup(g)}, opts...)
+}
+
+// withGroup sets the Group of a session. A session of a group accepts REMOVAL_NOTICE (P-35) and
+// checks the removal of the other device against the list of g.
+func withGroup(g *Group) SessionOption {
+	return func(s *Session) { s.group = g }
 }
 
 // Accept opens a session over conn with a device of the group, and exchanges the member lists
@@ -170,7 +198,7 @@ func (g *Group) Accept(ctx context.Context, conn net.Conn, opts ...SessionOption
 			accepted[id] = true
 		}
 	}
-	return open(ctx, conn, g.identity, false, accepted, opts, func(s *Session) error {
+	return open(ctx, conn, g.identity, false, accepted, groupOpts(g, opts), func(s *Session) error {
 		return s.exchangeList(ctx, g)
 	})
 }
@@ -213,7 +241,7 @@ func (g *Group) viewOfList() (listView, bool) {
 	}
 	for _, o := range s.changes {
 		switch o.kind {
-		case ObjectAddition, ObjectUpdate, ObjectConfirmation:
+		case ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectRemovalNotice:
 			v.held = append(v.held, SignedObject{Kind: o.kind, Bytes: bytes.Clone(o.raw)})
 		}
 	}
@@ -262,7 +290,7 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	ok := false
 	defer func() {
 		if !ok {
-			close(x.stop)
+			x.stopWriter()
 		}
 		<-x.writerDone
 	}()
@@ -301,7 +329,7 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	if err != nil && !keysErr {
 		return s.classify(err)
 	}
-	if err := s.checkStanding(g); err != nil {
+	if err := s.checkStanding(g, x); err != nil {
 		return err
 	}
 	// The writer sends the own CONFIRM after the own LIST_DONE (X-9).
@@ -355,16 +383,22 @@ func (x *listRun) awaitWriter() {
 	x.silence.finish()
 }
 
-// checkStanding ends the session when the other device is removed (REFUSE 10) or is neither listed nor
-// removed (no REFUSE), as X-11 says. It returns nil when the other device is listed.
-func (s *Session) checkStanding(g *Group) error {
+// checkStanding ends the session when the other device is removed (REFUSE 10, with its notice when one is
+// held) or is neither listed nor removed (no REFUSE), as X-11 says. For a removal it first stops the writer
+// of stage 2, so that no own CONFIRM follows the refusal, and it returns the error of the removal. It returns
+// nil when the other device is listed.
+func (s *Session) checkStanding(g *Group, x *listRun) error {
 	listed, removed := g.standing(s.peer)
 	switch {
 	case removed:
-		final := s.record(&Error{Code: CodeDeviceRemoved, Err: errPeerRemoved})
-		s.answerRefusal(CodeDeviceRemoved)
-		s.release()
-		return final
+		x.stopWriter()
+		x.awaitWriter()
+		if err := s.ended(); err != nil {
+			s.release()
+			return err
+		}
+		payload, _ := g.removalOf(s.peer)
+		return s.endRemoved(nil, payload)
 	case !listed:
 		return s.failWith(&Error{Code: CodeWrongDeviceKey, Err: errPeerUnlisted})
 	}
@@ -401,7 +435,7 @@ func verifyConfirmation(g *Group, peer DeviceID, list MemberList, signed []byte)
 // ends the session, as in arrived.
 func (s *Session) listFrame(x *listRun, allowed func(frameType) bool) (frame, error) {
 	x.silence.arm()
-	f, err := readFrame(s.tls, allowed)
+	f, err := readFrame(s.tls, s.accepts(allowed))
 	if rerr := s.arrived(f, err); rerr != nil {
 		return f, rerr
 	}
@@ -455,6 +489,10 @@ func (s *Session) writeList(x *listRun) error {
 			}
 		}
 		for _, o := range own.held {
+			// A stopped writer sends no further object: the exchange has ended (X-11).
+			if x.stopped() {
+				return errListStopped
+			}
 			if err := writeObject(s, o.Kind, o.Bytes); err != nil {
 				return err
 			}
@@ -466,6 +504,9 @@ func (s *Session) writeList(x *listRun) error {
 		case <-x.stop:
 			return errListStopped
 		}
+	}
+	if x.stopped() {
+		return errListStopped
 	}
 	if _, err := s.tls.Write(encodeFrame(frameListDone, nil)); err != nil {
 		return err
@@ -532,8 +573,8 @@ func parsePeerState(p []byte) peerState {
 }
 
 // listKindLimit returns the largest signed size of an object kind on LIST_PART (X-5), and false for a
-// kind that the list does not carry (0 and 9 and above). Kinds 6, 7 and 8 are removal notices, leave
-// notices and key messages: their sizes are checked and they are dropped, because KR-038 and KR-039 are not built.
+// kind that the list does not carry (0 and 9 and above). Kinds 7 and 8 are leave notices and key messages:
+// their sizes are checked and they are dropped, because KR-039 is not built.
 func listKindLimit(kind ObjectKind) (uint32, bool) {
 	switch kind {
 	case ObjectLink:
@@ -546,8 +587,8 @@ func listKindLimit(kind ObjectKind) (uint32, bool) {
 		return maxUpdateSigned, true
 	case ObjectConfirmation:
 		return signedConfirmationLength, true
-	case kindRemovalNotice:
-		return removalNoticeSigned, true
+	case ObjectRemovalNotice:
+		return signedRemovalLength, true
 	case kindLeaveNotice:
 		return leaveNoticeSigned, true
 	case kindKeyMessage:
@@ -628,14 +669,14 @@ func (a *listAssembler) finish(kind ObjectKind, raw []byte) error {
 		}
 		a.linkDiffers = true
 		return nil
-	case ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation:
+	case ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectRemovalNotice:
 		if _, err := parseObject(kind, raw); err != nil {
 			return err
 		}
 		a.objects = append(a.objects, SignedObject{Kind: kind, Bytes: raw})
 		return nil
 	}
-	// Removal notices, leave notices and key messages: size-checked above and dropped (KR-038, KR-039).
+	// Leave notices and key messages: size-checked above and dropped (KR-039).
 	return nil
 }
 

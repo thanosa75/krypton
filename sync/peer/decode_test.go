@@ -672,9 +672,11 @@ func TestParseObjectSizes(t *testing.T) {
 		size int
 		want Code
 	}{
-		{"unknown kind", ObjectKind(6), 100, CodeInvalidArgument},
+		{"unknown kind", ObjectKind(7), 100, CodeInvalidArgument},
 		{"confirmation one byte short", ObjectConfirmation, signedConfirmationLength - 1, MalformedObject},
 		{"confirmation one byte over", ObjectConfirmation, signedConfirmationLength + 1, LimitExceeded},
+		{"removal one byte short", ObjectRemovalNotice, signedRemovalLength - 1, MalformedObject},
+		{"removal one byte over", ObjectRemovalNotice, signedRemovalLength + 1, LimitExceeded},
 		{"link one byte short", ObjectLink, linkBodyLength + signatureLength - 1, MalformedObject},
 		{"link one byte over", ObjectLink, linkBodyLength + signatureLength + 1, LimitExceeded},
 		{"empty base", ObjectBase, 0, MalformedObject},
@@ -686,8 +688,8 @@ func TestParseObjectSizes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			raw := make([]byte, tt.size)
-			if tt.kind == ObjectConfirmation {
-				// The format is checked before the length of a confirmation; give it a valid one.
+			if tt.kind == ObjectConfirmation || tt.kind == ObjectRemovalNotice {
+				// The format is checked before the length of a confirmation or a notice; give it a valid one.
 				raw[0] = objectFormat
 			}
 			_, err := parseObject(tt.kind, raw)
@@ -1048,6 +1050,7 @@ func TestObjectLimitsMatchSpec(t *testing.T) {
 		{"`sign-base`", maxBaseSigned},
 		{"`sign-addition`", maxAdditionSigned},
 		{"`sign-update`", maxUpdateSigned},
+		{"`sign-removal`", signedRemovalLength},
 	}
 	for _, s := range signed {
 		found := false
@@ -1077,6 +1080,7 @@ func FuzzParseObject(f *testing.F) {
 		{ObjectBase, groupsDocument, "base-vault-access"},
 		{ObjectAddition, groupsDocument, "addition"},
 		{ObjectUpdate, groupsDocument, "device-update"},
+		{ObjectRemovalNotice, groupsDocument, "removal-notice"},
 		{ObjectDeviceRecord, networkDocument, "device-record-signature"},
 	}
 	for _, s := range seeds {
@@ -1133,6 +1137,65 @@ func TestConfirmationVector(t *testing.T) {
 	}
 	if _, err := openObject(publicOf(t, v.input(t, "seed")), labelSignConfirmation, signed); err != nil {
 		t.Fatalf("the signature does not verify with the transport key of the seed: %v", err)
+	}
+}
+
+// TestRemovalNoticeVector checks the removal notice vector: the object parses, its body is the vector's body
+// (so the layout of section 3.5 holds), and its signature verifies with the group signing key of the seed (G-19).
+// A changed byte of the body gives BAD_SIGNATURE.
+func TestRemovalNoticeVector(t *testing.T) {
+	v := vectorOf(t, groupsDocument, "removal-notice")
+	body := v.input(t, "body")
+	signed := v.output(t)
+	o, err := parseObject(ObjectRemovalNotice, signed)
+	check(t, err)
+	if !bytes.Equal(o.body, body) {
+		t.Fatal("the body of the object is not the body of the vector")
+	}
+	if !bytes.Equal(encodeRemoval(*o.removal), body) {
+		t.Fatal("encodeRemoval does not give back the body of the vector")
+	}
+	key := publicOf(t, v.input(t, "seed"))
+	if _, err := openObject(key, labelSignRemoval, signed); err != nil {
+		t.Fatalf("the signature does not verify with the group signing key of the seed: %v", err)
+	}
+	changed := slices.Clone(signed)
+	changed[10] ^= 0x01
+	if _, err := openObject(key, labelSignRemoval, changed); err == nil {
+		t.Fatal("a changed body still verifies")
+	}
+}
+
+// TestParseRemovalRefusals checks the refusals of a removal notice body, each signed validly so that only
+// the body is wrong: a format that is not 1 gives UNKNOWN_FORMAT, a zero base version gives MALFORMED_OBJECT,
+// a body of another length gives MALFORMED_OBJECT when shorter and LIMIT_EXCEEDED when longer.
+func TestParseRemovalRefusals(t *testing.T) {
+	v := vectorOf(t, groupsDocument, "removal-notice")
+	key := fixturePrivateKey(t, v.input(t, "seed"))
+	valid := v.input(t, "body")
+	if len(valid) != removalBodyLength {
+		t.Fatalf("the body of the vector has %d bytes, want %d", len(valid), removalBodyLength)
+	}
+	with := func(f func([]byte) []byte) []byte {
+		signed, err := signObject(key, labelSignRemoval, f(bytes.Clone(valid)))
+		check(t, err)
+		return signed
+	}
+	tests := []struct {
+		name   string
+		signed []byte
+		want   Code
+	}{
+		{"format 2", with(func(b []byte) []byte { b[0] = 2; return b }), UnknownFormat},
+		{"base version 0", with(func(b []byte) []byte { clear(b[65:73]); return b }), MalformedObject},
+		{"body 112 bytes", with(func(b []byte) []byte { return b[:112] }), MalformedObject},
+		{"body 114 bytes", with(func(b []byte) []byte { return append(b, 0) }), LimitExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseObject(ObjectRemovalNotice, tt.signed)
+			wantRefusal(t, err, tt.want)
+		})
 	}
 }
 

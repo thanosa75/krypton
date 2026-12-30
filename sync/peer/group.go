@@ -71,8 +71,8 @@ type GroupOptions struct {
 
 // Group is one group as this device knows it: its identifier, the identity of
 // this device, the signed create link and the member list in force. A Group holds
-// no secret. The member list changes only through Apply, and the methods are safe
-// for concurrent use. The methods read the store again, so that locking takes effect at once.
+// no secret. The member list changes only through Apply, RemoveDevice and RemovePerson,
+// and the methods are safe for concurrent use. The methods read the store again, so that locking takes effect at once.
 //
 // The group key, the group signing seed and the entry part are never returned.
 // The recovery text (KitText) is the only printable secret, and only until the kit is checked.

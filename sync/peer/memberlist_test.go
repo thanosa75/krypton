@@ -558,6 +558,7 @@ var invalidListForms = []struct {
 	{"addition-for-another-person", false},
 	{"two-additions-for-one-device", false},
 	{"update-with-an-old-counter", false},
+	{"removal-signed-by-a-member", true},
 }
 
 // listKindOf returns the kind of the object that an input names.
@@ -570,6 +571,8 @@ func listKindOf(t testing.TB, name string) ObjectKind {
 		return ObjectBase
 	case "addition", "first_addition", "second_addition":
 		return ObjectAddition
+	case "payload":
+		return ObjectRemovalNotice
 	case "held_update", "next_update":
 		return ObjectUpdate
 	}
@@ -591,7 +594,19 @@ func checkInvalidCase(t *testing.T, c listCase, closes bool) {
 		next     []*signedObject
 	)
 	for _, in := range c.Inputs {
-		o, err := parseObject(listKindOf(t, in.Name), in.data(t))
+		if in.Name == "own_device" {
+			continue // a device of the case, not an object of the member list
+		}
+		data := in.data(t)
+		if in.Name == "payload" {
+			// A payload of a removal notice is the signed notice, then the count of links and the links (G-19).
+			// The merge takes the signed notice; the links belong to the session.
+			if len(data) < signedRemovalLength {
+				t.Fatalf("payload has %d bytes, want at least %d", len(data), signedRemovalLength)
+			}
+			data = data[:signedRemovalLength]
+		}
+		o, err := parseObject(listKindOf(t, in.Name), data)
 		check(t, err)
 		switch {
 		case o.kind == ObjectLink:
@@ -640,7 +655,7 @@ func checkInvalidCase(t *testing.T, c listCase, closes bool) {
 	}
 }
 
-// TestInvalidListVectors runs the 17 invalid cases of the member list of groups.json. Each case
+// TestInvalidListVectors runs the 18 invalid cases of the member list of groups.json. Each case
 // gives the code of its rule as an error when the rule closes, and as a Refusal otherwise, as
 // section 14 sets (M-1 to M-8). A missing case fails the test.
 func TestInvalidListVectors(t *testing.T) {
@@ -764,7 +779,8 @@ func TestAnyOrderGivesOneList(t *testing.T) {
 // version 3 of which one removes the phone and the other adds a watch that only it lists, and
 // these additions: an effective one, a second one for the same device with other content, one by
 // an unknown signer, one by the removed phone, one for another person, and one by the watch.
-// It also has updates of the phone with the same counter, and records under two key numbers.
+// It also has updates of the phone with the same counter, records under two key numbers, and a removal
+// notice of the phone under version 3, which only b removes.
 func orderObjects(t testing.TB, f *listFixture) []*signedObject {
 	t.Helper()
 	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
@@ -812,6 +828,7 @@ func orderObjects(t testing.TB, f *listFixture) []*signedObject {
 		f.record(t, f.admin, 1, 2, pattern(0x98, networkKeyLength), []uint16{1}, addrs2),
 		f.record(t, f.phone, 1, 1, pattern(0x99, networkKeyLength), []uint16{4}, addrs),
 		f.record(t, f.phone, 2, 1, pattern(0x9a, networkKeyLength), []uint16{4}, addrs),
+		sealNotice(t, f.groupKey, f.noticeBody(3, f.phone.entry.id, 3)),
 	}
 }
 
@@ -1014,6 +1031,195 @@ func TestKeptAsideIsCapped(t *testing.T) {
 	}
 	if bad != maxKeptAside {
 		t.Errorf("%d kept objects refused as BAD_SIGNATURE once the signer is in a base, want %d", bad, maxKeptAside)
+	}
+}
+
+// noticeBody returns the body of a removal notice of the device under the link of the fixture, for
+// the base of the version and the last record number of the device (section 3.5).
+func (f *listFixture) noticeBody(baseVersion uint64, dev DeviceID, lastRecord uint64) removalBody {
+	return removalBody{group: f.group, link: f.linkDigest, baseVersion: baseVersion, device: dev, lastRecord: lastRecord}
+}
+
+// sealNotice signs the removal notice with the key and parses the signed object.
+func sealNotice(t testing.TB, key *mldsa.PrivateKey, n removalBody) *signedObject {
+	t.Helper()
+	o, err := seal(ObjectRemovalNotice, key, encodeRemoval(n))
+	check(t, err)
+	return o
+}
+
+// removingPhone returns the base of the version that lists the admin alone and removes the phone.
+func (f *listFixture) removingPhone(t testing.TB, version uint64) *signedObject {
+	t.Helper()
+	b := f.baseOf(version, 1, f.admin.entry)
+	b.removed = []removedDevice{{id: f.phone.entry.id, person: f.person2, recordSigning: f.phone.entry.recordSigning, lastRecord: 3}}
+	return f.sealBase(t, b)
+}
+
+// refusalsOfKind returns the refusals of one kind of object.
+func refusalsOfKind(refusals []Refusal, kind ObjectKind) []Refusal {
+	var out []Refusal
+	for _, r := range refusals {
+		if r.Kind == kind {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestRemovalNoticeOfAnotherLinkIsStale: a notice that names another link is STALE_LINK and is not kept (M-15).
+func TestRemovalNoticeOfAnotherLinkIsStale(t *testing.T) {
+	f := fixtures(t)
+	s1 := mergeAll(t, f.state(), []*signedObject{f.removingPhone(t, 2)})
+	n := f.noticeBody(2, f.phone.entry.id, 3)
+	n.link[0] ^= 0xff
+	notice := sealNotice(t, f.groupKey, n)
+	next, refusals, err := s1.merge([]*signedObject{notice})
+	check(t, err)
+	want := []Refusal{{Code: StaleLink, Kind: ObjectRemovalNotice, Digest: notice.digest}}
+	if !slices.Equal(refusals, want) {
+		t.Errorf("refusals = %v, want %v", refusals, want)
+	}
+	if slices.Contains(next.changes, notice) {
+		t.Error("a notice of another link is kept")
+	}
+}
+
+// TestRemovalNoticeOfAnotherGroupIsWrongGroup: a notice of another group refuses the whole call with WRONG_GROUP (M-15).
+func TestRemovalNoticeOfAnotherGroupIsWrongGroup(t *testing.T) {
+	f := fixtures(t)
+	n := f.noticeBody(2, f.phone.entry.id, 3)
+	n.group[0] ^= 0xff
+	_, _, err := f.state().merge([]*signedObject{sealNotice(t, f.groupKey, n)})
+	wantRefusal(t, err, WrongGroup)
+}
+
+// TestRemovalNoticeNeedsTheGroupKey: a notice signed with a device key is BAD_SIGNATURE, an error that leaves
+// nothing applied, whether the signer is a member or the removed device itself (M-15, M-8).
+func TestRemovalNoticeNeedsTheGroupKey(t *testing.T) {
+	f := fixtures(t)
+	s1 := mergeAll(t, f.state(), []*signedObject{f.removingPhone(t, 2)})
+	signers := []struct {
+		name string
+		key  *mldsa.PrivateKey
+	}{
+		{"admin record key", f.admin.record},
+		{"admin transport key", f.admin.transport},
+		{"removed phone transport key", f.phone.transport},
+	}
+	for _, s := range signers {
+		t.Run(s.name, func(t *testing.T) {
+			bad := sealNotice(t, s.key, f.noticeBody(2, f.phone.entry.id, 3))
+			next, _, err := s1.merge([]*signedObject{bad})
+			wantRefusal(t, err, BadSignature)
+			if next != nil {
+				t.Error("a refused merge returned a state")
+			}
+		})
+	}
+}
+
+// TestRemovalNoticeWaitsForItsRemoval: a notice of a device that the base in force still lists is kept
+// aside without a code. Once a base removes the device, the notice is in force and the device is gone (M-15).
+func TestRemovalNoticeWaitsForItsRemoval(t *testing.T) {
+	f := fixtures(t)
+	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+	notice := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 3))
+	s1, refusals, err := f.state().merge([]*signedObject{v1, notice})
+	check(t, err)
+	if got := refusalsOfKind(refusals, ObjectRemovalNotice); len(got) != 0 {
+		t.Errorf("refusals of the notice = %v, want none", got)
+	}
+	if !slices.Contains(s1.changes, notice) {
+		t.Fatal("the notice of a device that is still listed is not kept")
+	}
+	s2, refusals, err := s1.merge([]*signedObject{f.removingPhone(t, 2)})
+	check(t, err)
+	if got := refusalsOfKind(refusals, ObjectRemovalNotice); len(got) != 0 {
+		t.Errorf("refusals of the notice = %v, want none", got)
+	}
+	if !slices.Contains(s2.changes, notice) {
+		t.Error("the notice is not kept once its device is removed")
+	}
+	if len(s2.list.Devices) != 1 {
+		t.Errorf("%d devices, want 1", len(s2.list.Devices))
+	}
+}
+
+// TestRemovalNoticeOfTheHighestBaseWins: two notices of one device, under the bases of versions 2 and 3, keep
+// the one of version 3, and the other is OLDER_VERSION (M-15).
+func TestRemovalNoticeOfTheHighestBaseWins(t *testing.T) {
+	f := fixtures(t)
+	old := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 3))
+	high := sealNotice(t, f.groupKey, f.noticeBody(3, f.phone.entry.id, 3))
+	next, refusals, err := f.state().merge([]*signedObject{f.removingPhone(t, 2), f.removingPhone(t, 3), old, high})
+	check(t, err)
+	want := []Refusal{{Code: OlderVersion, Kind: ObjectRemovalNotice, Digest: old.digest}}
+	if got := refusalsOfKind(refusals, ObjectRemovalNotice); !slices.Equal(got, want) {
+		t.Errorf("refusals of the notices = %v, want %v", got, want)
+	}
+	if !slices.Contains(next.changes, high) || slices.Contains(next.changes, old) {
+		t.Error("the notice of the highest base version is not the one kept")
+	}
+}
+
+// TestRemovalNoticeOfTheLowerDigestWins: two notices of one device under one base version keep the lower
+// digest in both orders, and the other is SAME_VERSION_LOST (M-15).
+func TestRemovalNoticeOfTheLowerDigestWins(t *testing.T) {
+	f := fixtures(t)
+	a := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 3))
+	b := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 4))
+	winner, loser := a, b
+	if bytes.Compare(a.digest[:], b.digest[:]) > 0 {
+		winner, loser = b, a
+	}
+	want := []Refusal{{Code: SameVersionLost, Kind: ObjectRemovalNotice, Digest: loser.digest}}
+	base := f.removingPhone(t, 2)
+	for _, order := range [][]*signedObject{{base, a, b}, {base, b, a}} {
+		next, refusals, err := f.state().merge(order)
+		check(t, err)
+		if got := refusalsOfKind(refusals, ObjectRemovalNotice); !slices.Equal(got, want) {
+			t.Errorf("refusals of the notices = %v, want %v", got, want)
+		}
+		if !slices.Contains(next.changes, winner) || slices.Contains(next.changes, loser) {
+			t.Error("the notice with the lower digest is not the one kept")
+		}
+	}
+}
+
+// TestRemovalNoticesStayWithinTheCap: 257 notices of devices that no base removes keep the 256 lowest digests,
+// in any split of the calls, and refuse none (M-9, M-10).
+func TestRemovalNoticesStayWithinTheCap(t *testing.T) {
+	f := fixtures(t)
+	var notices []*signedObject
+	for i := 0; i < maxKeptAside+1; i++ {
+		id := fillerDevice(uint32(5000+i), f.person1).id
+		notices = append(notices, sealNotice(t, f.groupKey, f.noticeBody(1, id, 1)))
+	}
+	sorted := slices.Clone(notices)
+	slices.SortFunc(sorted, byDigest)
+	base := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+
+	rng := rand.New(rand.NewPCG(7, 8)) // #nosec G404 -- fixed seed, a test needs repeatable orders
+	for i := 0; i < 5; i++ {
+		order := append([]*signedObject{base}, notices...)
+		rng.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] }) // #nosec G404 -- fixed seed, a test needs repeatable orders
+		cut := rng.IntN(len(order))
+		s, first, err := f.state().merge(order[:cut])
+		check(t, err)
+		next, second, err := s.merge(order[cut:])
+		check(t, err)
+		if got := refusalsOfKind(append(first, second...), ObjectRemovalNotice); len(got) != 0 {
+			t.Fatalf("order %d: notices refused %v, want none", i, got)
+		}
+		if len(next.changes) != maxKeptAside {
+			t.Fatalf("order %d: %d changes kept, want %d", i, len(next.changes), maxKeptAside)
+		}
+		for k, o := range next.changes {
+			if o.digest != sorted[k].digest {
+				t.Fatalf("order %d: kept change %d is not among the lowest digests", i, k)
+			}
+		}
 	}
 }
 

@@ -2,8 +2,8 @@ package peer
 
 // Inputs: the group identifier and the digest of the link of the group, the parsed
 // link (groupLink, from parseLink), the state held from earlier calls, and the signed
-// objects that arrived in this call: bases, additions, device updates, confirmations
-// and device records (signedObject, from parseObject). Outputs: a new listState, the refusals of
+// objects that arrived in this call: bases, additions, device updates, confirmations,
+// removal notices and device records (signedObject, from parseObject). Outputs: a new listState, the refusals of
 // the objects that have one, as Refusal values in ascending (kind, digest) order, and
 // an error when the call is refused as a whole; an error means that nothing was
 // applied. The member list is a MemberList of deep copies. Calls: signedObject.verify
@@ -44,6 +44,11 @@ package peer
 //        one of a device not in the list is kept aside as UnknownSigner, and a bad signature is
 //        BadSignature. The winner's base version is Device.ConfirmedVersion, 0 when there is none.
 //        A confirmation never changes the base or the chain.
+//   M-15 A removal notice is signed with the group signing key of its link and names a device
+//        that the base in force removes; one of another link is StaleLink, a bad signature is
+//        BadSignature, and one that names a device the base does not remove is kept aside without
+//        a code. Per removed device the highest base version wins, then the lower digest; the losers
+//        are OlderVersion or SameVersionLost. A notice is kept in the changes and never changes the list.
 
 import (
 	"bytes"
@@ -189,6 +194,7 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	updates, asideUpdates := m.judgeUpdates(pool, devices)
 	records, asideRecords := m.judgeRecords(pool, devices, keyNumber)
 	confirmations, asideConfirmations := m.judgeConfirmations(pool, devices, removed)
+	removals, asideRemovals := m.judgeRemovals(pool, removed)
 
 	var kept []*signedObject
 	kept = append(kept, additions...)
@@ -201,11 +207,13 @@ func (s *listState) merge(objects []*signedObject) (*listState, []Refusal, error
 	for _, o := range confirmations {
 		kept = append(kept, o)
 	}
+	kept = append(kept, removals...)
 	kept = append(kept, keepLowest(m.unknown)...)
 	kept = append(kept, keepLowest(m.noEffect)...)
 	kept = append(kept, keepLowest(asideUpdates)...)
 	kept = append(kept, keepLowest(asideRecords)...)
 	kept = append(kept, keepLowest(asideConfirmations)...)
+	kept = append(kept, keepLowest(asideRemovals)...)
 	slices.SortFunc(kept, byKindDigest)
 
 	survivors := kept
@@ -254,7 +262,7 @@ func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
 			return nil, invalid("object is nil")
 		}
 		switch o.kind {
-		case ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
+		case ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectRemovalNotice, ObjectDeviceRecord:
 		case ObjectLink:
 			return nil, invalid("a link is not merged into the member list")
 		default:
@@ -272,6 +280,9 @@ func (m *mergeRun) collect(objects []*signedObject) ([]*signedObject, error) {
 		}
 		if o.kind == ObjectConfirmation && o.confirmation.group != s.group {
 			return nil, &Error{Code: WrongGroup, Err: errors.New("confirmation of another group")}
+		}
+		if o.kind == ObjectRemovalNotice && o.removal.group != s.group {
+			return nil, &Error{Code: WrongGroup, Err: errors.New("removal notice of another group")}
 		}
 		pool = append(pool, o)
 	}
@@ -611,6 +622,60 @@ func (m *mergeRun) judgeConfirmations(pool []*signedObject, devices []deviceEntr
 		}
 	}
 	return winners, aside
+}
+
+// judgeRemovals keeps the winning removal notice of each removed device (M-15): the highest
+// base version, then the lower digest. A notice of another link is StaleLink, and a bad
+// signature is BadSignature. A notice that names a device the base does not remove is kept
+// aside without a code. The result changes neither the list nor the base.
+func (m *mergeRun) judgeRemovals(pool []*signedObject, removed []removedDevice) ([]*signedObject, []*signedObject) {
+	var aside, verified []*signedObject
+	for _, o := range pool {
+		if o.kind != ObjectRemovalNotice {
+			continue
+		}
+		if o.removal.link != m.s.linkDigest {
+			m.codes[o] = StaleLink
+			continue
+		}
+		if err := o.verify(m.s.link.groupSigning); err != nil {
+			m.badSignature(o, err)
+			continue
+		}
+		if !isRemoved(removed, o.removal.device) {
+			aside = append(aside, o)
+			continue
+		}
+		verified = append(verified, o)
+	}
+	slices.SortFunc(verified, func(a, b *signedObject) int {
+		if c := bytes.Compare(a.removal.device[:], b.removal.device[:]); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.removal.baseVersion, a.removal.baseVersion); c != 0 {
+			return c
+		}
+		return byDigest(a, b)
+	})
+	winners := map[DeviceID]*signedObject{}
+	for _, o := range verified {
+		w, ok := winners[o.removal.device]
+		switch {
+		case !ok:
+			winners[o.removal.device] = o
+		case w.digest == o.digest:
+			// The same notice with another signature: dropped without a code.
+		case w.removal.baseVersion == o.removal.baseVersion:
+			m.codes[o] = SameVersionLost
+		default:
+			m.codes[o] = OlderVersion
+		}
+	}
+	out := make([]*signedObject, 0, len(winners))
+	for _, o := range winners {
+		out = append(out, o)
+	}
+	return out, aside
 }
 
 // keepLowest returns at most maxKeptAside objects, the lowest by digest (M-9).

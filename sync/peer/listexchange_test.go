@@ -485,13 +485,16 @@ func TestListPartChecks(t *testing.T) {
 		{name: "more bytes than the total", bad: true, parts: [][]byte{
 			listPartPayload(ObjectConfirmation, 4, 0, data(5)),
 		}},
-		{name: "removal notice at its exact size is dropped", parts: [][]byte{
-			listPartPayload(kindRemovalNotice, removalNoticeSigned, 0, data(removalNoticeSigned)),
+		{name: "removal notice over its size", bad: true, parts: [][]byte{
+			listPartPayload(ObjectRemovalNotice, signedRemovalLength+1, 0, data(signedRemovalLength+1)),
+		}},
+		{name: "leave notice at its exact size is dropped", parts: [][]byte{
+			listPartPayload(kindLeaveNotice, leaveNoticeSigned, 0, data(leaveNoticeSigned)),
 		}},
 		{name: "list beyond the announced limit", setup: func(a *listAssembler) { a.announced = maxListBytes - 1000 },
 			parts: [][]byte{listPartPayload(ObjectBase, 1001, 0, nil)}, bad: true},
 		{name: "list at the announced limit", setup: func(a *listAssembler) { a.announced = maxListBytes - 1 },
-			parts: [][]byte{listPartPayload(kindRemovalNotice, 1, 0, data(1))}},
+			parts: [][]byte{listPartPayload(kindLeaveNotice, 1, 0, data(1))}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

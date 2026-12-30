@@ -40,12 +40,13 @@ type ObjectKind uint8
 
 // The kinds of the signed objects of the member list.
 const (
-	ObjectLink         ObjectKind = 1
-	ObjectBase         ObjectKind = 2
-	ObjectAddition     ObjectKind = 3
-	ObjectUpdate       ObjectKind = 4
-	ObjectConfirmation ObjectKind = 5
-	ObjectDeviceRecord ObjectKind = 128
+	ObjectLink          ObjectKind = 1
+	ObjectBase          ObjectKind = 2
+	ObjectAddition      ObjectKind = 3
+	ObjectUpdate        ObjectKind = 4
+	ObjectConfirmation  ObjectKind = 5
+	ObjectRemovalNotice ObjectKind = 6
+	ObjectDeviceRecord  ObjectKind = 128
 )
 
 // String returns the name of the kind, or "invalid" for a kind that is not known.
@@ -61,6 +62,8 @@ func (k ObjectKind) String() string {
 		return "update"
 	case ObjectConfirmation:
 		return "confirmation"
+	case ObjectRemovalNotice:
+		return "removal notice"
 	case ObjectDeviceRecord:
 		return "device record"
 	default:
@@ -81,6 +84,8 @@ func kindLabel(kind ObjectKind) string {
 		return labelSignUpdate
 	case ObjectConfirmation:
 		return labelSignConfirmation
+	case ObjectRemovalNotice:
+		return labelSignRemoval
 	case ObjectDeviceRecord:
 		return labelDeviceRecord
 	default:
@@ -99,6 +104,8 @@ func kindLimit(kind ObjectKind) int {
 		return maxUpdateSigned
 	case ObjectConfirmation:
 		return signedConfirmationLength
+	case ObjectRemovalNotice:
+		return signedRemovalLength
 	case ObjectDeviceRecord:
 		return maxRecordSigned
 	default:
@@ -534,6 +541,36 @@ func parseConfirmation(body []byte) (*confirmationBody, error) {
 	return &c, nil
 }
 
+// removalBody is the removal notice of a device (section 3.5): the group signing key
+// of the link names the device that is removed, after the base version in which it
+// was removed. The last record number tells which of the device's records it cuts off.
+type removalBody struct {
+	group       [identifierLength]byte
+	link        [identifierLength]byte
+	baseVersion uint64
+	device      DeviceID
+	lastRecord  uint64
+}
+
+// parseRemoval decodes the body of a removal notice. The body has exactly
+// removalBodyLength bytes. A base version of 0 is MALFORMED_OBJECT, because the
+// versions start from 1.
+func parseRemoval(body []byte) (*removalBody, error) {
+	r := &reader{b: body}
+	r.format()
+	var n removalBody
+	copy(n.group[:], r.take("group identifier", identifierLength))
+	copy(n.link[:], r.take("link digest", identifierLength))
+	n.baseVersion = r.u64("base version")
+	copy(n.device[:], r.take("device identifier", identifierLength))
+	n.lastRecord = r.u64("last record number")
+	r.require(n.baseVersion >= 1, "base version starts from 1")
+	if err := r.finish(); err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
 // parseRecord decodes the body of a device record. The length must be exactly the
 // fixed part and the addresses that the count gives. A count above maxRecordAddresses
 // is LIMIT_EXCEEDED. The key number and the sequence number start from 1. The three
@@ -630,6 +667,7 @@ type signedObject struct {
 	addition     *additionBody
 	update       *updateBody
 	confirmation *confirmationBody
+	removal      *removalBody
 	record       *recordBody
 
 	checked map[string]error
@@ -643,7 +681,7 @@ type signedObject struct {
 // share memory with raw.
 func parseObject(kind ObjectKind, raw []byte) (*signedObject, error) {
 	switch kind {
-	case ObjectLink, ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
+	case ObjectLink, ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectRemovalNotice, ObjectDeviceRecord:
 	default:
 		return nil, invalid("object kind %d is not known", kind)
 	}
@@ -673,6 +711,8 @@ func parseObject(kind ObjectKind, raw []byte) (*signedObject, error) {
 		o.update, err = parseUpdate(o.body)
 	case ObjectConfirmation:
 		o.confirmation, err = parseConfirmation(o.body)
+	case ObjectRemovalNotice:
+		o.removal, err = parseRemoval(o.body)
 	case ObjectDeviceRecord:
 		o.record, err = parseRecord(o.body)
 	}

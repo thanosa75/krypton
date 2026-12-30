@@ -550,7 +550,7 @@ Check against a related requirement:
 Checks against related stories:
 
 - **KR-034.** A joining code expires after 10 minutes (N-09, N-10, N-23).
-- **KR-038 criterion 2.** The notice to a removed device holds only while the informed device keeps the old session part (N-25, N-26). Section 9 states this limit.
+- **KR-038 criterion 2.** The notice to a removed device holds only while the informed device keeps the old session part (N-25, N-26). Section 9 states this limit. The notice travels in a session, as PEER_SPEC.md section 3.6 sets out, and that part is built under KR-038. The `REMOVAL` exchange of introductions (N-25) is not built, so a removed device that has no session gets no notice.
 - **KR-043.** Sessions through a relay are sealed (N-19). The tests use loopback relays only (N-51). The traffic limit of N-47 belongs to KR-044.
 - **KR-044.** Naming, limits and waits: N-45 to N-49. The count of at most 20 attempts in an hour is set by N-46.
 - **KR-046.** Devices meet in the same region within 60 s (N-31 to N-35, N-44). The replacement regions follow N-30 and vector 24.

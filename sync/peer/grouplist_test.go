@@ -4,7 +4,7 @@ package peer
 // memberlist_test.go, and the signed objects that these tests make with fixed seeds. Outputs:
 // pass or fail of each test. Calls: Apply, Members, LoadGroup, SignedBase, decodeChanges and
 // encodeChanges. Nothing here uses the network, no test sleeps, and no test runs in parallel.
-// The obligations L-1 to L-8 of grouplist.go are named in the comment of each test.
+// The obligations L-1 to L-11 of grouplist.go are named in the comment of each test.
 
 import (
 	"bytes"
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -512,6 +513,7 @@ func FuzzDecodeChanges(f *testing.F) {
 	f.Add(encodedChanges(f))
 	f.Add(encodedChanges(f, fx.addition(f, fx.admin, fx.phone.entry)))
 	f.Add(encodedChanges(f, fx.update(f, fx.admin, 1, richNetworkKey(), 1)))
+	f.Add(encodedChanges(f, sealNotice(f, fx.groupKey, fx.noticeBody(1, fx.phone.entry.id, 1))))
 	f.Add([]byte{})
 	f.Add([]byte{changesFormat, byte(ObjectUpdate), 0, 0, 0, 1, 0xff})
 
@@ -688,6 +690,91 @@ func stateInForce(g *Group) *listState {
 	g.list.mu.Lock()
 	defer g.list.mu.Unlock()
 	return g.list.state
+}
+
+// TestStoredChangesLimitCoversRemovals checks L-8 and M-15: the largest stored changes item has room for
+// maxRemoved+maxKeptAside removal notices of the largest size, beside the other kinds of change.
+func TestStoredChangesLimitCoversRemovals(t *testing.T) {
+	removals := (maxRemoved + maxKeptAside) * (changeHeadLength + signedRemovalLength)
+	if maxStoredChanges < 1+removals {
+		t.Fatalf("maxStoredChanges is %d, want at least %d for the removal notices", maxStoredChanges, 1+removals)
+	}
+}
+
+// holdsChange reports whether the state keeps a change with the kind and bytes of o.
+func holdsChange(s *listState, o *signedObject) bool {
+	return slices.ContainsFunc(s.changes, func(c *signedObject) bool { return c.kind == o.kind && bytes.Equal(c.raw, o.raw) })
+}
+
+// TestRemovalNoticeIsStoredAndLoaded checks L-5 and L-8: a removal notice that a new base makes effective is
+// written with the changes in one Replace, and LoadGroup reads it back with the same member list.
+func TestRemovalNoticeIsStoredAndLoaded(t *testing.T) {
+	store, g, f := scenarioWith(t)
+	mustApply(t, g, asObject(f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry))))
+	notice := sealNotice(t, f.groupKey, f.noticeBody(3, f.phone.entry.id, 3))
+	mustApply(t, g, asObject(f.removingPhone(t, 3)), asObject(notice))
+	if !holdsChange(stateInForce(g), notice) {
+		t.Fatal("the removal notice is not kept after Apply")
+	}
+	if got := len(g.Members().Devices); got != 1 {
+		t.Fatalf("the list has %d devices, want 1", got)
+	}
+
+	loaded, err := LoadGroup(t.Context(), store)
+	check(t, err)
+	if !holdsChange(stateInForce(loaded), notice) {
+		t.Fatal("LoadGroup does not read the removal notice")
+	}
+	if !reflect.DeepEqual(loaded.Members(), g.Members()) {
+		t.Fatal("LoadGroup gives another member list than Apply held")
+	}
+}
+
+// TestRemovalNoticeChangesListDigest checks L-10: a kept removal notice is part of the list digest (G-48).
+func TestRemovalNoticeChangesListDigest(t *testing.T) {
+	_, g, f := scenarioWith(t)
+	before := stateInForce(g).digest()
+	mustApply(t, g, asObject(sealNotice(t, f.groupKey, f.noticeBody(1, f.phone.entry.id, 1))))
+	if stateInForce(g).digest() == before {
+		t.Fatal("a removal notice did not change the list digest")
+	}
+}
+
+// TestWatcherIsCalledOncePerChange checks L-11: a watcher is called once with the state that a write makes
+// in force, and not again for a repeated object or for a write that fails.
+func TestWatcherIsCalledOncePerChange(t *testing.T) {
+	store, g, f := scenarioWith(t)
+	var calls []*listState
+	key := &Session{}
+	g.list.watchMu.Lock()
+	g.list.watchers = map[*Session]func(*listState){
+		key: func(s *listState) { calls = append(calls, s) },
+	}
+	g.list.watchMu.Unlock()
+
+	laptop, err := newListDevice("Laptop 2", f.person1, 0x31)
+	check(t, err)
+	add := asObject(f.addition(t, f.admin, laptop.entry))
+	mustApply(t, g, add)
+	if len(calls) != 1 || calls[0] != stateInForce(g) {
+		t.Fatalf("after a change the watcher was called %d times, want once with the state in force", len(calls))
+	}
+
+	mustApply(t, g, add)
+	if len(calls) != 1 {
+		t.Fatalf("after a repeated object the watcher was called %d times, want 1", len(calls))
+	}
+
+	tablet, err := newListDevice("Tablet", f.person1, 0x33)
+	check(t, err)
+	store.replErr = errors.New("disk full")
+	if _, err := g.Apply(t.Context(), []SignedObject{asObject(f.addition(t, f.admin, tablet.entry))}); err == nil {
+		t.Fatal("a failed write gave no error")
+	}
+	store.replErr = nil
+	if len(calls) != 1 {
+		t.Fatalf("after a failed write the watcher was called %d times, want 1", len(calls))
+	}
 }
 
 // TestListStateDigest checks L-10: the list digest of the state in force covers the link, the base
