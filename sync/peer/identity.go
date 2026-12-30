@@ -1,8 +1,9 @@
 package peer
 
 // Inputs: a Store of one group, the group key number (0 while a device is still
-// joining, N-15), the random source (crypto/rand.Reader in Create), the message
-// that SignRecord signs, and the session part that StoreSessionPart stores.
+// joining, N-15, and the new number in NewNetworkKey), the random source
+// (crypto/rand.Reader in Create and NewNetworkKey), the message that SignRecord
+// signs, and the session part that StoreSessionPart stores.
 // Outputs: the device identifier (P-03), copies of the public halves, the
 // ML-DSA-65 record signature, and the errors with codes of error.go. Calls: the
 // store, through readItem and putItems in store.go; crypto/mldsa, crypto/hpke,
@@ -142,6 +143,50 @@ func identityItems(keyNumber uint32, seeds [][]byte, public map[Key][]byte) []It
 		items = append(items, Item{Name: nameOf(key, true, keyNumber), Availability: Public, value: bytes.Clone(public[key])})
 	}
 	return items
+}
+
+// NewNetworkKey gives the device a new network key under keyNumber and stores its
+// secret and its public half in one Put. It returns a new Identity with the same
+// device identifier and the same other public keys; the receiver is not changed
+// and stays usable, so that a node with the old key can keep running. keyNumber 0
+// gives CodeInvalidArgument. Items of that number that already exist give CodeKeyExists,
+// and then nothing is stored. The method does not announce the key to other
+// devices (KR-039), and it makes no session part and no group key for the number:
+// a session under the new number needs its session part in the store first.
+func (i *Identity) NewNetworkKey(ctx context.Context, keyNumber uint32) (*Identity, error) {
+	return i.newNetworkKey(ctx, keyNumber, rand.Reader)
+}
+
+// newNetworkKey is NewNetworkKey with the random source as a parameter, so that tests can make it fail.
+func (i *Identity) newNetworkKey(ctx context.Context, keyNumber uint32, random io.Reader) (*Identity, error) {
+	if i == nil || i.store == nil {
+		return nil, &Error{Code: CodeInvalidArgument, Err: errNotCreated}
+	}
+	if keyNumber == 0 {
+		return nil, &Error{Code: CodeInvalidArgument, Err: errors.New("key number 0 is not a group key number")}
+	}
+	seed := make([]byte, seedLength)
+	defer clear(seed)
+	if _, err := io.ReadFull(random, seed); err != nil {
+		return nil, &Error{Code: CodeKeyGeneration, Err: fmt.Errorf("random seed: %w", err)}
+	}
+	pub, err := publicHalf(KeyNetwork, seed)
+	if err != nil {
+		return nil, &Error{Code: CodeKeyGeneration, Err: fmt.Errorf("public half of %s: %w", string(KeyNetwork), err)}
+	}
+	items := []Item{
+		{Name: nameOf(KeyNetwork, false, keyNumber), Availability: secretAvailability(KeyNetwork), value: seed},
+		{Name: nameOf(KeyNetwork, true, keyNumber), Availability: Public, value: pub},
+	}
+	if err := putItems(ctx, i.store, items); err != nil {
+		return nil, err
+	}
+	public := make(map[Key][]byte, len(i.public))
+	for key, value := range i.public {
+		public[key] = bytes.Clone(value)
+	}
+	public[KeyNetwork] = pub
+	return newIdentity(i.store, keyNumber, public), nil
 }
 
 // Load reads the identity of the group from the store and checks that each

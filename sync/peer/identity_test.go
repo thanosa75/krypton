@@ -799,6 +799,16 @@ func TestSecretsDoNotAppear(t *testing.T) {
 	zeroErr := id.StoreSessionPart(ctx, 0, marker)
 	texts = append(texts, renderAll(zeroErr))
 
+	netStore := newMemoryStore()
+	netID, err := create(ctx, netStore, 1, markerReader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	netStore.putErr = fmt.Errorf("the disk refused %s", secretMarker)
+	_, netErr := netID.newNetworkKey(ctx, 2, markerReader())
+	texts = append(texts, renderAll(netErr), renderAll(netID))
+	texts = append(texts, netStore.formatted...)
+
 	// The caller's logs: the identity, its value, the errors, and the items in both handlers.
 	slog.SetDefault(textLogger)
 	slog.Info("identity", "id", id, "value", *id, "err", createErr, "load", loadErr, "mismatch", mismatchErr)
@@ -894,6 +904,22 @@ func TestBuffersOverwritten(t *testing.T) {
 		t.Fatalf("load with a short secret: %v", err)
 	}
 	check("load with wrong length", short)
+
+	if _, err := id.newNetworkKey(ctx, 2, markerReader()); err != nil {
+		t.Fatal(err)
+	}
+	check("new network key", store)
+
+	failingNet := newMemoryStore()
+	failingNetID, err := create(ctx, failingNet, 1, markerReader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	failingNet.putErr = errors.New("disk full")
+	if _, err := failingNetID.newNetworkKey(ctx, 2, markerReader()); codeOf(err) != CodeStoreFailed {
+		t.Fatalf("new network key with a failing Put: %v, want %s", err, CodeStoreFailed)
+	}
+	check("new network key with failing put", failingNet)
 
 	if _, err := id.SignRecord(ctx, []byte("record")); err != nil {
 		t.Fatal(err)
@@ -1073,6 +1099,194 @@ func TestZeroAndNilArguments(t *testing.T) {
 	pubCopy[0] ^= 0xff
 	if bytes.Equal(pubCopy, loaded.PublicKey(KeyNetwork)) {
 		t.Error("PublicKey returns the slice of the identity")
+	}
+}
+
+// TestNewNetworkKey checks NewNetworkKey: the new network key differs from the old one and from
+// the device identifier, the other public keys do not change, the receiver keeps its old key, and
+// Load finds the old key under the old number and the new key under the new number.
+func TestNewNetworkKey(t *testing.T) {
+	ctx := t.Context()
+	store := newMemoryStore()
+	old, err := Create(ctx, store, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldNet := old.PublicKey(KeyNetwork)
+	puts := store.putCount()
+
+	neu, err := old.NewNetworkKey(ctx, 2)
+	if err != nil {
+		t.Fatalf("NewNetworkKey: %v", err)
+	}
+	if got := store.putCount() - puts; got != 1 {
+		t.Errorf("NewNetworkKey called Put %d times, want 1", got)
+	}
+	newNet := neu.PublicKey(KeyNetwork)
+	id := neu.DeviceID()
+	if bytes.Equal(newNet, oldNet) {
+		t.Error("the new network key equals the old one")
+	}
+	if bytes.Equal(newNet, id[:]) || bytes.Equal(oldNet, id[:]) {
+		t.Error("a network key equals the device identifier")
+	}
+	if neu.DeviceID() != old.DeviceID() {
+		t.Error("the new identity has another device identifier")
+	}
+	for _, key := range identityKeys {
+		if key != KeyNetwork && !bytes.Equal(neu.PublicKey(key), old.PublicKey(key)) {
+			t.Errorf("public half of %s changed", key)
+		}
+	}
+
+	// The receiver is unchanged: its key and its secret still work.
+	if !bytes.Equal(old.PublicKey(KeyNetwork), oldNet) {
+		t.Error("the receiver changed its network key")
+	}
+	seed, err := old.networkKey(ctx)
+	if err != nil {
+		t.Fatalf("receiver networkKey after NewNetworkKey: %v", err)
+	}
+	derived, err := publicHalf(KeyNetwork, seed)
+	clear(seed)
+	if err != nil || !bytes.Equal(derived, oldNet) {
+		t.Error("the receiver no longer reads its old network seed")
+	}
+
+	avail := store.availabilities()
+	if got := avail[nameOf(KeyNetwork, false, 2)]; got != WhileLocked {
+		t.Errorf("new network secret has availability %v, want %v", got, WhileLocked)
+	}
+	if got := avail[nameOf(KeyNetwork, true, 2)]; got != Public {
+		t.Errorf("new network public half has availability %v, want %v", got, Public)
+	}
+
+	loadedOld, err := Load(ctx, store, 1)
+	if err != nil {
+		t.Fatalf("Load old number: %v", err)
+	}
+	if !bytes.Equal(loadedOld.PublicKey(KeyNetwork), oldNet) {
+		t.Error("Load of the old number returns another network key")
+	}
+	loadedNew, err := Load(ctx, store, 2)
+	if err != nil {
+		t.Fatalf("Load new number: %v", err)
+	}
+	if !bytes.Equal(loadedNew.PublicKey(KeyNetwork), newNet) {
+		t.Error("Load of the new number returns another network key")
+	}
+}
+
+// TestNewNetworkKeyTwoGroups checks that two groups on one device get different network keys,
+// also after each of them gives itself a key under the same new number.
+func TestNewNetworkKeyTwoGroups(t *testing.T) {
+	ctx := t.Context()
+	a, err := Create(ctx, newMemoryStore(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Create(ctx, newMemoryStore(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, err := a.NewNetworkKey(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := b.NewNetworkKey(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []*Identity{a, a2, b, b2}
+	for i := range ids {
+		for j := i + 1; j < len(ids); j++ {
+			if bytes.Equal(ids[i].PublicKey(KeyNetwork), ids[j].PublicKey(KeyNetwork)) {
+				t.Errorf("network keys %d and %d are equal", i, j)
+			}
+		}
+	}
+}
+
+// TestNewNetworkKeyErrors checks the refusals of NewNetworkKey: each gives its code, the
+// receiver is not returned, and the stored items stay as they were.
+func TestNewNetworkKeyErrors(t *testing.T) {
+	ctx := t.Context()
+	tests := []struct {
+		label string
+		run   func(s *memoryStore, id *Identity) (*Identity, error)
+		want  Code
+	}{
+		{
+			label: "nil receiver",
+			run: func(_ *memoryStore, _ *Identity) (*Identity, error) {
+				var nilID *Identity
+				return nilID.NewNetworkKey(ctx, 2)
+			},
+			want: CodeInvalidArgument,
+		},
+		{
+			label: "zero identity",
+			run: func(_ *memoryStore, _ *Identity) (*Identity, error) {
+				return (&Identity{}).NewNetworkKey(ctx, 2)
+			},
+			want: CodeInvalidArgument,
+		},
+		{
+			label: "key number 0",
+			run: func(_ *memoryStore, id *Identity) (*Identity, error) {
+				return id.NewNetworkKey(ctx, 0)
+			},
+			want: CodeInvalidArgument,
+		},
+		{
+			label: "existing number",
+			run: func(_ *memoryStore, id *Identity) (*Identity, error) {
+				return id.NewNetworkKey(ctx, 1)
+			},
+			want: CodeKeyExists,
+		},
+		{
+			label: "failing random source",
+			run: func(_ *memoryStore, id *Identity) (*Identity, error) {
+				return id.newNetworkKey(ctx, 2, &limitedReader{left: 0})
+			},
+			want: CodeKeyGeneration,
+		},
+		{
+			label: "failing store",
+			run: func(s *memoryStore, id *Identity) (*Identity, error) {
+				s.putErr = errors.New("disk full")
+				return id.NewNetworkKey(ctx, 2)
+			},
+			want: CodeStoreFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			s := newMemoryStore()
+			id, err := Create(ctx, s, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := append(identityNames(1), nameOf(KeyNetwork, false, 2), nameOf(KeyNetwork, true, 2))
+			before := make(map[Name][]byte, len(names))
+			for _, n := range names {
+				before[n] = s.raw(n)
+			}
+
+			got, err := tt.run(s, id)
+			if codeOf(err) != tt.want {
+				t.Fatalf("NewNetworkKey: %v, want %s", err, tt.want)
+			}
+			if got != nil {
+				t.Error("NewNetworkKey returned an identity with an error")
+			}
+			for n, v := range before {
+				if !bytes.Equal(s.raw(n), v) {
+					t.Errorf("stored item %s changed", n.String())
+				}
+			}
+		})
 	}
 }
 

@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, and local discovery of KR-048 builds part of GAP-11**, 2026-12-30. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, and the relay tests of KR-043 build part of GAP-12 and GAP-37, and local discovery of KR-048 builds part of GAP-11**, 2026-12-30. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -15,7 +15,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-09 | Rule fixed, work planned | 3 |
 | GAP-10 | Rule fixed, work planned | 2 |
 | GAP-11 | Rule fixed, part built, work planned | 2 |
-| GAP-12 | Rule fixed, work planned | 2 |
+| GAP-12 | Rule fixed, built in part (KR-043) | 2 |
 | GAP-13 | Rule fixed, work planned | 3 measure, 6 decide on cleanup |
 | GAP-14 | Rule fixed, work planned | 2 |
 | GAP-15 | Rule fixed, work planned | 2 |
@@ -40,7 +40,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-34 | Rule fixed, work planned | 2 |
 | GAP-35 | Rule fixed, work planned | 2 limits, 4 display, 6 scanning |
 | GAP-36 | Needs an owner action | 0 trial, before 5 permission |
-| GAP-37 | Rule fixed, work planned | 2 |
+| GAP-37 | Rule fixed, built in part (KR-043) | 2 |
 | GAP-38 | Rule fixed, built in part (KR-143) | 0 check, 2 |
 | GAP-39 | Rule fixed, work planned | 2, 6 check on iOS |
 | GAP-40 | Rule fixed, work planned | 2 |
@@ -73,7 +73,7 @@ None remain here. They belong to esync.
 | GAP-09 | No sync among many devices exists. The esync engine copies one way, between one sender and one receiver. | New `replica` package with its own specification | L |
 | GAP-10 | Nothing gives a device a lasting identity in a group. The network keys of `tsnet` identify a node, but prove identity with X25519 only. | New `peer` package with ML-DSA-65 device keys. Specification: [PEER_SPEC.md](PEER_SPEC.md). | L |
 | GAP-11 | A device cannot be found again after its address changes. `tsnet` needs a relay or a known address for the first contact. | Built in KR-048: local discovery on the local network, and a typed or last known address that the caller gives to `Discovery.OpenAddress`. Open: storing the last known address, and giving the addresses to `tsnet` (KR-049). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |
-| GAP-12 | Devices on different networks cannot connect without help from outside. | `tsnet` with DERP relays from Tailscale's list, and direct connections where the networks allow them (README section 4). Not yet tested between real networks. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | L |
+| GAP-12 | Devices on different networks cannot connect without help from outside. | `tsnet` with DERP relays from Tailscale's list, and direct connections where the networks allow them (README section 4). Sessions through a test relay are tested on one Linux computer (KR-043). Not yet tested between real networks. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | L |
 | GAP-13 | An immutable record history grows without limit, and ML-DSA-65 adds 3,309 bytes to each record. | Keep the full history in the first release and measure it at the capacity target. Decide on cleanup for iPhone in phase 6 (VD-18) | S |
 | GAP-14 | Two administering devices could change membership at the same time while offline. | One administering device in v1, transferable and recoverable (VD-07). The stories assume one for each group (Q-34). Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 5 | M |
 | GAP-30 | Pairing is between two machines. Pairing every pair among 20 devices would take 190 codes. | Signed member list that spreads with the records; each device pairs once. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), sections 3.3 and 11 | M |
@@ -81,7 +81,7 @@ None remain here. They belong to esync.
 | GAP-32 | Many phones and PCs could all connect to each other at once. | Limit concurrent sessions and prefer devices that are switched on; measure with 25 simulated devices | S |
 | GAP-33 | Records need trustworthy times, but devices work offline and their clocks can be wrong. | Timestamps plus links to replaced versions; clock comparison at each sync | S |
 | GAP-36 | The relays belong to Tailscale. Its documentation describes them for Tailscale clients and does not say whether other apps may use them. Its terms forbid commercial exploitation of the services; whether they bind a user without an account is NOT VERIFIED. For people without an account, Tailscale runs four separate, rate-limited relays for its tool `tailcat`, which it may withdraw at any time [T2]. | Trial in phase 0; written permission before the first release; list address configurable, so that the `tailcat` list or own relays can replace it. The relay protocol lets a client send an app name, but `tsnet` v1.106.8 has no setting for it, so the request to Tailscale should ask how the app is to identify itself | M |
-| GAP-37 | A public relay cannot be told which devices to admit. With default settings a DERP server accepts any client [T1], so a stranger who learns a relay address can send packets to it. | `tsnet` ignores unknown network keys, and the contact address accepts only messages sealed with a key of the group or an open invitation (NET-06). Addresses are known only to the group and the relay operator, and change with the group key (NET-08). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | S |
+| GAP-37 | A public relay cannot be told which devices to admit. With default settings a DERP server accepts any client [T1], so a stranger who learns a relay address can send packets to it. | `tsnet` ignores unknown network keys, and the contact address accepts only messages sealed with a key of the group or an open invitation (NET-06). Addresses are known only to the group and the relay operator, and change with the group key (NET-08). Built in part: through a test relay, packets from a stranger's key open no connection and give no data (KR-043). The contact address belongs to KR-144. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | S |
 | GAP-38 | `tsnet` brings about 350 packages outside the standard library. The module `sync/` counts 352 for `peer` (`go list -deps`, KR-143); the earlier figure of 366 is not reproduced. The size added to a program is NOT VERIFIED. v1.106.8 needs Go 1.27.4. API stability for outside users is NOT VERIFIED. | Module `sync/` for `peer`, with `tsnet` only inside `peer`. The version is pinned at v1.106.8 in `sync/go.mod`. In `peer`, `tailscale.com` is imported by `control.go`, `nodestate.go` and `engine.go` (KR-143); the node sits behind the small interface `engine` in `engine.go`. Built in part; the size and the API stability are still open | M |
 | GAP-39 | A router port can be opened by UPnP, NAT-PMP or PCP. UPnP discovery uses multicast, which needs an Apple entitlement on iOS [A2]. It also has no use on mobile data. | Use what `tsnet` does on Mac and PC. In phase 6, check its behaviour on iOS and switch UPnP off there if needed. One reachable side is sufficient for a direct connection | S |
 | GAP-40 | The new device does not know the region of the group, and `tsnet` cannot open a connection before both sides know each other's network key. | The code names the region. The temporary address and the keys that protect the exchange of device records are derived from its secret (README section 4). The inviting device listens for a limited time (NET-10). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |

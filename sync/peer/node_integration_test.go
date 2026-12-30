@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,6 +32,24 @@ func deviceIdentity(t *testing.T) *Identity {
 	return id
 }
 
+// startLoopbackNode starts a node like StartNode, for the tests that run in this process.
+// The relays must be literal loopback addresses (checkLoopbackRelays), which is checked
+// before the node starts. The engine dials through loopbackDialer, so a connection
+// that goes through the dialler reaches only loopback.
+func startLoopbackNode(ctx context.Context, cfg NodeConfig) (*Node, error) {
+	if err := checkLoopbackRelays(cfg.Relays); err != nil {
+		return nil, err
+	}
+	return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
+		prev := ec.policy.dialer
+		if prev == nil {
+			prev = (&net.Dialer{}).DialContext
+		}
+		ec.policy.dialer = loopbackDialer(prev)
+		return newTsnetEngine(ec)
+	})
+}
+
 // startNodeIn starts a node of the identity in the folder dir, with the relays and the
 // log of the test. The node stops at the end of the test.
 func startNodeIn(t *testing.T, dir string, id *Identity, relays []NetRelayRegion, logs *syncBuffer) *Node {
@@ -38,7 +57,7 @@ func startNodeIn(t *testing.T, dir string, id *Identity, relays []NetRelayRegion
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	n, err := StartNode(ctx, NodeConfig{
+	n, err := startLoopbackNode(ctx, NodeConfig{
 		Identity: id,
 		Dir:      dir,
 		Relays:   relays,
@@ -100,6 +119,14 @@ func nodeDeviceOf(id *Identity, l Local, withAddresses bool) NetDevice {
 func connectPair(t *testing.T, relays []NetRelayRegion, withAddresses bool, logs *syncBuffer) (a, b *Node, ida, idb *Identity) {
 	t.Helper()
 	ida, idb = deviceIdentity(t), deviceIdentity(t)
+	a, b = connectIdentities(t, relays, withAddresses, logs, ida, idb)
+	return a, b, ida, idb
+}
+
+// connectIdentities starts a node for each of the two identities, gives each node the
+// other device, and returns the nodes. The lists hold the addresses only when withAddresses is set.
+func connectIdentities(t *testing.T, relays []NetRelayRegion, withAddresses bool, logs *syncBuffer, ida, idb *Identity) (a, b *Node) {
+	t.Helper()
 	a = startIntegrationNode(t, ida, relays, logs)
 	b = startIntegrationNode(t, idb, relays, logs)
 	la, lb := nodeLocal(t, a), nodeLocal(t, b)
@@ -111,7 +138,7 @@ func connectPair(t *testing.T, relays []NetRelayRegion, withAddresses bool, logs
 	if err := b.SetDevices(ctx, []NetDevice{nodeDeviceOf(ida, la, withAddresses)}); err != nil {
 		t.Fatal(err)
 	}
-	return a, b, ida, idb
+	return a, b
 }
 
 // serve listens on the port of n and gives each accepted connection to handle, in its
@@ -517,7 +544,7 @@ func TestCancelStopsNode(t *testing.T) {
 	ids := []*Identity{deviceIdentity(t), deviceIdentity(t)}
 	nodes := make([]*Node, len(ids))
 	for i, id := range ids {
-		n, err := StartNode(ctx, NodeConfig{
+		n, err := startLoopbackNode(ctx, NodeConfig{
 			Identity: id,
 			Dir:      t.TempDir(),
 			Relays:   relays,
@@ -716,5 +743,37 @@ func TestNodeRefusesTailscaleServers(t *testing.T) {
 		_, err := n.policy.dial(ctx, purposeDevice, "tcp", addr)
 		cancel()
 		wantNodeCode(t, err, CodeDestinationRefused)
+	}
+}
+
+// TestNodeRefusesOtherRelay checks that a test node does not start with a relay at an
+// address that is not loopback. The start fails before the engine is made, so the
+// folder of the node is not created either.
+func TestNodeRefusesOtherRelay(t *testing.T) {
+	other := NetRelayRegion{ID: 1, Code: "other", Relays: []NetRelay{{
+		Host: "192.0.2.1",
+		IPv4: netip.MustParseAddr("192.0.2.1"),
+	}}}
+	dir := t.TempDir()
+	n, err := startLoopbackNode(t.Context(), NodeConfig{
+		Identity: deviceIdentity(t),
+		Dir:      dir,
+		Relays:   []NetRelayRegion{other},
+		Logger:   slog.New(slog.DiscardHandler),
+		Settings: DefaultSettings(),
+	})
+	if n != nil {
+		_ = n.Close()
+		t.Fatal("the node started with a relay that is not loopback")
+	}
+	if !errors.Is(err, errNotLoopback) {
+		t.Fatalf("error %v; want errNotLoopback", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("the folder holds %d entries; no engine should start", len(entries))
 	}
 }

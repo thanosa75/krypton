@@ -226,7 +226,7 @@ Table 4. `tsnet` starts with the relay and moves to a more direct path when one 
 
 | Path | How it is opened | Limits |
 |---|---|---|
-| Local network | Last known address, or an address found by multicast DNS (VD-57) | Same network only |
+| Local network | Last known address, or an address found by multicast DNS (VD-59) | Same network only |
 | Direct over the internet | Both devices learn their public address by STUN, exchange it through the relay, and send UDP packets to each other at the same time (hole punching). `tsnet` can also ask a router to open a port by UPnP, NAT-PMP or PCP. | Not yet tested between real networks. Fails with some routers and mobile networks. One large study of a comparable method measured about 70% success [N1] |
 | Relay | Both devices hold an outgoing HTTPS connection to the relay | Depends on relays run by Tailscale. Works where only port 443 is open |
 
