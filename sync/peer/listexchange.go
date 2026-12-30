@@ -47,6 +47,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"slices"
 	"sync"
@@ -408,7 +409,7 @@ func (s *Session) runWriter(x *listRun) {
 		return
 	}
 	x.writerErr = err
-	s.record(s.transportError(err))
+	_ = s.record(s.transportError(err))
 	s.release()
 }
 
@@ -453,9 +454,21 @@ func (s *Session) writeList(x *listRun) error {
 	return err
 }
 
+// u32Length returns n as the 4-byte length of the wire format. A length that does not fit gives
+// CodeInvalidArgument. Callers pass len(...) as uint64, so a negative value cannot arrive.
+func u32Length(n uint64) (uint32, error) {
+	if n > math.MaxUint32 {
+		return 0, invalid("a length of %d bytes does not fit in 4 bytes", n)
+	}
+	return uint32(n), nil
+}
+
 // writeObject sends one object as LIST_PART frames of at most 65,000 bytes each, one Write per frame.
 func writeObject(s *Session, kind ObjectKind, raw []byte) error {
-	total := uint32(len(raw))
+	total, err := u32Length(uint64(len(raw)))
+	if err != nil {
+		return err
+	}
 	chunk := listPartMaxLength - listPartHeadLength
 	for off := 0; off < len(raw); {
 		n := min(len(raw)-off, chunk)
@@ -555,14 +568,14 @@ func (a *listAssembler) part(p []byte) error {
 	} else if kind != a.kind || total != a.total {
 		return listMalformed("kind %d with total %d continues kind %d with total %d", kind, total, a.kind, a.total)
 	}
-	if offset != uint32(len(a.data)) {
+	if uint64(offset) != uint64(len(a.data)) {
 		return listMalformed("offset %d, but %d bytes were received", offset, len(a.data))
 	}
 	if uint64(len(a.data))+uint64(len(chunk)) > uint64(a.total) {
 		return listMalformed("object of kind %d has more than %d bytes", kind, a.total)
 	}
 	a.data = append(a.data, chunk...)
-	if uint32(len(a.data)) < a.total {
+	if uint64(len(a.data)) < uint64(a.total) {
 		return nil
 	}
 	raw := a.data
@@ -648,7 +661,7 @@ func (s *Session) failWith(local error) error {
 // silenced is the callback of the silence limit: the session records TIMED_OUT and sends REFUSE 8 from its
 // own goroutine, because a write that is blocked may hold the connection for a long time (X-12).
 func (s *Session) silenced() {
-	s.record(&Error{Code: CodeTimedOut, Err: errListSilent})
+	_ = s.record(&Error{Code: CodeTimedOut, Err: errListSilent})
 	go func() { _ = s.sendRefusal(CodeTimedOut) }()
 }
 

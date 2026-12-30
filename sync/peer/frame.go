@@ -75,29 +75,29 @@ const (
 // the type is known (Table 2). Types 0x17 to 0x1f are reserved, so they are unknown.
 // It is the only place with the limits of the types.
 func limits(t frameType) (minimum, maximum uint32, known bool) {
-	switch {
-	case t == frameProof:
+	switch t {
+	case frameProof:
 		return proofLength, proofLength, true
-	case t == frameClockRequest:
+	case frameClockRequest:
 		return 8, 8, true
-	case t == frameClockResponse:
+	case frameClockResponse:
 		return 16, 16, true
-	case t == frameRefuse:
+	case frameRefuse:
 		return 2, 2, true
-	case t == frameData, t == frameRemovalNotice:
+	case frameData, frameRemovalNotice:
 		return 1, MaxDataLength, true
 	// The list types of G-48. Each has its own exact length, except LIST_PART, which has a range.
-	case t == frameListState:
+	case frameListState:
 		return listStateLength, listStateLength, true
-	case t == frameListPart:
+	case frameListPart:
 		return listPartMinLength, listPartMaxLength, true
-	case t == frameListDone:
+	case frameListDone:
 		return 0, 0, true
-	case t == frameConfirm:
+	case frameConfirm:
 		return signedConfirmationLength, signedConfirmationLength, true
-	case t == frameHandoverOffer:
+	case frameHandoverOffer:
 		return handoverOfferLength, handoverOfferLength, true
-	case t == frameHandoverAccept:
+	case frameHandoverAccept:
 		return handoverAcceptLength, handoverAcceptLength, true
 	}
 	return 0, 0, false

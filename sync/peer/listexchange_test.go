@@ -339,7 +339,11 @@ func TestListPartChecks(t *testing.T) {
 // linkObject feeds one link object to the assembler as a single LIST_PART and returns the error of its
 // last part.
 func linkObject(a *listAssembler, raw []byte) error {
-	return a.part(listPartPayload(ObjectLink, uint32(len(raw)), 0, raw))
+	total, err := u32Length(uint64(len(raw)))
+	if err != nil {
+		return err
+	}
+	return a.part(listPartPayload(ObjectLink, total, 0, raw))
 }
 
 // TestListLinkChecks checks X-6 on the link: the link with the digest of the own link is ignored, a create

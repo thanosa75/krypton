@@ -177,7 +177,9 @@ func listDigest(digests [][identifierLength]byte) [identifierLength]byte {
 	slices.SortFunc(sorted, func(a, b [identifierLength]byte) int {
 		return bytes.Compare(a[:], b[:])
 	})
-	body := binary.BigEndian.AppendUint32(nil, uint32(len(sorted)))
+	// The count is 4 bytes. It is the low half of the 8-byte form, which is the same u32 for every count
+	// below 2^32; a list of that many digests would need 128 GB, so no list reaches the limit.
+	body := binary.BigEndian.AppendUint64(nil, uint64(len(sorted)))[4:]
 	for _, d := range sorted {
 		body = append(body, d[:]...)
 	}
