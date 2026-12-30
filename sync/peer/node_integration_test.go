@@ -94,10 +94,24 @@ func startNodeIn(t *testing.T, dir string, id *Identity, relays []NetRelayRegion
 		Settings: DefaultSettings(),
 	})
 	if err != nil {
-		t.Fatal(err)
+		// The debug log holds the relay gate's listeners and attempts (relaygate.go), so
+		// a start that fails shows why the relay did not connect.
+		t.Fatalf("start node: %v\nlast log lines:\n%s", err, logTail(logs.String(), 8<<10))
 	}
 	t.Cleanup(func() { _ = n.Close() })
 	return n
+}
+
+// logTail returns the last n bytes of s, starting at a line break, for a failure message.
+func logTail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[len(s)-n:]
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	return s
 }
 
 // startIntegrationNode starts a node of the identity in a new folder.

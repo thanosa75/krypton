@@ -199,16 +199,19 @@ func (c *gateCountedConn) Close() error {
 func TestRelayGateNodeConnects(t *testing.T) {
 	relays := startTestRelay(t)
 	var open openConns
+	// The identity and the folder are made here, on the test goroutine: t.Fatal must not
+	// run in the goroutine that startWithin starts.
+	cfg := NodeConfig{
+		Identity: deviceIdentity(t),
+		Dir:      t.TempDir(),
+		Relays:   []NetRelayRegion{relays},
+		Logger:   slog.New(slog.DiscardHandler),
+		Settings: DefaultSettings(),
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	n, err := startWithin(ctx, func(ctx context.Context) (*Node, error) {
-		return startNode(ctx, NodeConfig{
-			Identity: deviceIdentity(t),
-			Dir:      t.TempDir(),
-			Relays:   []NetRelayRegion{relays},
-			Logger:   slog.New(slog.DiscardHandler),
-			Settings: DefaultSettings(),
-		}, func(ec engineConfig) (engine, error) {
+		return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
 			ec.policy.mu.Lock()
 			prev := ec.policy.dialer
 			if prev == nil {
