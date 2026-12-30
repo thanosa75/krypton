@@ -166,7 +166,8 @@ func (g *Group) applyAndConfirm(ctx context.Context, objects []SignedObject) (si
 }
 
 // parseAll parses each object of a call (L-1). The first parse error is returned at once. A link is
-// refused with CodeInvalidArgument (L-11): links reach the list only through the exchange of the chain.
+// refused with CodeInvalidArgument (L-11): links are not applied to a group yet, because storing and sending a
+// chain is not built (KR-039, KR-040, KR-042); only merge takes links.
 func parseAll(objects []SignedObject) ([]*signedObject, error) {
 	parsed := make([]*signedObject, 0, len(objects))
 	for _, o := range objects {

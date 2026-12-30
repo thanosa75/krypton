@@ -35,7 +35,7 @@ type listDevice struct {
 }
 
 // newListDevice returns a device whose keys come from the seeds that start at seed. The
-// record-signing key and the receiving keys start 0x20, 0x40 and 0x60 above it, as in seededDevice.
+// record-signing key and the receiving keys start 0x20, 0x40 and 0x60 above it, as in fixtureDevice.
 func newListDevice(name string, person []byte, seed byte) (listDevice, error) {
 	transport, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), pattern(seed, seedLength))
 	if err != nil {
@@ -1659,9 +1659,9 @@ func TestOwnCreateLinkIsSkipped(t *testing.T) {
 	}
 }
 
-// TestRecoveryReplacesTheList checks criterion 1 (M-15, M-16): a recovery link with its base replaces the list in
+// TestRecoveryReplacesTheList checks criterion 1 (M-15, M-16, M-21): a recovery link with its base replaces the list in
 // force, whatever the version of the old base; a link alone leaves the old list; a base that comes before its link
-// gives the same list; and a second recovery in a row works.
+// gives the same list (M-21); and a second recovery in a row works.
 func TestRecoveryReplacesTheList(t *testing.T) {
 	f := fixtures(t)
 	anchor := f.anchorLink(t)
@@ -1791,7 +1791,7 @@ func TestReplacedRecoveryKeyRefused(t *testing.T) {
 
 // TestRecoveryIgnoresTheLostDevice checks criterion 2 (M-15, M-16, M-20): the objects of the lost device and of the old
 // key, in about 200 orders with random splits and one-at-a-time calls, give the list of the recovery alone. The device
-// that the old base admitted is not listed, and every refusal of an old object is one of four codes. The one exception
+// that the old base admitted is not listed, and every refusal of an old object is one of five codes. The one exception
 // is a record of the lost device that names the new key number: it is signed with a transport key, not with the
 // replaced group key, and G-32 refuses it WRONG_KEY_NUMBER while an old base is in force.
 func TestRecoveryIgnoresTheLostDevice(t *testing.T) {

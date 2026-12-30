@@ -665,8 +665,8 @@ func TestApplyRefusesRecordOfOtherSigner(t *testing.T) {
 }
 
 // TestApplyRefusesLinks checks L-11: Apply refuses a create link and a recovery link with CODE_INVALID_ARGUMENT,
-// after the parse, and neither the store nor the list changes. Links reach the list only through merge of the
-// links that the exchange holds, not through Apply.
+// after the parse, and neither the store nor the list changes. No link reaches the list of a group yet, neither
+// through Apply nor through the exchange.
 func TestApplyRefusesLinks(t *testing.T) {
 	store, g, f := scenarioWith(t)
 	create, err := parseObject(ObjectLink, vectorOf(t, groupsDocument, "link-create").output(t))

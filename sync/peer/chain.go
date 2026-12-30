@@ -35,7 +35,8 @@ package peer
 //        chain wins when it contains the other, and otherwise the lower digest at the first differing
 //        link wins. The other chain is reported, except when it is a prefix of the winner. The result
 //        does not depend on the order of the two chains.
-//   C-11 A chain a contains a chain b when every link of a is the link of b at the same place, compared by digest.
+//   C-11 A chain a is a prefix of a chain b, and b contains a, when every link of a is the link of b
+//        at the same place, compared by digest (isPrefix).
 
 import (
 	"bytes"

@@ -293,7 +293,9 @@ func TestRecoveryWithTheHigherDigest(t *testing.T) {
 // orders: the higher recovery number wins (a); at one number the lower digest of the last
 // recovery link wins (b); with the same last recovery link, or with none, the lower digest at
 // the first differing handover wins (c); a prefix is not reported; and a take-over that names
-// the create link or the last recovery link wins over the handovers after it.
+// the create link or the last recovery link wins over the handovers after it. It also checks
+// isPrefix itself (C-11): a chain is a prefix of itself and of a longer chain with the same
+// links, not of a shorter one, and not of one with another link.
 func TestChooseChainRules(t *testing.T) {
 	const (
 		create   = linkKindCreate
@@ -301,6 +303,24 @@ func TestChooseChainRules(t *testing.T) {
 		handover = linkKindHandover
 	)
 	anchor := fakeLink(0x01, create, 1, 0)
+	short := chain{anchor, fakeLink(0x40, recovery, 2, 1)}
+	long := chain{anchor, fakeLink(0x40, recovery, 2, 1), fakeLink(0x50, handover, 3, 1)}
+	differs := chain{anchor, fakeLink(0x41, recovery, 2, 1), fakeLink(0x50, handover, 3, 1)}
+	prefixes := []struct {
+		name string
+		a, b chain
+		want bool
+	}{
+		{"a chain and itself", short, short, true},
+		{"a shorter chain and a longer one", short, long, true},
+		{"a longer chain and a shorter one", long, short, false},
+		{"a chain with a differing link", short, differs, false},
+	}
+	for _, p := range prefixes {
+		if got := isPrefix(p.a, p.b); got != p.want {
+			t.Errorf("isPrefix of %s = %v, want %v", p.name, got, p.want)
+		}
+	}
 	tests := []struct {
 		name       string
 		a, b       chain
