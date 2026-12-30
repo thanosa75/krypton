@@ -7,9 +7,12 @@
 // members and devices. It runs a network node for each group. It also opens
 // sessions over a connection of the caller, and a session proves the group key
 // before it carries data. It finds the devices of a group on the local network and opens a session to the
-// address found. It holds the formats of the joining protocol: the proofs, the
-// commitment and opening, the decision, the key messages sealed to a newcomer,
-// and the encrypted exchange of device records.
+// address found. The joining protocol is split over joinmessage.go (the proofs,
+// the opening and its commitment, the decision and the sealed keys), keymessage.go
+// (the signed key messages sealed to a newcomer), recordexchange.go (the encrypted
+// exchange of device records), joingroup.go (the steps that add a person and store
+// a joined group) and joinsession.go (the join session, with the frames of
+// frame.go).
 package peer
 
 import (
@@ -151,13 +154,16 @@ const (
 	CodeRefused Code = "REFUSED"
 )
 
-// The codes below end a join on this device. They are local and are never sent as REFUSE.
+// The codes below end a join on this device. They are local to this package and are never sent as REFUSE;
+// they are not in section 14 of PEER_GROUPS_SPEC.md.
 const (
 	// JoinRejected: the person at the inviting device rejected the newcomer (JOIN_DECISION 3).
 	JoinRejected Code = "JOIN_REJECTED"
 	// InvitationEnded: the invitation ended before the approval (JOIN_DECISION 4).
 	InvitationEnded Code = "INVITATION_ENDED"
-	// JoinNotCompleted: the join did not reach JOIN_DONE, so the newcomer holds no group.
+	// JoinNotCompleted: the administrator's Approve stored the new device, but the join did not end with JOIN_DONE.
+	// The new device may or may not be a complete member: it is complete when it has the package and its first
+	// normal session brings the confirmation. Until then the administrator lists it as not completed (G-56).
 	JoinNotCompleted Code = "JOIN_NOT_COMPLETED"
 )
 

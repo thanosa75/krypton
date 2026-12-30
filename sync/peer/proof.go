@@ -25,6 +25,9 @@ import (
 const (
 	// exporterLabel is the label of the TLS exporter that both proofs bind (P-56).
 	exporterLabel = "EXPORTER-krypton-peer-v1"
+	// joinExporterLabel is the label of the TLS exporter that binds a join (section 12 of PEER_GROUPS_SPEC.md).
+	// It differs from exporterLabel, so that a join proof cannot be replayed as a peer proof.
+	joinExporterLabel = "EXPORTER-krypton-join-v1"
 	// exporterLength is the length of the TLS exporter in bytes (P-56).
 	exporterLength = 32
 	// labelProofDialler is the label of a PROOF sent by the dialler (P-57).
@@ -128,8 +131,13 @@ func exporterValue(cs tls.ConnectionState) ([]byte, error) {
 	return exportLabel(cs, exporterLabel)
 }
 
+// joinExporterValue returns the TLS exporter of a completed join handshake, with joinExporterLabel.
+// The caller overwrites it. An error gives CodeHandshakeFailed.
+func joinExporterValue(cs tls.ConnectionState) ([]byte, error) {
+	return exportLabel(cs, joinExporterLabel)
+}
+
 // exportLabel is the shared body of the exporters: the exporter of label, 32 bytes, empty context.
-// The join exporter label, EXPORTER-krypton-join-v1, is added with the join session.
 func exportLabel(cs tls.ConnectionState, label string) ([]byte, error) {
 	value, err := cs.ExportKeyingMaterial(label, []byte{}, exporterLength)
 	if err != nil {

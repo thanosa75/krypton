@@ -18,12 +18,12 @@ package peer
 // by this package.
 //
 // A group is complete or absent: CreateGroup stores its 16 items in one Put (S-2).
-// LoadGroup accepts a group that this device created, with one create link, the
-// base in force and the stored changes of its member list. The exchange of the
-// member list between devices is in listexchange.go. A device that joined a group
-// (joingroup.go) is loaded the same way: it holds no group signing key and no recovery
-// secret, and it must be listed in the member list in force. Handover and recovery links
-// come with KR-040 to KR-042; they are not built.
+// LoadGroup accepts a group that this device created or joined, with one create link, the
+// base in force and the stored changes of its member list. The exchange of the member list
+// between devices is in listexchange.go. A device that joined a group (joingroup.go, storeJoined)
+// is loaded the same way: it holds no group signing key and no recovery secret, and it must be
+// listed in the member list in force. Handover and recovery links come with KR-040 to KR-042;
+// they are not built.
 
 import (
 	"bytes"
@@ -342,7 +342,7 @@ func LoadGroup(ctx context.Context, store Store) (*Group, error) {
 	}
 
 	// The identity is checked by Load. The admin of the link holds the group signing seed;
-	// a device that joined holds none, but it must be listed in the member list in force (J-8).
+	// a device that joined holds none, but it must be listed in the member list in force (JG-8).
 	identity, err := Load(ctx, store, head.keyNumber)
 	if err != nil {
 		return nil, err
@@ -421,7 +421,7 @@ func loadList(ctx context.Context, store Store, groupID GroupID, link groupLink,
 // secret against the session part and the link. A secret that is locked is skipped.
 // A recovery secret that is absent is skipped too, because the kit was checked.
 // The group signing seed is absent on a device that joined the group, so it is
-// skipped there; the admin must hold it, and its absence is an error (J-9).
+// skipped there; the admin must hold it, and its absence is an error (JG-9).
 func loadOpenSecrets(ctx context.Context, store Store, keyNumber uint32, link createLink, session []byte, isAdmin bool) error {
 	groupKeyName := nameOf(KeyGroup, false, keyNumber)
 	groupKey, err := readItem(ctx, store, groupKeyName, secretLength)
@@ -583,7 +583,7 @@ func (g *Group) CheckKit(ctx context.Context, typed []byte) error {
 
 // KitChecked reports whether the kit is checked, that is, whether the store has no
 // recovery secret. A group whose secret is kept but locked is not checked, and no
-// error is given for it (S-6).
+// error is given for it (S-6). A joined device holds no recovery secret and gets true.
 func (g *Group) KitChecked(ctx context.Context) (bool, error) {
 	if err := g.usable(); err != nil {
 		return false, err

@@ -568,7 +568,8 @@ func joinKindLimit(kind ObjectKind) (uint32, bool) {
 	if kind == kindSealedKeys {
 		return joinPackageMaxLength, true
 	}
-	if kind < ObjectLink || kind > ObjectConfirmation {
+	// Kinds 1 to 7 are the list kinds that a join carries (section 12); kind 8 is not in a join package.
+	if kind < ObjectLink || kind > kindLeaveNotice || kind == kindKeyMessage {
 		return 0, false
 	}
 	return listKindLimit(kind)

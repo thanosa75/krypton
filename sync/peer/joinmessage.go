@@ -209,8 +209,9 @@ func sealJoinKeys(code JoinCode, exporter [joinIdentifierLen]byte, messages [][]
 }
 
 // openJoinKeys decrypts JOIN_PACKAGE under the delivery key and nonce of the join and the exporter, and returns
-// its key messages, each a copy. A delivery that does not open is MALFORMED_MESSAGE. A count of 0, or a length
-// that does not match the count, is MALFORMED_OBJECT. The key, the nonce and the plaintext are cleared before the return.
+// its key messages, each a copy. A delivery that does not open is MALFORMED_OBJECT (J-4), as is a count of 0 or a
+// length that does not match the count. A delivery above joinPackageMaxLength is LIMIT_EXCEEDED. The key, the nonce
+// and the plaintext are cleared before the return.
 func openJoinKeys(code JoinCode, exporter [joinIdentifierLen]byte, sealed []byte) ([][]byte, error) {
 	if len(sealed) > joinPackageMaxLength {
 		return nil, &Error{Code: LimitExceeded, Err: errors.New("sealed keys are longer than the limit")}

@@ -38,7 +38,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-32 | Rule fixed, work planned | 3 |
 | GAP-33 | Rule fixed, work planned | 3 |
 | GAP-34 | Rule fixed, work planned | 2 |
-| GAP-35 | Rule fixed, work planned | 2 limits, 4 display, 6 scanning |
+| GAP-35 | Rule fixed, built in part (KR-034, KR-035): single use, expiry and the approval steps | 2 limits, 4 display, 6 scanning |
 | GAP-36 | Needs an owner action | 0 trial, before 5 permission |
 | GAP-37 | Rule fixed, built in part (KR-043) | 2 |
 | GAP-38 | Rule fixed, built in part (KR-143) | 0 check, 2 |

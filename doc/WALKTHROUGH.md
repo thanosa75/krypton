@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for owner review.** This describes the proposed design. Only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031) and the exchange of that list in each session (KR-032) and the clock comparison (KR-033) are implemented. Joining through a session and the records are not built yet. |
+| Status | **Draft for owner review.** This describes the proposed design. Only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031) and the exchange of that list in each session (KR-032) and the clock comparison (KR-033) are implemented. KR-035 builds part of the join: the record exchange on the local network and the steps after approval. The join session that carries the approval is not built. Still missing: the six-digit number (KR-036), a further device of a person (KR-037), the announcement on the local network and the join over a relay (KR-047), and the screens. |
 | Version | 0.15, 2026-12-28 |
 | Audience | Project owner |
 | Companions | [README.md](README.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SCREENS.md](SCREENS.md) · [stories](stories/README.md) |

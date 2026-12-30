@@ -1184,8 +1184,9 @@ func TestNoPrintableSecret(t *testing.T) {
 		got = append(got, typ.Method(i).Name)
 	}
 	// Accept and Dial are the exchange of the member list (listexchange.go, KR-032).
-	// NotCompleted and RemoveNotCompleted are the admin's view of the join (joingroup.go, KR-035).
-	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "NotCompleted", "RemoveNotCompleted", "SignedBase", "SignedLink"}
+	// AcceptJoin (joinsession.go), NotCompleted and RemoveNotCompleted (joingroup.go) are the admin's
+	// side of the join (KR-035).
+	want := []string{"Accept", "AcceptJoin", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "NotCompleted", "RemoveNotCompleted", "SignedBase", "SignedLink"}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods of *Group = %v, want %v", got, want)

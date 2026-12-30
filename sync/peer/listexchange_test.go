@@ -227,12 +227,10 @@ func listsDevice(l *MemberList, id DeviceID) bool {
 	return false
 }
 
-// TestPairedDeviceAcceptedByOfflineDevice checks X-3 and X-9. The admin adds the laptop while the phone is offline.
-// The phone meets the admin and learns the laptop. Then the laptop dials the phone, which accepts it, and the laptop
-// takes from the phone the addition that it lacks, so it lists itself.
-// TestJoinPackageKinds pins the kinds that a JOIN_PACKAGE carries: the kinds 1 to 5, and one sealed key
-// message of kind 9 of at most joinPackageMaxLength bytes. A normal LIST_PART refuses kind 9, and a join
-// refuses the other kinds of the list (6 to 8) and a second sealed key message.
+// TestJoinPackageKinds pins the kinds that a JOIN_PACKAGE carries (JS-9): the kinds 1 to 7, which are
+// size-checked and the notices of 6 and 7 dropped, and one sealed key message of kind 9 of at most
+// joinPackageMaxLength bytes. A normal LIST_PART refuses kind 9, and a join refuses kind 8 and a
+// second sealed key message.
 func TestJoinPackageKinds(t *testing.T) {
 	part := func(kind ObjectKind, total uint32, body []byte) []byte {
 		p := make([]byte, listPartHeadLength+len(body))
@@ -247,8 +245,24 @@ func TestJoinPackageKinds(t *testing.T) {
 
 	checkCode(t, (&listAssembler{}).part(part(kindSealedKeys, total, sealed)), CodeMalformedMessage)
 
-	for _, kind := range []ObjectKind{kindRemovalNotice, kindLeaveNotice, kindKeyMessage} {
-		checkCode(t, (&listAssembler{join: true}).part(part(kind, 1, []byte{0})), CodeMalformedMessage)
+	checkCode(t, (&listAssembler{join: true}).part(part(kindKeyMessage, 1, []byte{0})), CodeMalformedMessage)
+	checkCode(t, (&listAssembler{join: true}).part(part(ObjectKind(10), 1, []byte{0})), CodeMalformedMessage)
+
+	// Kinds 6 and 7 are taken as the list takes them: a notice of the right size is accepted and dropped,
+	// and a notice that is too large is refused.
+	for _, kind := range []ObjectKind{kindRemovalNotice, kindLeaveNotice} {
+		a := &listAssembler{join: true}
+		if err := a.part(part(kind, 1, []byte{0})); err != nil {
+			t.Fatalf("kind %d of a join is refused: %v", kind, err)
+		}
+		if len(a.objects) != 0 {
+			t.Errorf("kind %d of a join is kept, want it dropped", kind)
+		}
+		tooLargeNotice := uint32(removalNoticeSigned + 1)
+		if kind == kindLeaveNotice {
+			tooLargeNotice = uint32(leaveNoticeSigned + 1)
+		}
+		checkCode(t, (&listAssembler{join: true}).part(part(kind, tooLargeNotice, []byte{0})), CodeMalformedMessage)
 	}
 
 	tooLarge := uint32(joinPackageMaxLength + 1)
@@ -262,8 +276,24 @@ func TestJoinPackageKinds(t *testing.T) {
 		t.Errorf("the sealed key messages are %q, want %q", a.sealed, sealed)
 	}
 	checkCode(t, a.part(part(kindSealedKeys, total, sealed)), CodeMalformedMessage)
+
+	// The sizes of a join count against maxListBytes as those of a list (X-5). Notices are completed
+	// without being parsed, so they fill the total up to the last byte, and one byte more is refused.
+	total2 := &listAssembler{join: true}
+	body := make([]byte, removalNoticeSigned)
+	count := maxListBytes / removalNoticeSigned
+	for range count {
+		if err := total2.part(part(kindRemovalNotice, removalNoticeSigned, body)); err != nil {
+			t.Fatalf("a notice within the list limit is refused: %v", err)
+		}
+	}
+	rest := maxListBytes - count*removalNoticeSigned
+	checkCode(t, total2.part(part(kindRemovalNotice, uint32(rest+1), nil)), CodeMalformedMessage)
 }
 
+// TestPairedDeviceAcceptedByOfflineDevice checks X-3 and X-9. The admin adds the laptop while the phone is offline.
+// The phone meets the admin and learns the laptop. Then the laptop dials the phone, which accepts it, and the laptop
+// takes from the phone the addition that it lacks, so it lists itself.
 func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 	t.Parallel()
 	_, admin, f := scenarioCopy(t)
@@ -492,6 +522,7 @@ func TestListPartChecks(t *testing.T) {
 	data := func(n int) []byte { return make([]byte, n) }
 	cases := []struct {
 		name  string
+		join  bool // the assembler of a JOIN_PACKAGE (joinKindLimit)
 		setup func(a *listAssembler)
 		parts [][]byte
 		bad   bool
@@ -526,10 +557,23 @@ func TestListPartChecks(t *testing.T) {
 			parts: [][]byte{listPartPayload(ObjectBase, 1001, 0, nil)}, bad: true},
 		{name: "list at the announced limit", setup: func(a *listAssembler) { a.announced = maxListBytes - 1 },
 			parts: [][]byte{listPartPayload(kindRemovalNotice, 1, 0, data(1))}},
+		{name: "join base at its limit", join: true, parts: [][]byte{listPartPayload(ObjectBase, maxBaseSigned, 0, data(10))}},
+		{name: "join base over its limit", join: true, bad: true,
+			parts: [][]byte{listPartPayload(ObjectBase, maxBaseSigned+1, 0, nil)}},
+		{name: "join removal notice at its exact size is accepted", join: true,
+			parts: [][]byte{listPartPayload(kindRemovalNotice, removalNoticeSigned, 0, data(removalNoticeSigned))}},
+		{name: "join key message is unknown", join: true, bad: true,
+			parts: [][]byte{listPartPayload(kindKeyMessage, keyMessageSigned, 0, data(keyMessageSigned))}},
+		{name: "join list beyond the announced limit", join: true, bad: true,
+			setup: func(a *listAssembler) { a.announced = maxListBytes - 1000 },
+			parts: [][]byte{listPartPayload(ObjectBase, 1001, 0, nil)}},
+		{name: "join list at the announced limit", join: true,
+			setup: func(a *listAssembler) { a.announced = maxListBytes - 1 },
+			parts: [][]byte{listPartPayload(kindRemovalNotice, 1, 0, data(1))}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &listAssembler{group: f.group, linkDigest: f.linkDigest}
+			a := &listAssembler{group: f.group, linkDigest: f.linkDigest, join: tc.join}
 			if tc.setup != nil {
 				tc.setup(a)
 			}

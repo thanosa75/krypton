@@ -166,26 +166,51 @@ func wantCode(t *testing.T, err error, want Code) {
 	}
 }
 
-// TestJoinDeadlineIsProofPlusTwoMinutes pins the deadline of a join that has not opened: joinTimeAfterProof
-// after its proof, which is not the lifetime of the code. The join still holds the code after the lifetime.
-func TestJoinDeadlineIsProofPlusTwoMinutes(t *testing.T) {
-	clock := newFakeClock(invitationStart)
-	inv := newTestInvitation(t, context.Background(), clock, Settings{CodeLifetime: 10 * time.Minute})
-	code, err := inv.Code()
-	if err != nil {
-		t.Fatal(err)
-	}
-	clock.Advance(9 * time.Minute)
-	j := mustProve(t, inv, proofOf(t, code))
-	want := invitationStart.Add(9*time.Minute + joinTimeAfterProof)
-	if got := j.deadline(); !got.Equal(want) {
-		t.Errorf("deadline = %v, want %v", got, want)
-	}
-	clock.Advance(90 * time.Second)
-	wantCode(t, inv.Err(), InvitationExpired)
-	if err := j.Err(); err != nil {
-		t.Errorf("a join that proved in time is stopped by the lifetime: %v", err)
-	}
+// TestJoinDeadlineIsTheLaterOfLifetimeAndProof pins the deadline of a join that has not opened (VD-61):
+// the later of the end of the lifetime and joinTimeAfterProof after the proof. The invitation ends at
+// the lifetime, but a join that proved in time keeps holding the code until its deadline.
+func TestJoinDeadlineIsTheLaterOfLifetimeAndProof(t *testing.T) {
+	const lifetime = 10 * time.Minute
+	t.Run("an early proof ends with the lifetime", func(t *testing.T) {
+		clock := newFakeClock(invitationStart)
+		inv := newTestInvitation(t, context.Background(), clock, Settings{CodeLifetime: lifetime})
+		clock.Advance(time.Minute)
+		j := mustProve(t, inv, proofOf(t, openCode(t, inv)))
+		if want := invitationStart.Add(lifetime); !j.deadline().Equal(want) {
+			t.Fatalf("deadline = %v, want %v", j.deadline(), want)
+		}
+		clock.Advance(lifetime - time.Minute - time.Millisecond)
+		if err := j.Err(); err != nil {
+			t.Fatalf("join Err just before the deadline = %v, want nil", err)
+		}
+		clock.Advance(time.Millisecond)
+		wantCode(t, inv.Err(), InvitationExpired)
+		wantCode(t, j.Err(), TimedOut)
+	})
+
+	t.Run("a late proof ends joinTimeAfterProof after the proof", func(t *testing.T) {
+		clock := newFakeClock(invitationStart)
+		inv := newTestInvitation(t, context.Background(), clock, Settings{CodeLifetime: lifetime})
+		clock.Advance(9 * time.Minute)
+		j := mustProve(t, inv, proofOf(t, openCode(t, inv)))
+		want := invitationStart.Add(9*time.Minute + joinTimeAfterProof)
+		if got := j.deadline(); !got.Equal(want) {
+			t.Fatalf("deadline = %v, want %v", got, want)
+		}
+		clock.Advance(lifetime - 9*time.Minute) // the invitation expires; the join does not
+		wantCode(t, inv.Err(), InvitationExpired)
+		if err := j.Err(); err != nil {
+			t.Fatalf("join Err at the lifetime = %v, want nil", err)
+		}
+		// Move to 119,999 ms after the proof: the lifetime has already passed, so this is that much less.
+		clock.Advance(joinTimeAfterProof - time.Millisecond - (lifetime - 9*time.Minute))
+		if err := j.Err(); err != nil {
+			t.Fatalf("join Err at 119,999 ms after the proof = %v, want nil", err)
+		}
+		clock.Advance(time.Millisecond)
+		wantCode(t, j.Err(), TimedOut)
+		wantCode(t, j.Open(), TimedOut)
+	})
 }
 
 // wantOpen checks that the invitation is open.
@@ -366,10 +391,11 @@ func TestJoinTimesAfterProof(t *testing.T) {
 		wantCode(t, inv.Err(), InvitationUsed)
 	})
 
-	t.Run("a join that does not open in 120 s times out", func(t *testing.T) {
+	t.Run("a late join that does not open in 120 s times out", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())
 		mac := proofOf(t, openCode(t, inv))
+		clock.Advance(9*time.Minute + 30*time.Second) // after this proof, 120 s end later than the lifetime
 		j := mustProve(t, inv, mac)
 		clock.Advance(120*time.Second - time.Millisecond)
 		if err := j.Err(); err != nil {
@@ -378,9 +404,22 @@ func TestJoinTimesAfterProof(t *testing.T) {
 		clock.Advance(time.Millisecond)
 		wantCode(t, j.Err(), TimedOut)
 		wantCode(t, j.Open(), TimedOut)
-		wantOpen(t, inv) // a silent join does not end the invitation
+		wantCode(t, inv.Err(), InvitationExpired) // the lifetime ended the invitation before
+	})
 
-		j2 := mustProve(t, inv, mac) // and it does not block the next device
+	t.Run("a silent early join does not block the next device before the lifetime", func(t *testing.T) {
+		clock := newFakeClock(invitationStart)
+		inv := newTestInvitation(t, context.Background(), clock, Settings{CodeLifetime: 3 * time.Minute})
+		mac := proofOf(t, openCode(t, inv))
+		j := mustProve(t, inv, mac)
+		clock.Advance(120 * time.Second) // the join is still in its window: its deadline is the lifetime, 3 min
+		if err := j.Err(); err != nil {
+			t.Fatalf("join Err at 120 s = %v, want nil", err)
+		}
+		j.Release()
+		wantCode(t, j.Err(), TimedOut)
+		wantOpen(t, inv)
+		j2 := mustProve(t, inv, mac) // a released join does not block the next device
 		if err := j2.Open(); err != nil {
 			t.Fatalf("Open of the next join: %v", err)
 		}

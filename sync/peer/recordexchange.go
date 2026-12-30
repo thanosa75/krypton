@@ -13,8 +13,9 @@ package peer
 // NODE_FAILED (a connection or write that fails) and the code of admit. Nothing is written to a log.
 // Calls to other components: Invitation.Code, Invitation.OnEnd and Invitation.Done (invitation.go), Identity.DeviceID
 // and Identity.PublicKey (identity.go), JoinCode.exchangeKey (joincode.go), recordBody.encode (object.go),
-// parseJoinRecord (decode.go), NetDevice.validate (device.go), and crypto/aes, crypto/cipher, crypto/rand,
-// context, encoding/binary, io, net, net/netip, sync and time.
+// parseJoinRecord (decode.go), NetDevice.validate (device.go), Clock (settings.go), and crypto/aes, crypto/cipher,
+// crypto/rand, context, encoding/binary, io, net, net/netip, slices, sync and time. The clock only times the waits
+// and the limits; the tests give a simulated one.
 //
 // Obligations:
 //   - X-1 An exchange message is version (1 byte, value 1), kind (1 byte), nonce (12 bytes), then the ciphertext
@@ -32,8 +33,8 @@ package peer
 //   - X-6 The inviting device handles one new device at a time. The first valid device is held for exchangeHold
 //     after its last valid request. Another device is dropped while it is held. The same device, with the same
 //     network key, is answered again without a second admit (N-23 step 3).
-//   - X-7 At most exchangeRate valid-looking messages are processed for each remote address in one second, and at
-//     most exchangeMaxConns connections are open at once. The others are closed at once (N-21).
+//   - X-7 At most exchangeRate connections (each carries one message) are accepted for each remote address in one
+//     second, and at most exchangeMaxConns connections are open at once. The others are closed at once (N-21).
 //   - X-8 The admit function is called before the answer is sent. Its error drops the request and releases the hold.
 //     A panic in a handler closes its connection and does not stop the listener.
 
@@ -267,6 +268,11 @@ func contextError(err error) error {
 // inviting device from its JOIN_ANSWER (N-23 step 2). A new attempt starts every exchangeWait, each on its own
 // connection from dial, and the first valid answer wins. The call ends when the context ends (X-4).
 func RequestJoin(ctx context.Context, dial func(context.Context) (net.Conn, error), code JoinCode, id *Identity, local Local) (NetDevice, error) {
+	return requestJoin(ctx, dial, code, id, local, systemClock{})
+}
+
+// requestJoin is RequestJoin with the clock of the waits given by the caller (N-23 step 2, X-4).
+func requestJoin(ctx context.Context, dial func(context.Context) (net.Conn, error), code JoinCode, id *Identity, local Local, clock Clock) (NetDevice, error) {
 	own, err := ownRecord(id, local)
 	if err != nil {
 		return NetDevice{}, err
@@ -297,7 +303,7 @@ func RequestJoin(ctx context.Context, dial func(context.Context) (net.Conn, erro
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			dev, err := requestOnce(attempts, dial, msg, answerKey)
+			dev, err := requestOnce(attempts, dial, msg, answerKey, clock)
 			if err != nil {
 				return
 			}
@@ -306,22 +312,28 @@ func RequestJoin(ctx context.Context, dial func(context.Context) (net.Conn, erro
 			default:
 			}
 		}()
-		timer := time.NewTimer(exchangeWait)
+		wake := make(chan struct{}, 1)
+		stopWait := clock.AfterFunc(exchangeWait, func() {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		})
 		select {
 		case dev := <-found:
-			timer.Stop()
+			stopWait()
 			return dev, nil
-		case <-timer.C:
+		case <-wake:
 		case <-ctx.Done():
-			timer.Stop()
+			stopWait()
 			return NetDevice{}, contextError(ctx.Err())
 		}
 	}
 }
 
 // requestOnce makes one attempt: it dials, sends the request, and reads and checks the answer. The connection is
-// closed at the end, and when the context ends. It is bounded by exchangeOpen (X-4).
-func requestOnce(ctx context.Context, dial func(context.Context) (net.Conn, error), msg, answerKey []byte) (NetDevice, error) {
+// closed at the end, when the context ends, and exchangeOpen after the dial (X-4).
+func requestOnce(ctx context.Context, dial func(context.Context) (net.Conn, error), msg, answerKey []byte, clock Clock) (NetDevice, error) {
 	conn, err := dial(ctx)
 	if err != nil {
 		return NetDevice{}, &Error{Code: CodeNodeFailed, Err: fmt.Errorf("dial: %w", err)}
@@ -329,9 +341,8 @@ func requestOnce(ctx context.Context, dial func(context.Context) (net.Conn, erro
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if err := conn.SetDeadline(time.Now().Add(exchangeOpen)); err != nil {
-		return NetDevice{}, &Error{Code: CodeNodeFailed, Err: fmt.Errorf("deadline: %w", err)}
-	}
+	limit := clock.AfterFunc(exchangeOpen, func() { _ = conn.Close() })
+	defer limit()
 	if err := writeCarrier(conn, msg); err != nil {
 		return NetDevice{}, err
 	}
@@ -357,6 +368,7 @@ type joinServer struct {
 	requestKey []byte
 	answerKey  []byte
 	ownBytes   []byte
+	clock      Clock
 
 	mu      sync.Mutex
 	conns   map[net.Conn]struct{}
@@ -388,7 +400,7 @@ func (s *joinServer) accept(conn net.Conn) bool {
 	if len(s.conns) >= exchangeMaxConns {
 		return false
 	}
-	if !s.allow(remoteKey(conn), time.Now()) {
+	if !s.allow(remoteKey(conn), s.clock.Now()) {
 		return false
 	}
 	s.conns[conn] = struct{}{}
@@ -437,7 +449,7 @@ func (s *joinServer) closeAll() {
 func (s *joinServer) decide(dev NetDevice) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
+	now := s.clock.Now()
 	switch {
 	case s.held && dev.ID == s.heldDev.ID && dev.NetworkKey == s.heldDev.NetworkKey:
 		s.heldAt = now
@@ -460,12 +472,9 @@ func (s *joinServer) decide(dev NetDevice) ([]byte, bool) {
 }
 
 // handle serves one connection: it reads the request, checks it, decides and writes the answer (X-4, X-5, X-8).
-// A panic closes the connection without stopping the listener.
+// The caller bounds the connection by exchangeOpen. A panic closes the connection without stopping the listener.
 func (s *joinServer) handle(conn net.Conn) {
 	defer func() { _ = recover() }()
-	if err := conn.SetDeadline(time.Now().Add(exchangeOpen)); err != nil {
-		return
-	}
 	msg, err := readCarrier(conn)
 	if err != nil {
 		return
@@ -493,6 +502,11 @@ func (s *joinServer) handle(conn net.Conn) {
 // the inviting device (N-23 step 3). Each new device is passed to admit before its answer is sent. ServeJoin returns
 // nil when the context ends or the invitation ends; both close ln, and the connections in use are closed too.
 func ServeJoin(ctx context.Context, ln net.Listener, inv *Invitation, id *Identity, local Local, admit func(NetDevice) error) error {
+	return serveJoin(ctx, ln, inv, id, local, admit, systemClock{})
+}
+
+// serveJoin is ServeJoin with the clock of the limits given by the caller (X-4, X-6, X-7).
+func serveJoin(ctx context.Context, ln net.Listener, inv *Invitation, id *Identity, local Local, admit func(NetDevice) error, clock Clock) error {
 	var closeOnce sync.Once
 	closeListener := func() { closeOnce.Do(func() { _ = ln.Close() }) }
 	// The listener is closed on every return, so that a refused start does not leave it open (X-8, N-23).
@@ -524,6 +538,7 @@ func ServeJoin(ctx context.Context, ln net.Listener, inv *Invitation, id *Identi
 		requestKey: requestKey,
 		answerKey:  answerKey,
 		ownBytes:   ownBytes,
+		clock:      clock,
 		conns:      make(map[net.Conn]struct{}),
 		windows:    make(map[string]*exchangeWindow),
 	}
@@ -554,6 +569,9 @@ func ServeJoin(ctx context.Context, ln net.Listener, inv *Invitation, id *Identi
 			defer wg.Done()
 			defer s.release(conn)
 			defer func() { _ = conn.Close() }()
+			// The connection closes exchangeOpen after its opening, whatever it is doing (N-20).
+			limit := clock.AfterFunc(exchangeOpen, func() { _ = conn.Close() })
+			defer limit()
 			s.handle(conn)
 		}()
 	}

@@ -1,11 +1,13 @@
 package peer
 
 // The tests of joingroup.go and of the join checks of group.go. Each test names the obligation of the
-// header of joingroup.go that it pins (J-1 to J-14). The fixtures are a real group of the scenario, made
+// header of joingroup.go that it pins (JG-1 to JG-14). The fixtures are a real group of the scenario, made
 // by createGroup, and a new device whose keys come from memberSeeds, so nothing here reaches the network.
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"strings"
@@ -75,24 +77,29 @@ func (c *joinCase) approve(t *testing.T, opening *joinOpening, a Approval) *join
 	return pkg
 }
 
+// adminOpening returns the join opening of the admin's device, which is the inviter of every join here.
+func (c *joinCase) adminOpening() *joinOpening {
+	return openingOf(c.admin.Identity())
+}
+
 // joinedGroup stores the package on the new device, and fails the test on any error.
 func (c *joinCase) joinedGroup(t *testing.T, pkg *joinPackage) (*Group, []byte) {
 	t.Helper()
-	g, conf, err := storeJoined(t.Context(), c.newcomer, c.admin.ID(), c.adminID, pkg)
+	g, conf, err := storeJoined(t.Context(), c.newcomer, c.adminID, c.adminOpening(), pkg)
 	check(t, err)
 	return g, conf
 }
 
 // addSharedVault gives the admin's base a vault, in a new version of the base that the admin's person may
 // edit, and stores the key of the vault. The key is pattern(0x5a).
-func (c *joinCase) addSharedVault(t *testing.T, vault VaultID) {
+func (c *joinCase) addSharedVault(t *testing.T, vault VaultID, keyNumber uint32) {
 	t.Helper()
 	old := *stateInForce(c.admin).base.base
 	nb := old
 	nb.head.version++
 	nb.vaults = append(slices.Clone(old.vaults), sharedVault{
 		id:        bytes.Clone(vault[:]),
-		keyNumber: old.head.keyNumber,
+		keyNumber: keyNumber,
 		access:    []vaultAccess{{person: bytes.Clone(old.people[0].id), role: RoleEditor}},
 	})
 	body, err := nb.encode()
@@ -104,7 +111,7 @@ func (c *joinCase) addSharedVault(t *testing.T, vault VaultID) {
 	if !bytes.Equal(c.admin.SignedBase(), signed) {
 		t.Fatal("the base with the vault is not the base in force")
 	}
-	name := Name{Key: KeyVault, Vault: vault, KeyNumber: old.head.keyNumber}
+	name := Name{Key: KeyVault, Vault: vault, KeyNumber: keyNumber}
 	c.adminStore.set(name, pattern(0x5a, secretLength))
 	c.adminStore.avail[name] = OnlyOpen
 }
@@ -149,7 +156,7 @@ func requireUnchanged(t *testing.T, st *memoryStore, before map[Name][]byte) {
 	}
 }
 
-// J-1: only the admin of the link adds a person, completes a join or removes a device that has not
+// JG-1: only the admin of the link adds a person, completes a join or removes a device that has not
 // completed. The check comes first, so a device that is not the admin gets NotAdmin before anything is read.
 func TestJ1OnlyAdminChanges(t *testing.T) {
 	ctx := t.Context()
@@ -175,7 +182,7 @@ func TestJ1OnlyAdminChanges(t *testing.T) {
 	}
 }
 
-// J-2: a new person is added only when the approval says that the admin has confirmed the number.
+// JG-2: a new person is added only when the approval says that the admin has confirmed the number.
 func TestJ2NumberMustBeConfirmed(t *testing.T) {
 	c := newJoinCase(t)
 	before := groupSnapshot(c.adminStore)
@@ -187,13 +194,13 @@ func TestJ2NumberMustBeConfirmed(t *testing.T) {
 	requireUnchanged(t, c.adminStore, before)
 }
 
-// J-3: an approval names a person with a name of 1 to 200 bytes, gives each vault once and only as reader or
+// JG-3: an approval names a person with a name of 1 to 200 bytes, gives each vault once and only as reader or
 // editor, names a vault of the base, and names a device that is neither listed nor removed. A group at its
 // limit of devices is refused with LimitExceeded.
 func TestJ3ApprovalIsChecked(t *testing.T) {
 	ctx := t.Context()
 	c := newJoinCase(t)
-	c.addSharedVault(t, joinVault)
+	c.addSharedVault(t, joinVault, 1)
 	grant := VaultGrant{Vault: joinVault, Role: RoleReader}
 	adminOpening := &joinOpening{
 		name:          "Duplicate",
@@ -225,6 +232,10 @@ func TestJ3ApprovalIsChecked(t *testing.T) {
 			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("error %v, want %v", err, tc.want)
 			}
+			dev := DeviceID(sha256.Sum256(tc.opening.transport))
+			if err := c.admin.checkApproval(ctx, dev, tc.approval); err == nil {
+				t.Error("checkApproval accepts the approval")
+			}
 			requireUnchanged(t, c.adminStore, before)
 		})
 	}
@@ -246,7 +257,7 @@ func TestJ3ApprovalIsChecked(t *testing.T) {
 	}
 }
 
-// J-4: the next base has the next version and the new person and device, keeps every other entry of the list
+// JG-4: the next base has the next version and the new person and device, keeps every other entry of the list
 // in force, and is the base in force after the merge. The package carries that base.
 func TestJ4NextBaseHoldsTheNewDevice(t *testing.T) {
 	c := newJoinCase(t)
@@ -280,11 +291,11 @@ func TestJ4NextBaseHoldsTheNewDevice(t *testing.T) {
 	}
 }
 
-// J-5: each key message goes to the new device and is signed by the admin. The session part and the group key
+// JG-5: each key message goes to the new device and is signed by the admin. The session part and the group key
 // come first, then one key for each granted vault. A vault key is sent only for a vault the person may use.
 func TestJ5KeyMessagesGoOnlyToTheNewDevice(t *testing.T) {
 	c := newJoinCase(t)
-	c.addSharedVault(t, joinVault)
+	c.addSharedVault(t, joinVault, 1)
 	pkg := c.approve(t, c.opening, okApproval(VaultGrant{Vault: joinVault, Role: RoleEditor}))
 	wantKinds := []keyKind{keyKindSessionPart, keyKindGroup, keyKindVault}
 	if len(pkg.keys) != len(wantKinds) {
@@ -303,14 +314,14 @@ func TestJ5KeyMessagesGoOnlyToTheNewDevice(t *testing.T) {
 
 	// A vault that the approval does not name gets no key message.
 	other := newJoinCase(t)
-	other.addSharedVault(t, joinVault)
+	other.addSharedVault(t, joinVault, 1)
 	pkg = other.approve(t, other.opening, okApproval())
 	if len(pkg.keys) != 2 {
 		t.Errorf("without a vault the package has %d key messages, want 2", len(pkg.keys))
 	}
 }
 
-// J-6: the base, the changes and the key messages are written in one Replace. A failed write leaves the list in
+// JG-6: the base, the changes and the key messages are written in one Replace. A failed write leaves the list in
 // memory and the store as they were, and the admin can make the approval again once the store works.
 func TestJ6FailedReplaceChangesNothing(t *testing.T) {
 	ctx := t.Context()
@@ -336,12 +347,12 @@ func TestJ6FailedReplaceChangesNothing(t *testing.T) {
 	}
 }
 
-// J-7: the key messages that the admin keeps are those of the devices that have not completed the join. They
+// JG-7: the key messages that the admin keeps are those of the devices that have not completed the join. They
 // are dropped when the device completes the join.
 func TestJ7KeyMessagesKeptOnlyWhileNotCompleted(t *testing.T) {
 	ctx := t.Context()
 	c := newJoinCase(t)
-	c.addSharedVault(t, joinVault)
+	c.addSharedVault(t, joinVault, 1)
 	pkg := c.approve(t, c.opening, okApproval(VaultGrant{Vault: joinVault, Role: RoleEditor}))
 
 	msgs, err := decodeKeyMessages(c.adminStore.raw(keyMessagesName))
@@ -364,7 +375,7 @@ func TestJ7KeyMessagesKeptOnlyWhileNotCompleted(t *testing.T) {
 	}
 }
 
-// J-8: LoadGroup takes a device that holds no group signing seed when the device is listed in the base in force.
+// JG-8: LoadGroup takes a device that holds no group signing seed when the device is listed in the base in force.
 // This is what lets a joined device load its group.
 func TestJ8JoinedDeviceLoadsWhenListed(t *testing.T) {
 	c := newJoinCase(t)
@@ -383,7 +394,7 @@ func TestJ8JoinedDeviceLoadsWhenListed(t *testing.T) {
 	}
 }
 
-// J-9: LoadGroup takes an absent group signing seed only on a device that is not the admin. On the admin the
+// JG-9: LoadGroup takes an absent group signing seed only on a device that is not the admin. On the admin the
 // absent seed is CodeKeyMissing.
 func TestJ9AbsentSeedOnlyForNonAdmin(t *testing.T) {
 	c := newJoinCase(t)
@@ -398,7 +409,7 @@ func TestJ9AbsentSeedOnlyForNonAdmin(t *testing.T) {
 	checkCode(t, err, CodeKeyMissing)
 }
 
-// J-10: storeJoined checks the package before anything is written. Each change below is refused, and the store of
+// JG-10: storeJoined checks the package before anything is written. Each change below is refused, and the store of
 // the new device keeps no new item.
 func TestJ10StoreJoinedChecksThePackage(t *testing.T) {
 	ctx := t.Context()
@@ -407,7 +418,7 @@ func TestJ10StoreJoinedChecksThePackage(t *testing.T) {
 
 	// The unchanged package is accepted, so each refusal below comes from its change.
 	valid, st := freshNewcomer(t, 0x31)
-	if _, _, err := storeJoined(ctx, valid, c.admin.ID(), c.adminID, clonePackage(pkg)); err != nil {
+	if _, _, err := storeJoined(ctx, valid, c.adminID, c.adminOpening(), clonePackage(pkg)); err != nil {
 		t.Fatalf("the valid package is refused: %v", err)
 	}
 	if _, err := LoadGroup(ctx, st); err != nil {
@@ -421,11 +432,14 @@ func TestJ10StoreJoinedChecksThePackage(t *testing.T) {
 		change  func(t *testing.T, p *joinPackage, id *Identity)
 		code    Code
 	}
-	foreignLink, _ := forgeLink(t, DeviceID{0x42})
+	// The link is the create link of another group, made by its own admin, so the inviter is not its admin.
+	other, err := createGroup(ctx, newMemoryStore(), testOptions(), rand.Reader)
+	check(t, err)
+	foreignLink := other.SignedLink()
 	tests := []badJoin{
 		{name: "link of another group", seed: 0x31, change: func(_ *testing.T, p *joinPackage, _ *Identity) {
 			p.objects[0].Bytes = foreignLink
-		}, code: WrongGroup},
+		}, code: NotAdmin},
 		{name: "inviter is not the admin", seed: 0x31, inviter: true, code: NotAdmin},
 		{name: "no base after the link", seed: 0x31, change: func(_ *testing.T, p *joinPackage, _ *Identity) {
 			p.objects = p.objects[:1]
@@ -443,7 +457,7 @@ func TestJ10StoreJoinedChecksThePackage(t *testing.T) {
 		}},
 		{name: "key message for another device", seed: 0x31, change: func(t *testing.T, p *joinPackage, id *Identity) {
 			p.keys[0] = c.sealedFor(t, id, keyKindSessionPart, VaultID{}, pattern(0x78, sessionPartLength), DeviceID{0x12}, KeyReceiving1)
-		}},
+		}, code: WrongRecipient},
 		{name: "vault key for a vault the person may not use", seed: 0x31, change: func(t *testing.T, p *joinPackage, id *Identity) {
 			p.keys = append(p.keys, c.sealedFor(t, id, keyKindVault, VaultID{0x66}, pattern(0x67, secretLength), id.DeviceID(), KeyReceiving2))
 		}, code: NoAccess},
@@ -455,13 +469,14 @@ func TestJ10StoreJoinedChecksThePackage(t *testing.T) {
 			if tc.change != nil {
 				tc.change(t, p, id)
 			}
-			inviter := c.adminID
+			inviter, inviterOp := c.adminID, c.adminOpening()
 			if tc.inviter {
-				inviter = id.DeviceID()
+				// The inviter is this device itself: its own opening matches its id, and it is not the admin.
+				inviter, inviterOp = id.DeviceID(), openingOf(id)
 			}
 			before := groupSnapshot(st)
 			puts := st.puts
-			g, conf, err := storeJoined(ctx, id, c.admin.ID(), inviter, p)
+			g, conf, err := storeJoined(ctx, id, inviter, inviterOp, p)
 			if err == nil {
 				t.Fatalf("the package is accepted: group %v, confirmation %d bytes", g, len(conf))
 			}
@@ -476,16 +491,16 @@ func TestJ10StoreJoinedChecksThePackage(t *testing.T) {
 	}
 }
 
-// J-10 for a granted vault: a package without the key of the vault that the person may use is refused.
+// JG-10 for a granted vault: a package without the key of the vault that the person may use is refused.
 func TestJ10GrantedVaultKeyIsRequired(t *testing.T) {
 	c := newJoinCase(t)
-	c.addSharedVault(t, joinVault)
+	c.addSharedVault(t, joinVault, 1)
 	pkg := c.approve(t, c.opening, okApproval(VaultGrant{Vault: joinVault, Role: RoleEditor}))
 	id, st := freshNewcomer(t, 0x31)
 	p := clonePackage(pkg)
 	p.keys = p.keys[:2]
 	before := groupSnapshot(st)
-	_, _, err := storeJoined(t.Context(), id, c.admin.ID(), c.adminID, p)
+	_, _, err := storeJoined(t.Context(), id, c.adminID, c.adminOpening(), p)
 	checkCode(t, err, KeyCheckFailed)
 	if !errors.Is(err, errNoVaultKey) {
 		t.Errorf("error %v, want %v", err, errNoVaultKey)
@@ -493,7 +508,7 @@ func TestJ10GrantedVaultKeyIsRequired(t *testing.T) {
 	requireUnchanged(t, st, before)
 }
 
-// J-11: storeJoined writes all new items in one Put. A failed Put leaves none of them, and a successful one
+// JG-11: storeJoined writes all new items in one Put. A failed Put leaves none of them, and a successful one
 // calls Put once and never Replace.
 func TestJ11OnePut(t *testing.T) {
 	ctx := t.Context()
@@ -503,13 +518,13 @@ func TestJ11OnePut(t *testing.T) {
 
 	st.putErr = errors.New("disk full")
 	before := groupSnapshot(st)
-	_, _, err := storeJoined(ctx, id, c.admin.ID(), c.adminID, clonePackage(pkg))
+	_, _, err := storeJoined(ctx, id, c.adminID, c.adminOpening(), clonePackage(pkg))
 	checkCode(t, err, CodeStoreFailed)
 	requireUnchanged(t, st, before)
 
 	st.putErr = nil
 	puts, replaces := st.puts, st.replaces
-	_, _, err = storeJoined(ctx, id, c.admin.ID(), c.adminID, clonePackage(pkg))
+	_, _, err = storeJoined(ctx, id, c.adminID, c.adminOpening(), clonePackage(pkg))
 	check(t, err)
 	if st.puts != puts+1 {
 		t.Errorf("storeJoined made %d calls to Put, want 1", st.puts-puts)
@@ -519,7 +534,7 @@ func TestJ11OnePut(t *testing.T) {
 	}
 }
 
-// J-12: completeJoin takes a confirmation only from a device that is listed, and only one that is signed by
+// JG-12: completeJoin takes a confirmation only from a device that is listed, and only one that is signed by
 // that device's own transport key.
 func TestJ12CompleteJoinNeedsListedDeviceAndOwnConfirmation(t *testing.T) {
 	ctx := t.Context()
@@ -563,7 +578,7 @@ func TestJ12CompleteJoinNeedsListedDeviceAndOwnConfirmation(t *testing.T) {
 	}
 }
 
-// J-13: NotCompleted lists the devices, other than the admin, that have no confirmation of the base in force.
+// JG-13: NotCompleted lists the devices, other than the admin, that have no confirmation of the base in force.
 // A confirmation of an older base stays after a newer base (M-14).
 func TestJ13NotCompletedListsWhoHasNotConfirmed(t *testing.T) {
 	c := newJoinCase(t)
@@ -592,7 +607,233 @@ func TestJ13NotCompletedListsWhoHasNotConfirmed(t *testing.T) {
 	}
 }
 
-// J-14: RemoveNotCompleted removes only a device that NotCompleted lists. The removed device is then refused by
+// JG-5 and JG-10: a vault whose key has a number other than the group's is stored under its own number, and the new
+// person gets the role that the approval names. The group key and the session part are the admin's own values.
+func TestJ15RotatedVaultKeepsItsOwnKeyNumber(t *testing.T) {
+	c := newJoinCase(t)
+	c.addSharedVault(t, joinVault, 2)
+	pkg := c.approve(t, c.opening, okApproval(VaultGrant{Vault: joinVault, Role: RoleEditor}))
+	member, _ := c.joinedGroup(t, pkg)
+
+	for _, name := range []Name{nameOf(KeyGroup, false, 1), nameOf(KeySessionPart, false, 1)} {
+		want := c.adminStore.raw(name)
+		if want == nil {
+			t.Fatalf("the admin holds no %v of key number 1", name.Key)
+		}
+		if got := c.store.raw(name); !bytes.Equal(got, want) {
+			t.Errorf("the stored %v differs from the admin's", name.Key)
+		}
+	}
+	if got := c.store.raw(Name{Key: KeyVault, Vault: joinVault, KeyNumber: 2}); !bytes.Equal(got, pattern(0x5a, secretLength)) {
+		t.Error("the vault key of number 2 is not stored with its value")
+	}
+	if c.store.raw(Name{Key: KeyVault, Vault: joinVault, KeyNumber: 1}) != nil {
+		t.Error("the vault key is stored under the group's key number")
+	}
+
+	// The joined group loads from the newcomer's store, locked and open.
+	c.store.lock()
+	_, err := LoadGroup(t.Context(), c.store)
+	check(t, err)
+	c.store.unlock()
+	_, err = LoadGroup(t.Context(), c.store)
+	check(t, err)
+
+	d, ok := findDevice(member.Members(), c.newcomer.DeviceID())
+	if !ok {
+		t.Fatal("the joined device is not listed")
+	}
+	granted := false
+	for _, v := range stateInForce(member).base.base.vaults {
+		if !bytes.Equal(v.id, joinVault[:]) {
+			continue
+		}
+		for _, a := range v.access {
+			if bytes.Equal(a.person, d.Person[:]) && a.role == RoleEditor {
+				granted = true
+			}
+		}
+	}
+	if !granted {
+		t.Errorf("the new person has no %v access to the vault in the base", RoleEditor)
+	}
+}
+
+// JG-3 and JG-7: a vault key that an approval needs is read under the store's lock and must be present. While the
+// store is locked the approval gets CodeLocked, and without the key it gets CodeKeyMissing. Neither case writes
+// anything, and checkApproval writes nothing even when the approval is valid.
+func TestJ16VaultKeyNeededForApproval(t *testing.T) {
+	ctx := t.Context()
+	c := newJoinCase(t)
+	c.addSharedVault(t, joinVault, 1)
+	grant := okApproval(VaultGrant{Vault: joinVault, Role: RoleReader})
+
+	before := groupSnapshot(c.adminStore)
+	check(t, c.admin.checkApproval(ctx, c.newcomer.DeviceID(), grant))
+	requireUnchanged(t, c.adminStore, before)
+
+	c.adminStore.lock()
+	puts, replaces := c.adminStore.puts, c.adminStore.replaces
+	_, err := c.admin.addNewPerson(ctx, c.opening, grant)
+	checkCode(t, err, CodeLocked)
+	checkCode(t, c.admin.checkApproval(ctx, c.newcomer.DeviceID(), grant), CodeLocked)
+	if c.adminStore.puts != puts || c.adminStore.replaces != replaces {
+		t.Error("a refused approval wrote to the store")
+	}
+	c.adminStore.unlock()
+
+	c.adminStore.remove(Name{Key: KeyVault, Vault: joinVault, KeyNumber: 1})
+	before = groupSnapshot(c.adminStore)
+	_, err = c.admin.addNewPerson(ctx, c.opening, grant)
+	checkCode(t, err, CodeKeyMissing)
+	checkCode(t, c.admin.checkApproval(ctx, c.newcomer.DeviceID(), grant), CodeKeyMissing)
+	requireUnchanged(t, c.adminStore, before)
+}
+
+// JG-4: an addition that is valid in the list in force is taken into the next base, and the new device
+// accepts the package and lists the added device.
+func TestJ4NextBaseTakesInAnAddition(t *testing.T) {
+	c := newJoinCase(t)
+	phone := personalPhone(t, fixtures(t))
+	addJoiner(t, c.admin, fixtures(t), phone)
+
+	pkg := c.approve(t, c.opening, okApproval())
+	base, err := parseObject(ObjectBase, c.admin.SignedBase())
+	check(t, err)
+	if !slices.ContainsFunc(base.base.devices, func(d deviceEntry) bool { return d.id == phone.entry.id }) {
+		t.Error("the next base does not list the added device")
+	}
+	member, _ := c.joinedGroup(t, pkg)
+	if !listsDevice(member.Members(), phone.entry.id) {
+		t.Error("the new device does not list the added device")
+	}
+}
+
+// JG-10: the keys of the inviter and of this device must be the listed ones, and the group key must fit
+// the key check of the base. Each failure writes nothing.
+func TestJ10KeysOfInviterDeviceAndBase(t *testing.T) {
+	ctx := t.Context()
+	other, _ := freshNewcomer(t, 0x41)
+	refused := func(t *testing.T, c *joinCase, inviterOpening *joinOpening, pkg *joinPackage, code Code, want error) {
+		t.Helper()
+		before := groupSnapshot(c.store)
+		puts := c.store.puts
+		_, _, err := storeJoined(ctx, c.newcomer, c.adminID, inviterOpening, pkg)
+		checkCode(t, err, code)
+		if !errors.Is(err, want) {
+			t.Errorf("error %v, want %v", err, want)
+		}
+		requireUnchanged(t, c.store, before)
+		if c.store.puts != puts {
+			t.Error("a refused package called Put")
+		}
+	}
+
+	t.Run("inviter keys differ from the list", func(t *testing.T) {
+		c := newJoinCase(t)
+		pkg := c.approve(t, c.opening, okApproval())
+		for _, change := range []func(o *joinOpening){
+			func(o *joinOpening) { o.transport = other.PublicKey(KeyTransport) },
+			func(o *joinOpening) { o.recordSigning = other.PublicKey(KeyRecordSigning) },
+			func(o *joinOpening) { o.receiving1 = other.PublicKey(KeyReceiving1) },
+			func(o *joinOpening) { o.receiving2 = other.PublicKey(KeyReceiving2) },
+		} {
+			opening := c.adminOpening()
+			change(opening)
+			refused(t, c, opening, pkg, IdentityMismatch, errInviterKeys)
+		}
+	})
+
+	t.Run("this device is listed with another key", func(t *testing.T) {
+		c := newJoinCase(t)
+		opening := openingOf(c.newcomer)
+		opening.recordSigning = other.PublicKey(KeyRecordSigning)
+		pkg := c.approve(t, opening, okApproval())
+		refused(t, c, c.adminOpening(), pkg, IdentityMismatch, errIdentityKeys)
+	})
+
+	t.Run("base with another key check", func(t *testing.T) {
+		c := newJoinCase(t)
+		pkg := c.approve(t, c.opening, okApproval())
+		base, err := parseObject(ObjectBase, pkg.objects[1].Bytes)
+		check(t, err)
+		nb := *base.base
+		nb.head.keyCheck = pattern(0x13, len(nb.head.keyCheck))
+		body, err := nb.encode()
+		check(t, err)
+		pkg.objects[1].Bytes = signScenario(t, labelSignBase, body)
+		refused(t, c, c.adminOpening(), pkg, KeyCheckFailed, errKeyCheck)
+	})
+}
+
+// JG-8: a joined device loads its group again and again without a write. A device without the group
+// signing seed that the base in force no longer lists does not load.
+func TestJ8RepeatedLoadAndUnlistedDevice(t *testing.T) {
+	ctx := t.Context()
+	c := newJoinCase(t)
+	pkg := c.approve(t, c.opening, okApproval())
+	member, _ := c.joinedGroup(t, pkg)
+
+	before := groupSnapshot(c.store)
+	for range 2 {
+		g, err := LoadGroup(ctx, c.store)
+		check(t, err)
+		if n := len(g.Members().Devices); n != 2 {
+			t.Errorf("the loaded group lists %d devices, want 2", n)
+		}
+	}
+	requireUnchanged(t, c.store, before)
+
+	check(t, c.admin.RemoveNotCompleted(ctx, c.newcomer.DeviceID()))
+	mustApply(t, member, SignedObject{Kind: ObjectBase, Bytes: c.admin.SignedBase()})
+	_, err := LoadGroup(ctx, c.store)
+	checkCode(t, err, CodeKeyMismatch)
+	if !errors.Is(err, errNotListed) {
+		t.Errorf("error %v, want %v", err, errNotListed)
+	}
+}
+
+// JG-13: a normal session between the new device and the admin completes the join without completeJoin,
+// whichever of the two dials.
+func TestJ13SessionCompletesTheJoin(t *testing.T) {
+	for _, newcomerDials := range []bool{true, false} {
+		c := newJoinCase(t)
+		pkg := c.approve(t, c.opening, okApproval())
+		member, _ := c.joinedGroup(t, pkg)
+		if n := len(c.admin.NotCompleted()); n != 1 {
+			t.Fatalf("%d devices are not completed before the session, want 1", n)
+		}
+		dialler, listener := member, c.admin
+		if !newcomerDials {
+			dialler, listener = c.admin, member
+		}
+		if _, derr, aerr := exchangeOver(t, dialler, listener.Identity().DeviceID(), listener); derr != nil || aerr != nil {
+			t.Fatalf("newcomer dials %v: dial %v; accept %v", newcomerDials, derr, aerr)
+		}
+		if got := c.admin.NotCompleted(); len(got) != 0 {
+			t.Errorf("newcomer dials %v: NotCompleted after the session = %v, want none", newcomerDials, got)
+		}
+	}
+}
+
+// JG-14: a session of a removed device is refused by the admin.
+func TestJ14SessionOfRemovedDeviceIsRefused(t *testing.T) {
+	c := newJoinCase(t)
+	pkg := c.approve(t, c.opening, okApproval())
+	member, _ := c.joinedGroup(t, pkg)
+	check(t, c.admin.RemoveNotCompleted(t.Context(), c.newcomer.DeviceID()))
+
+	// The removed device may see the refusal only after its Dial returns, so the admin's side is checked.
+	_, _, aerr := exchangeOver(t, member, c.adminID, c.admin)
+	if aerr == nil {
+		t.Fatal("the admin accepts the session of the removed device")
+	}
+	if listsDevice(c.admin.Members(), c.newcomer.DeviceID()) {
+		t.Error("the removed device is listed again")
+	}
+}
+
+// JG-14: RemoveNotCompleted removes only a device that NotCompleted lists. The removed device is then refused by
 // the standing check, and its person and key messages go with it.
 func TestJ14RemovesOnlyNotCompleted(t *testing.T) {
 	ctx := t.Context()
