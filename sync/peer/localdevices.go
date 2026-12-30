@@ -1,9 +1,23 @@
 package peer
 
-// Inputs: the verified sightings of one device (salt and tag pair, key number, source address, time), and
+// Inputs: the verified sightings of one device (salt and tag pair, group key number, source address, time), and
 // the confirm and failed events of Open. Outputs: the addresses of the device in dial order, and whether a
 // change makes the view of Discovery differ. Calls: package net/netip, slices and time only; this file has no
 // clock, no network and no log, so every rule is a plain function of its arguments. Values are never printed.
+//
+// A recorded announcement can be replayed by anyone on the local network, with any port and from any address,
+// because the tag covers only the salt and the device identifier. So a replay must never push out a genuine
+// address. The rules below make that hold:
+//   - A pair remembers the address it came from first. A pair that is not remembered is "fresh".
+//   - An address is "original" when it is the first address of some pair, or when a fresh pair came from it.
+//     Originals are listed first and are evicted only by a fresh pair.
+//   - A replay of a known pair cannot remove an original address: it can only evict non-original entries.
+//   - A new announcement after an address change is fresh, so the new address is original and listed first.
+//   - A device with two interfaces sends one pair from two addresses, and both are listed.
+//   - Confirmed addresses, those of a session that opened, are never evicted until a session through them fails.
+// Remaining limit: pairs recorded while this device was not listening count as fresh to it. One host can then
+// take only 2 of the 4 places, and an address with a confirmed session stays. A false address still ends in a
+// refused session (LD-1).
 
 import (
 	"net/netip"
@@ -29,20 +43,19 @@ type localPair struct {
 // foundAddress is one address of a device, with the time and the order of its last sighting.
 type foundAddress struct {
 	address   netip.AddrPort
-	heard     time.Time
-	order     uint64 // rises with every sighting; a larger value is more recent
-	original  bool   // the address of the first sighting of the device; it is listed first and evicted last
-	confirmed bool   // a session with this address opened and has not failed since; it is not evicted
+	heard     time.Time // last time a matching announcement came from it
+	order     uint64    // from the counter of the device; a higher value is newer
+	original  bool      // it was the first address of some pair, or a fresh pair came from it
+	confirmed bool      // the last session through it opened and has not failed since
 }
 
 // foundDevice holds what the local network shows about one device of the group.
 type foundDevice struct {
 	addresses []foundAddress
-	pairs     map[localPair]netip.AddrPort // announcement -> address it came from
-	pairOrder []localPair                  // pairs in the order they were first heard
-	origin    netip.AddrPort               // address of the first sighting; invalid before it
+	pairs     map[localPair]netip.AddrPort // pair -> the first address it came from
+	pairOrder []localPair                  // the remembered pairs, oldest first
 	counter   uint64
-	keyNumber uint32 // group key number that verified the last sighting
+	keyNumber uint32 // highest group key number whose session part verified a sighting
 }
 
 // newFoundDevice returns a device with no address.
@@ -55,42 +68,51 @@ func newFoundDevice() *foundDevice {
 func (f *foundDevice) hear(pair localPair, keyNumber uint32, addr netip.AddrPort, now time.Time) bool {
 	before := f.list()
 	oldKey := f.keyNumber
-	if !f.origin.IsValid() {
-		f.origin = addr
-	}
-	if _, known := f.pairs[pair]; !known {
+	first, known := f.pairs[pair]
+	fresh := !known
+	if fresh {
 		if len(f.pairOrder) == maxLocalPairs {
 			delete(f.pairs, f.pairOrder[0])
 			f.pairOrder = slices.Delete(f.pairOrder, 0, 1)
 		}
 		f.pairOrder = append(f.pairOrder, pair)
+		f.pairs[pair] = addr
+		first = addr
 	}
-	f.pairs[pair] = addr
-	f.keyNumber = keyNumber
-	f.addAddress(addr, now)
+	original := fresh || addr == first
+	f.addAddress(addr, now, fresh, original)
+	if keyNumber > f.keyNumber {
+		f.keyNumber = keyNumber
+	}
 	return !slices.Equal(before, f.list()) || oldKey != f.keyNumber
 }
 
-// addAddress adds an address or refreshes it. Over the limit of its IPv4 address, or of the list, one
-// unconfirmed address is evicted: a non-original one first, then the least recently heard. When none is
-// unconfirmed, the new address is dropped.
-func (f *foundDevice) addAddress(addr netip.AddrPort, now time.Time) {
-	f.counter++
+// addAddress adds an address or refreshes it. A listed address is refreshed and nothing is evicted. A new
+// address goes in when the limit of its IPv4 address and the limit of the list allow it, or when one entry
+// that may go is found (see victim). Otherwise the new address is dropped.
+func (f *foundDevice) addAddress(addr netip.AddrPort, now time.Time, fresh, original bool) {
 	for i := range f.addresses {
 		if f.addresses[i].address == addr {
 			f.addresses[i].heard = now
-			f.addresses[i].order = f.counter
+			if original {
+				f.addresses[i].original = true
+			}
+			if fresh {
+				f.counter++
+				f.addresses[i].order = f.counter
+			}
 			return
 		}
 	}
+	f.counter++
 	if f.sameHost(addr.Addr()) >= maxPortsPerHost {
-		i := f.victim(func(a foundAddress) bool { return a.address.Addr() == addr.Addr() })
+		i := f.victim(fresh, func(a foundAddress) bool { return a.address.Addr() == addr.Addr() })
 		if i < 0 {
 			return
 		}
 		f.remove(i)
 	} else if len(f.addresses) >= maxLocalAddresses {
-		i := f.victim(func(foundAddress) bool { return true })
+		i := f.victim(fresh, func(foundAddress) bool { return true })
 		if i < 0 {
 			return
 		}
@@ -100,7 +122,7 @@ func (f *foundDevice) addAddress(addr netip.AddrPort, now time.Time) {
 		address:  addr,
 		heard:    now,
 		order:    f.counter,
-		original: addr == f.origin,
+		original: original,
 	})
 }
 
@@ -115,35 +137,41 @@ func (f *foundDevice) sameHost(ip netip.Addr) int {
 	return n
 }
 
-// victim returns the index of the address to evict among the unconfirmed ones that match, or -1.
-// A non-original address goes before an original one, and the least recently heard goes first.
-func (f *foundDevice) victim(match func(foundAddress) bool) int {
+// victim returns the index of the address to evict among those that match, or -1. Only an unconfirmed address
+// may go, and an original one only for a fresh pair. A non-original address goes before an original one, and
+// the one heard longest ago goes first.
+func (f *foundDevice) victim(fresh bool, match func(foundAddress) bool) int {
 	best := -1
 	for i, a := range f.addresses {
-		if a.confirmed || !match(a) {
+		if a.confirmed || (a.original && !fresh) || !match(a) {
 			continue
 		}
-		if best < 0 {
-			best = i
-			continue
-		}
-		b := f.addresses[best]
-		if a.original != b.original {
-			if !a.original {
-				best = i
-			}
-			continue
-		}
-		if a.order < b.order {
+		if best < 0 || evictsBefore(a, f.addresses[best]) {
 			best = i
 		}
 	}
 	return best
 }
 
+// evictsBefore reports whether a goes before b when one of them must be evicted.
+func evictsBefore(a, b foundAddress) bool {
+	if a.original != b.original {
+		return !a.original
+	}
+	if !a.heard.Equal(b.heard) {
+		return a.heard.Before(b.heard)
+	}
+	return a.order < b.order
+}
+
 // remove deletes the address at index i, keeping the order of the others.
 func (f *foundDevice) remove(i int) {
 	f.addresses = slices.Delete(f.addresses, i, i+1)
+}
+
+// listsHost reports whether one of the addresses of the device has this IPv4 address.
+func (f *foundDevice) listsHost(ip netip.Addr) bool {
+	return f.sameHost(ip) > 0
 }
 
 // expire removes the addresses heard before the given time. Their announcements stay known. It reports
@@ -160,12 +188,11 @@ func (f *foundDevice) expire(before time.Time) bool {
 	return !slices.Equal(old, f.list())
 }
 
-// confirm marks the address as used by an open session, so that eviction keeps it.
+// confirm marks the address as used by an open session, and clears the mark of every other address, so that
+// only the address of the last session is protected from eviction.
 func (f *foundDevice) confirm(addr netip.AddrPort) {
 	for i := range f.addresses {
-		if f.addresses[i].address == addr {
-			f.addresses[i].confirmed = true
-		}
+		f.addresses[i].confirmed = f.addresses[i].address == addr
 	}
 }
 
@@ -178,8 +205,8 @@ func (f *foundDevice) failed(addr netip.AddrPort) {
 	}
 }
 
-// list returns the addresses in dial order: the original address first, then the others, each group with the
-// most recently heard first.
+// list returns the addresses in dial order: the original ones first, by most recent order, then the others,
+// by most recent order. It returns a copy.
 func (f *foundDevice) list() []netip.AddrPort {
 	sorted := slices.Clone(f.addresses)
 	slices.SortFunc(sorted, func(a, b foundAddress) int {

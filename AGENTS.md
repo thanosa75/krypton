@@ -16,7 +16,7 @@ vectors in `doc/vectors`, a second program in `doc/recheck` that recalculates th
 | `doc/recheck/` | Go module, standard library only, that recalculates the test vectors from the text of the specifications; run `go run .` there after a change |
 | `site/` | Landing page: static HTML and CSS, not published |
 | `press-kit/` | Logos, icons, colours and facts |
-| `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` (device keys, joining code, invitation, creation of a group, relay list, signed list of members and devices, encrypted session, and network node of each group) local discovery of the devices of a group, and `replica` (no code yet) |
+| `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` (device keys, joining code, invitation, creation of a group, relay list, signed list of members and devices, encrypted session, network node of each group, and local discovery of the devices of a group) and `replica` (no code yet) |
 | `dev/`, `Makefile` | Checks, used by the hooks and by CI |
 | `.claude/skills/dark-factory/` | Runs stories or whole phases, in parallel, up to merged pull requests |
 

@@ -14,19 +14,21 @@ package peer
 // Obligations, each pinned by a test:
 //   LD-1 A device is listed only after an announcement whose tag verifies with a session part of a group key
 //        number that this discovery holds, for a member of SetDevices (TestDiscoveryIgnoresOthers, TestFalseAnnouncement).
-//   LD-2 The own announcement, heard back on the link, is never listed (TestDiscoveryStates).
-//   LD-3 Only members of the last SetDevices are listed, and a removed member disappears from the view at once (TestDiscoveryRemovesDevice).
+//   LD-2 The own announcement, heard back on the link, is never listed (TestDiscoveryFindsAndOpensSession, which
+//        expects exactly one device, and TestDiscoveryStates).
+//   LD-3 Only members of the last SetDevices are listed, and a removed member disappears from the view at once (TestDiscoverySetDevicesRemoves).
 //   LD-4 Open tries the listed addresses in order and returns the first session; without an address it gives
-//        CodeDeviceNotFound (TestDiscoveryFindsAndOpensSession, TestDialFailure).
+//        CodeDeviceNotFound (TestDiscoveryFindsAndOpensSession, TestDiscoveryOpenWithoutAddress, TestDialFailure).
 //   LD-5 The state reports the local network: LocalNoPermission for a refused permission, LocalBlocked when no
-//        own announcement comes back, LocalSearching otherwise (TestDiscoveryStates).
+//        own announcement comes back, LocalSearching only after one has come back (TestDiscoveryStates).
 //   LD-6 An announcement holds only the fields of Table 9 (TestAnnouncementHoldsOnlySpecFields).
 //   LD-7 After Close, or the end of the context, every call returns CodeNodeStopped and View still answers
 //        (TestDiscoveryClose).
-//   LD-8 An invalid configuration stops the start with CodeInvalidArgument, and a missing group key with
-//        proof.go's errNoGroupKey for a missing group key number (TestDiscoveryBadConfiguration).
+//   LD-8 An invalid configuration stops the start with CodeInvalidArgument (TestDiscoveryBadConfiguration).
 //   LD-9 Sightings of one source address are limited to localRate a second; the excess is dropped before any
-//        tag check (TestFalseAnnouncement, subtest "flood").
+//        tag check, and a source that is listed for a device is not refused a place (TestFalseAnnouncement, subtest "flood").
+//   LD-10 A new announcement, with a new instance, salt and tag, is sent when the own addresses change (TestDiscoveryAfterAddressChange).
+//   LD-11 A replay of a known announcement never removes a genuine address (TestFalseAnnouncement, TestFoundDevice...).
 
 import (
 	"context"
@@ -240,8 +242,9 @@ func loadGroupKeys(ctx context.Context, cfg DiscoveryConfig) ([]groupKey, error)
 }
 
 // SetDevices replaces the members of the group that discovery looks for. The own identifier is ignored.
-// A device that is no longer a member has left the view when SetDevices returns (LD-3). It gives
-// CodeNodeStopped after Close.
+// A device that is no longer a member has left the view when SetDevices returns (LD-3). The own announcement
+// is sent again at once, so that the other devices answer the query and their announcements can be matched
+// with the new members. It gives CodeNodeStopped after Close.
 func (d *Discovery) SetDevices(ids []DeviceID) error {
 	if err := d.alive(); err != nil {
 		return err
@@ -257,7 +260,7 @@ func (d *Discovery) SetDevices(ids []DeviceID) error {
 	d.mu.Unlock()
 	pruned := make(chan struct{})
 	select {
-	case d.work <- func(r *runLoop) { r.pruneMembers(); close(pruned) }:
+	case d.work <- func(r *runLoop) { r.pruneMembers(); r.publish(); close(pruned) }:
 	case <-d.done:
 		return stoppedDiscovery()
 	}
@@ -314,34 +317,44 @@ func (d *Discovery) OpenAddress(ctx context.Context, id DeviceID, addr netip.Add
 }
 
 // dialDevice opens a TCP connection to the address under the local dial policy, then runs Dial with the identity.
-// Dial closes the connection on every error, so this function does not.
+// Dial closes the connection on every error, so this function does not. The state is read for dialFailure.
 func (d *Discovery) dialDevice(ctx context.Context, id DeviceID, addr netip.AddrPort) (*Session, error) {
 	dctx, cancel := context.WithTimeout(ctx, localDialLimit)
 	conn, err := d.policy.dial(dctx, purposeLocal, "tcp", addr.String())
 	cancel()
 	if err != nil {
-		return nil, dialFailure(runtime.GOOS, err)
+		return nil, dialFailure(runtime.GOOS, err, d.localState())
 	}
 	sess, err := Dial(ctx, conn, d.cfg.Identity, id)
 	if err != nil {
-		return nil, dialFailure(runtime.GOOS, err)
+		return nil, dialFailure(runtime.GOOS, err, d.localState())
 	}
 	return sess, nil
 }
 
-// dialFailure gives the code of a failed dial. An error that already has a code keeps it. A refusal of the
-// local network permission gives CodeLocalPermission, a refused connection gives CodeDestinationRefused, and
-// anything else gives CodeConnectionFailed. On macOS EHOSTUNREACH counts as a refusal, as in localFailure (mdns.go).
-func dialFailure(goos string, err error) error {
+// localState returns the state of the view.
+func (d *Discovery) localState() LocalState {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.view.State
+}
+
+// dialFailure gives the code of a failed unicast dial. An error that already has a code keeps it. A refused
+// local network permission gives CodeLocalPermission, and anything else, a refused connection included, gives
+// CodeConnectionFailed. The unicast dial is not classified like a multicast send (localFailure, mdns.go):
+// on macOS EHOSTUNREACH is also the error of a device that is switched off. So it counts as a refused
+// permission only when discovery already is in LocalNoPermission. Its effect on the state was not tested on
+// a Mac (see the manual check of KR-048). The cause stays in the error.
+func dialFailure(goos string, err error, state LocalState) error {
+	if err == nil {
+		return nil
+	}
 	var coded *Error
 	if errors.As(err, &coded) {
 		return err
 	}
-	if permissionRefused(goos, err) || (goos == "darwin" && errors.Is(err, syscall.EHOSTUNREACH)) {
+	if permissionRefused(goos, err) || (goos == "darwin" && state == LocalNoPermission && errors.Is(err, syscall.EHOSTUNREACH)) {
 		return &Error{Code: CodeLocalPermission, Err: err}
-	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return &Error{Code: CodeDestinationRefused, Err: err}
 	}
 	return &Error{Code: CodeConnectionFailed, Err: err}
 }
@@ -451,7 +464,7 @@ type runLoop struct {
 	d            *Discovery
 	net          localNetwork
 	own          []announcement // the own announcements, the last one current
-	pubAt        time.Time      // time of the publication of the current announcement
+	sentAt       time.Time      // time of the first successful publish of the current announcement; zero before
 	echoed       bool           // the current announcement came back on the link
 	nextAnnounce time.Time
 	fast         []time.Duration // pending fast wakes, after an announcement or an address change
@@ -536,17 +549,21 @@ func (r *runLoop) tick() {
 		}
 		r.net = n
 	}
-	if len(r.own) == 0 || !now.Before(r.nextAnnounce) {
+	changed, ok := r.checkAddresses()
+	if !ok {
+		return
+	}
+	if len(r.own) == 0 || changed || !now.Before(r.nextAnnounce) {
 		r.announce(now)
 	} else if fastWake || r.state != LocalSearching {
 		r.publish()
 	}
-	r.checkAddresses()
 	r.checkEcho(now)
 	r.expire(now)
 }
 
-// announce makes a new announcement, with a new instance name, salt and tag, and sends it.
+// announce makes a new announcement, with a new instance name, salt and tag (N-37), and sends it. The
+// announcement that it replaces stays known for the echo, so that a late echo of it still counts.
 func (r *runLoop) announce(now time.Time) {
 	a, err := newDeviceAnnouncement(r.d.keys[0].part, r.d.own, r.d.cfg.Port, rand.Reader)
 	if err != nil {
@@ -557,52 +574,57 @@ func (r *runLoop) announce(now time.Time) {
 	if len(r.own) > 2 {
 		r.own = r.own[len(r.own)-2:]
 	}
-	r.pubAt = now
+	r.sentAt = time.Time{}
 	r.echoed = false
 	r.nextAnnounce = now.Add(r.d.cfg.Settings.AnnounceInterval)
 	r.fast = []time.Duration{localFirstWake, localSecondWake}
 	r.publish()
 }
 
-// publish sends the current announcement. A success leaves LocalStarting and LocalNoPermission for LocalSearching.
+// publish sends the current announcement again, with the query. It is a no-op before the first announcement
+// or when the local network is not open. A failure sets the state. A success does not change the state: only
+// the own announcement heard back on the link sets LocalSearching (LD-5, see sighted).
 func (r *runLoop) publish() {
+	if r.net == nil || len(r.own) == 0 {
+		return
+	}
 	if err := r.net.publish(r.own[len(r.own)-1]); err != nil {
 		r.fail(err)
 		return
 	}
-	if r.state == LocalStarting || r.state == LocalNoPermission {
-		r.setState(LocalSearching, nil)
+	if r.sentAt.IsZero() {
+		r.sentAt = r.d.cfg.Clock.Now()
 	}
 }
 
-// checkAddresses publishes again when the own addresses changed.
-func (r *runLoop) checkAddresses() {
+// checkAddresses reports whether the own addresses changed since the last wake. The caller then announces
+// again, with a new instance, salt and tag (LD-10). ok is false when the addresses cannot be read.
+func (r *runLoop) checkAddresses() (changed, ok bool) {
 	addrs, err := r.net.addresses()
 	if err != nil {
 		r.fail(err)
-		return
+		return false, false
 	}
 	if slices.Equal(addrs, r.addrs) {
-		return
+		return false, true
 	}
 	r.addrs = addrs
-	r.fast = []time.Duration{localFirstWake, localSecondWake}
-	r.publish()
+	return true, true
 }
 
-// checkEcho moves the state to LocalBlocked when the current announcement did not come back in time (LD-5),
-// and back to LocalSearching when it did.
+// checkEcho sets LocalBlocked when the current announcement, sent successfully, did not come back within
+// localEcho of its first successful publish (LD-5). Only a state in which the link is thought to work is
+// changed here; a failure of a publish keeps its own state and cause, and a later echo recovers the state.
+// Multicast that an access point drops gives no error, and cannot be told from a network without other
+// devices; the echo is the only check of that.
 func (r *runLoop) checkEcho(now time.Time) {
-	if len(r.own) == 0 {
+	if len(r.own) == 0 || r.echoed || r.sentAt.IsZero() || now.Sub(r.sentAt) < localEcho {
 		return
 	}
-	if !r.echoed && r.state != LocalNoPermission && now.Sub(r.pubAt) >= localEcho {
-		r.setState(LocalBlocked, &Error{Code: CodeMulticastBlocked, Err: errNoEcho})
+	if r.state != LocalStarting && r.state != LocalSearching {
 		return
 	}
-	if r.echoed && (r.state == LocalStarting || r.state == LocalBlocked) {
-		r.setState(LocalSearching, nil)
-	}
+	r.setState(LocalBlocked, &Error{Code: CodeMulticastBlocked, Err: errNoEcho})
 }
 
 // expire removes the addresses that were not heard for two announce intervals (N-38).
@@ -639,15 +661,12 @@ func (r *runLoop) sighted(s sighting) {
 	if n := len(r.own); n > 0 {
 		if sameTag(a, r.own[n-1]) {
 			r.echoed = true
-			if r.state == LocalStarting || r.state == LocalBlocked {
-				r.setState(LocalSearching, nil)
-			}
+			r.searching()
 			return
 		}
-		for _, o := range r.own[:max(n-1, 0)] {
-			if sameTag(a, o) {
-				return
-			}
+		if n > 1 && sameTag(a, r.own[n-2]) {
+			r.searching()
+			return
 		}
 	}
 	now := r.d.cfg.Clock.Now()
@@ -689,8 +708,26 @@ func (r *runLoop) verify(a announcement) (DeviceID, uint32, bool) {
 	return DeviceID{}, 0, false
 }
 
-// allow applies the rate limit of one source address. A new source is refused when the table is full of
-// sources that were seen in the current second.
+// searching sets LocalSearching, which an own announcement heard back on the link proves (LD-5).
+func (r *runLoop) searching() {
+	if r.state != LocalSearching {
+		r.setState(LocalSearching, nil)
+	}
+}
+
+// listed reports whether a found device has an address with this IPv4 address.
+func (r *runLoop) listed(ip netip.Addr) bool {
+	for _, f := range r.devices {
+		if f.listsHost(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// allow applies the rate limit of one source address (LD-9). A new source is refused when the table is full of
+// sources that were seen in the current second, unless the source is already listed for a device: such a source
+// needs no place among the localSources, because the number of listed addresses is limited by the device lists.
 func (r *runLoop) allow(ip netip.Addr, now time.Time) bool {
 	w, known := r.rate[ip]
 	if !known {
@@ -700,7 +737,7 @@ func (r *runLoop) allow(ip netip.Addr, now time.Time) bool {
 					delete(r.rate, src)
 				}
 			}
-			if len(r.rate) >= localSources {
+			if len(r.rate) >= localSources && !r.listed(ip) {
 				return false
 			}
 		}
@@ -784,8 +821,9 @@ func (r *runLoop) commit() {
 		all = append(all, list...)
 	}
 	slices.SortFunc(devs, func(a, b LocalDevice) int { return compareIDs(a.ID, b.ID) })
-	r.d.setView(LocalView{State: r.state, Err: r.err, Devices: devs})
+	// The policy first: a caller woken by the new view must already find its addresses allowed.
 	r.d.policy.setLocal(all)
+	r.d.setView(LocalView{State: r.state, Err: r.err, Devices: devs})
 }
 
 // shutdown closes the local network, clears the found devices and the session parts, and publishes LocalStopped.
