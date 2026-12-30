@@ -543,8 +543,10 @@ func linkObject(a *listAssembler, raw []byte) error {
 	return a.part(listPartPayload(ObjectLink, total, 0, raw))
 }
 
-// TestListLinkChecks checks X-6 on the link: the link with the digest of the own link is ignored, a create
-// link of another digest is CODE_WRONG_GROUP, and a link that names another group is CODE_WRONG_GROUP.
+// TestListLinkChecks checks X-6 on the link: the link with the digest of the own link is ignored. The create
+// link of this group, seen while the own link is a later one, is not stored and marks the lists as differing
+// (CODE_LIST_DIFFERS later). A create link of another group is CODE_WRONG_GROUP, and so is a link that names
+// another group.
 func TestListLinkChecks(t *testing.T) {
 	t.Parallel()
 	_, admin, f := scenarioCopy(t)
@@ -558,12 +560,20 @@ func TestListLinkChecks(t *testing.T) {
 		t.Fatal("the own link was stored or marked as differing")
 	}
 
-	// The create link of this group, seen by a list of another group: its digest is not the link of that list.
+	// The create link of this group, seen by a list of another group: a create link whose digest is not the
+	// group of that list is another group's, so it is CODE_WRONG_GROUP.
 	other := &listAssembler{group: [identifierLength]byte{0x42}, linkDigest: [identifierLength]byte{0x42}}
 	checkCode(t, linkObject(other, raw), WrongGroup)
 
+	// The create link of this group while the own link is a later one: no error, the lists differ, and
+	// nothing is stored (X-6).
 	diff := &listAssembler{group: f.group, linkDigest: [identifierLength]byte{0x43}}
-	checkCode(t, linkObject(diff, raw), WrongGroup)
+	if err := linkObject(diff, raw); err != nil {
+		t.Fatalf("the create link of this group: %v", err)
+	}
+	if !diff.linkDiffers || len(diff.objects) != 0 {
+		t.Fatalf("the create link of this group: linkDiffers = %v, stored %d objects; want true and none", diff.linkDiffers, len(diff.objects))
+	}
 }
 
 // TestConfirmationVerified checks X-10: a CONFIRM is verified with the transport key of the device it names,
@@ -1445,6 +1455,67 @@ func TestExchangeRemovedDevice(t *testing.T) {
 	}
 	if !bytes.Equal(l.admin.SignedBase(), base.raw) || listsDevice(l.admin.Members(), l.laptop.entry.id) {
 		t.Fatal("the merged list is not stored")
+	}
+}
+
+// TestLostDeviceAfterRecovery checks criterion 6 of KR-041. The laptop takes a recovery that removes the lost
+// administrator. The lost administrator then dials and is refused with CODE_DEVICE_REMOVED, and a base of it
+// under the old link changes nothing. A transfer of the recovery in a session comes with KR-039 and KR-042, so
+// the test gives the laptop the recovery by merging it into the state in force, as the laptop would after a
+// transfer.
+func TestLostDeviceAfterRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	l := newLaptopSetup(t)
+	laptop, _ := joinerGroup(t, l.admin)
+	addJoiner(t, laptop, l.f, l.laptop)
+	lost := l.f.admin.entry.id
+
+	// Before the recovery the laptop lists the lost administrator, and the session opens.
+	if _, derr, aerr := exchangeOver(t, l.admin, l.identity.DeviceID(), laptop); derr != nil || aerr != nil {
+		t.Fatalf("before the recovery, dial %v; accept %v", derr, aerr)
+	}
+	if !listsDevice(laptop.Members(), lost) {
+		t.Fatal("the laptop does not list the lost device before the recovery")
+	}
+
+	// The recovery is signed by the recovery key of the create link and names the phone as administrator. It keeps
+	// the laptop and removes the lost administrator.
+	anchor := l.f.anchorLink(t)
+	rec := l.f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x2b, 0x27), l.f.phone.entry.id)
+	recBase := l.f.baseUnder(t, rec, 2, []deviceEntry{l.laptop.entry, l.f.phone.entry}, []removedDevice{removedOf(l.f.admin)})
+	laptop.list.mu.Lock()
+	next, refusals, err := laptop.list.state.merge([]*signedObject{rec.object, recBase})
+	if err == nil {
+		laptop.list.state = next
+	}
+	laptop.list.mu.Unlock()
+	check(t, err)
+	// The held base and confirmations of the old link are refused as STALE_LINK (M-16); nothing else may be.
+	for _, r := range refusals {
+		if r.Code != StaleLink {
+			t.Fatalf("the recovery refuses an object with %s, want %s", r.Code, StaleLink)
+		}
+	}
+	if listsDevice(laptop.Members(), lost) {
+		t.Fatal("the recovery does not remove the lost device")
+	}
+
+	// The lost administrator dials again and is refused. No session opens.
+	ds, derr, _ := exchangeOver(t, l.admin, l.identity.DeviceID(), laptop)
+	checkCode(t, derr, CodeDeviceRemoved)
+	if ds != nil {
+		t.Fatal("a session opened for the removed device")
+	}
+
+	// A later base of the lost device, under the old link, leaves the list and the stored base as they are.
+	before := laptop.SignedBase()
+	later := l.f.baseUnder(t, anchor, 3, []deviceEntry{l.f.admin.entry, l.laptop.entry}, nil)
+	if _, err := laptop.Apply(ctx, []SignedObject{{Kind: ObjectBase, Bytes: later.raw}}); err != nil {
+		t.Fatalf("Apply of the later base: %v", err)
+	}
+	if !bytes.Equal(laptop.SignedBase(), before) || listsDevice(laptop.Members(), lost) {
+		t.Fatal("a later base of the lost device changed the list after the recovery")
 	}
 }
 

@@ -144,7 +144,7 @@ func openedBase(t *testing.T, g *Group) ([]byte, baseHead) {
 type firstBase struct {
 	store   *memoryStore
 	options GroupOptions
-	regions []uint16 // sorted, as the base stores them
+	regions []uint16 // in the order of the group, as the base stores them
 	person  []byte
 	check   []byte
 	device  DeviceID
@@ -328,8 +328,8 @@ func TestCreateGroupMatchesVectors(t *testing.T) {
 }
 
 // TestFirstBaseHoldsTheNames checks the first base byte for byte (criterion 1): the group and
-// person names, the regions sorted, the person identifier, the device entry with its four public
-// halves, version 1 and key number 1. The regions are given unsorted, so the sort is checked too.
+// person names, the regions in the order of the group, the person identifier, the device entry with
+// its four public halves, version 1 and key number 1. The regions are given as 5, 2, 9, and the base keeps that order (N-29).
 // The stored public halves are those of the seeds of the scenario.
 func TestFirstBaseHoldsTheNames(t *testing.T) {
 	store := newMemoryStore()
@@ -362,7 +362,7 @@ func TestFirstBaseHoldsTheNames(t *testing.T) {
 	want := firstBase{
 		store:   store,
 		options: options,
-		regions: []uint16{2, 5, 9},
+		regions: []uint16{5, 2, 9},
 		person:  pattern(0xf1, personLength),
 		check:   vectorBytes(t, "groups.json", "key-check", ""),
 		device:  g.Identity().DeviceID(),
@@ -612,6 +612,7 @@ func TestCreateGroupRefusesOptions(t *testing.T) {
 		"too many regions":             {RelayRegions: make([]uint16, 17)},
 		"region given twice":           {RelayRegions: []uint16{4, 4}},
 		"regions with a repeat":        {RelayRegions: []uint16{9, 1, 9}},
+		"region zero":                  {RelayRegions: []uint16{4, 0}},
 	}
 	for name, options := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1175,9 +1176,10 @@ func TestNoPrintableSecret(t *testing.T) {
 		got = append(got, typ.Method(i).Name)
 	}
 	// Accept and Dial are the exchange of the member list (listexchange.go, KR-032).
+	// SetRelayRegions changes the relay regions of the group (groupregions.go, N-29).
 	// RemovalUnconfirmed, RemoveDevice and RemovePerson are the removal (removal.go, KR-038); they return
 	// device ids and errors, never a key.
-	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "RemovalUnconfirmed", "RemoveDevice", "RemovePerson", "SignedBase", "SignedLink"}
+	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "RemovalUnconfirmed", "RemoveDevice", "RemovePerson", "SetRelayRegions", "SignedBase", "SignedLink"}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods of *Group = %v, want %v", got, want)

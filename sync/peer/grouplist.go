@@ -28,7 +28,10 @@ package peer
 //        With KEYS_MISSING it confirms the base that is still in force and returns the error with the confirmation.
 //   L-10 listState.digest gives the list digest of the state in force (G-48); it covers the link, the base,
 //        additions, updates, confirmations and removal notices, and not the device records.
-//   L-11 After a commit that writes a new base and changes, each registered watcher is called once with the
+//   L-11 Apply and applyAndConfirm refuse a link with CodeInvalidArgument, after the parse, and change nothing.
+//        The links and the waiting objects of a listState are memory only: they are not written by commit,
+//        are not in digest(), and are lost when the Group is loaded again.
+//   L-12 After a commit that writes a new base and changes, each registered watcher is called once with the
 //        new state before commit returns, under g.list.mu. A commit that writes nothing and a failed commit
 //        call none. A watcher must not block and must not take g.list.mu or watchMu; it starts any network work in its own goroutine.
 
@@ -51,7 +54,7 @@ const changeHeadLength = 5
 // maxStoredChanges is the largest stored changes item: the format byte, then for each of at
 // most maxDevices+2*maxKeptAside additions, maxDevices+maxKeptAside updates, maxDevices+maxKeptAside
 // confirmations, maxRemoved+maxKeptAside removal notices and maxDevices+maxKeptAside records its head
-// and its largest signed size (the bounds of M-9, M-15 and of section 21).
+// and its largest signed size (the bounds of M-9, M-22 and of section 21).
 const maxStoredChanges = 1 +
 	(maxDevices+2*maxKeptAside)*(changeHeadLength+maxAdditionSigned) +
 	(maxDevices+maxKeptAside)*(changeHeadLength+maxUpdateSigned) +
@@ -74,7 +77,7 @@ type SignedObject struct {
 type groupList struct {
 	mu    sync.Mutex
 	state *listState
-	// watchMu guards watchers. The lock order is mu, then watchMu (L-11). The map is nil
+	// watchMu guards watchers. The lock order is mu, then watchMu (L-12). The map is nil
 	// until the first watcher is added.
 	watchMu  sync.Mutex
 	watchers map[*Session]func(*listState)
@@ -170,13 +173,18 @@ func (g *Group) applyAndConfirm(ctx context.Context, objects []SignedObject) (si
 	return signed, memberListOf(withConfirmation), append(refusals, more...), keysErr
 }
 
-// parseAll parses each object of a call (L-1). The first parse error is returned at once.
+// parseAll parses each object of a call (L-1). The first parse error is returned at once. A link is
+// refused with CodeInvalidArgument (L-11): links are not applied to a group yet, because storing and sending a
+// chain is not built (KR-039, KR-040, KR-042); only merge takes links.
 func parseAll(objects []SignedObject) ([]*signedObject, error) {
 	parsed := make([]*signedObject, 0, len(objects))
 	for _, o := range objects {
 		so, err := parseObject(o.Kind, o.Bytes)
 		if err != nil {
 			return nil, err
+		}
+		if so.kind == ObjectLink {
+			return nil, invalid("a link is not applied with the member list objects")
 		}
 		parsed = append(parsed, so)
 	}
@@ -226,7 +234,7 @@ func (g *Group) commit(ctx context.Context, cur, next *listState) error {
 	return nil
 }
 
-// notifyWatchers calls each watcher once with the state that was written (L-11). The caller
+// notifyWatchers calls each watcher once with the state that was written (L-12). The caller
 // holds g.list.mu, so the watchers see the same state that the list in memory now holds.
 func (g *Group) notifyWatchers(next *listState) {
 	g.list.watchMu.Lock()
@@ -296,6 +304,16 @@ func (s *listState) digest() [identifierLength]byte {
 		}
 	}
 	return listDigest(ds)
+}
+
+// refusedBase returns the error for a base that the merge did not put in force: the code of its refusal.
+func refusedBase(refusals []Refusal, base *signedObject) error {
+	for _, r := range refusals {
+		if r.Digest == base.digest && r.Kind == base.kind {
+			return &Error{Code: r.Code, Err: fmt.Errorf("the new base is refused: %s", r.Code)}
+		}
+	}
+	return mismatchError(baseName, errBaseNotInForce)
 }
 
 // sameState reports whether two states hold the same base and the same kept changes, by their bytes.

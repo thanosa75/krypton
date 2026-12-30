@@ -108,6 +108,23 @@ func TestEngineDialRefusesBeforeStartAndOutsideTunnel(t *testing.T) {
 	}
 }
 
+func TestEngineContactRefusesBeforeStartAndOutsideTunnel(t *testing.T) {
+	e, _ := testEngine(t, testSecret(t))
+	ctx := context.Background()
+
+	err := e.contact(ctx, netip.MustParseAddr("fd7a:115c:a1e0::5"))
+	var pe *Error
+	if !errors.As(err, &pe) || pe.Code != CodeNodeStopped {
+		t.Fatalf("contact before start: error %v, want CodeNodeStopped", err)
+	}
+
+	e.started.Store(true)
+	err = e.contact(ctx, netip.MustParseAddr("8.8.8.8"))
+	if !errors.As(err, &pe) || pe.Code != CodeDestinationRefused {
+		t.Fatalf("contact outside the tunnel: error %v, want CodeDestinationRefused", err)
+	}
+}
+
 func TestEngineHostDialPassesOnlyControl(t *testing.T) {
 	e, _ := testEngine(t, testSecret(t))
 	ctx := context.Background()

@@ -336,9 +336,7 @@ func parseBase(body []byte) (*baseBody, error) {
 	n := r.count("relay regions", maxRelayRegions)
 	for i := 0; i < n && r.err == nil; i++ {
 		v := r.u16("relay region")
-		if i > 0 {
-			r.require(v > b.relayRegions[i-1], "relay regions are not strictly ascending")
-		}
+		r.require(!slices.Contains(b.relayRegions, v), "relay regions contain a duplicate")
 		b.relayRegions = append(b.relayRegions, v)
 	}
 

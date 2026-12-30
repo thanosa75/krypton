@@ -233,20 +233,22 @@ func TestSpecVersionOfTruncatedHeader(t *testing.T) {
 
 func TestCheckVersion(t *testing.T) {
 	cases := []struct {
-		spec, json int
-		ok         bool
+		spec, json, most int
+		ok               bool
 	}{
-		{1, 1, true},
-		{2, 2, true},
-		{1, 2, false},
-		{3, 3, true},
-		{4, 4, false},
-		{0, 0, false},
+		{1, 1, 4, true},
+		{2, 2, 4, true},
+		{1, 2, 4, false},
+		{3, 3, 4, true},
+		{4, 4, 4, true},
+		{5, 5, 4, false},
+		{4, 4, 3, false},
+		{0, 0, 4, false},
 	}
 	for _, c := range cases {
-		err := checkVersion(c.spec, c.json)
+		err := checkVersion(c.spec, c.json, c.most)
 		if (err == nil) != c.ok {
-			t.Errorf("checkVersion(%d, %d) = %v, want ok %v", c.spec, c.json, err, c.ok)
+			t.Errorf("checkVersion(%d, %d, %d) = %v, want ok %v", c.spec, c.json, c.most, err, c.ok)
 		}
 	}
 }

@@ -43,6 +43,11 @@ const (
 	LimitExceeded           Code = "LIMIT_EXCEEDED"
 	WrongGroup              Code = "WRONG_GROUP"
 	BadSignature            Code = "BAD_SIGNATURE"
+	BrokenChain             Code = "BROKEN_CHAIN"
+	RecoveryKeyChanged      Code = "RECOVERY_KEY_CHANGED"
+	RecoveryKeyReused       Code = "RECOVERY_KEY_REUSED"
+	ReplacedRecoveryKey     Code = "REPLACED_RECOVERY_KEY"
+	LostFork                Code = "LOST_FORK"
 	StaleLink               Code = "STALE_LINK"
 	OlderVersion            Code = "OLDER_VERSION"
 	SameVersionLost         Code = "SAME_VERSION_LOST"
@@ -87,6 +92,9 @@ const (
 	CodeNodeStopped Code = "NODE_STOPPED"
 	// CodeNodeFailed: the node could not start.
 	CodeNodeFailed Code = "NODE_FAILED"
+	// CodeNoRelay: none of the three relay regions of the group can be reached. Local sessions
+	// continue (N-31). The code is never sent to another device.
+	CodeNoRelay Code = "NO_RELAY"
 	// CodeTimeout: an operation did not finish within its time limit (Table 13).
 	CodeTimeout Code = "TIMEOUT"
 	// CodeWrongKit: the typed kit text is malformed, its check value is wrong, or it is the kit of

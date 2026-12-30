@@ -500,7 +500,7 @@ Table 10. Error codes.
 ### 8.3 Open points and their outcomes
 
 - **Q-24, a device that never returns.** It keeps its old session part until all remaining devices confirm the new key. Outcome: this wait stays. It ends only when the device is removed (`PEER_GROUPS_SPEC.md`, G-25; SECURITY-BULLETIN.md, section 9, item 1).
-- **Q-24, a removed device.** After Q-24 erases the old session part, a removed device gets no notice and is not reachable (P-40). Outcome: this limit stands, and VD-61 in `DECISIONS.md` states it for KR-038 criterion 2.
+- **Q-24, a removed device.** After Q-24 erases the old session part, a removed device gets no notice and is not reachable (P-40). Outcome: this limit stands, and VD-63 in `DECISIONS.md` states it for KR-038 criterion 2.
 - **Stage 2.** Outcome: stage 2 ends as `PEER_GROUPS_SPEC.md`, G-49 sets out.
 
 ## 9. Assumptions not verified
@@ -575,4 +575,4 @@ Checks against related stories:
 - **KR-030 criteria 2 to 4.** Different group keys give `WRONG_GROUP_KEY` (4), which differs from `WRONG_DEVICE_KEY` (3). Replayed proofs fail (5.3). A peer whose first message is not `PROOF` gets `MESSAGE_OUT_OF_ORDER` (6) (P-27). A peer that sends nothing gets `TIMED_OUT` after 10 s (P-31).
 - **KR-038 criteria 2 to 4.** A removed device gets the notice even when its old key has been erased elsewhere (P-32, P-34, P-35), as long as the informed device keeps the old session part (P-40). A device that has not learned of the removal accepts it (P-39). After it has met an informed device, it refuses the removed device (`removal-notice`, P-25).
 - **KR-039 criterion 4.** A device that was offline during two changes gets an `old-key` session under the number it kept, and receives its new keys (Table 8, case 3). A locked device uses the new session part at once (P-26, P-55).
-- **KR-038 criterion 2, order.** The story asks that the signed removal be sent first. P-27 requires that the first message of each side be `PROOF`, so the notice follows the first `PROOF` immediately (P-32). VD-61 in `DECISIONS.md` settles this reading.
+- **KR-038 criterion 2, order.** The story asks that the signed removal be sent first. P-27 requires that the first message of each side be `PROOF`, so the notice follows the first `PROOF` immediately (P-32). VD-63 in `DECISIONS.md` settles this reading.

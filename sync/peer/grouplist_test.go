@@ -4,7 +4,7 @@ package peer
 // memberlist_test.go, and the signed objects that these tests make with fixed seeds. Outputs:
 // pass or fail of each test. Calls: Apply, Members, LoadGroup, SignedBase, decodeChanges and
 // encodeChanges. Nothing here uses the network, no test sleeps, and no test runs in parallel.
-// The obligations L-1 to L-11 of grouplist.go are named in the comment of each test.
+// The obligations L-1 to L-12 of grouplist.go are named in the comment of each test.
 
 import (
 	"bytes"
@@ -666,6 +666,30 @@ func TestApplyRefusesRecordOfOtherSigner(t *testing.T) {
 	}
 }
 
+// TestApplyRefusesLinks checks L-11: Apply refuses a create link and a recovery link with CODE_INVALID_ARGUMENT,
+// after the parse, and neither the store nor the list changes. No link reaches the list of a group yet, neither
+// through Apply nor through the exchange.
+func TestApplyRefusesLinks(t *testing.T) {
+	store, g, f := scenarioWith(t)
+	create, err := parseObject(ObjectLink, vectorOf(t, groupsDocument, "link-create").output(t))
+	check(t, err)
+	links := []struct {
+		name string
+		obj  *signedObject
+	}{{"create link", create}, {"recovery link", recoveryLinkObject(t, f)}}
+	before := groupSnapshot(store)
+	members := g.Members()
+
+	for _, l := range links {
+		if _, err := g.Apply(t.Context(), []SignedObject{asObject(l.obj)}); codeOf(err) != CodeInvalidArgument {
+			t.Fatalf("%s: error %v, want %s", l.name, err, CodeInvalidArgument)
+		}
+	}
+	if !sameSnapshot(before, groupSnapshot(store)) || !reflect.DeepEqual(g.Members(), members) {
+		t.Fatal("a refused link changed the store or the list")
+	}
+}
+
 // TestApplyRefusesUpdateOfOtherSigner checks the same rule for an update: an update that names the admin but
 // is signed with the transport key of the phone is refused with BAD_SIGNATURE, and nothing is written.
 func TestApplyRefusesUpdateOfOtherSigner(t *testing.T) {
@@ -692,7 +716,7 @@ func stateInForce(g *Group) *listState {
 	return g.list.state
 }
 
-// TestStoredChangesLimitCoversRemovals checks L-8 and M-15: the largest stored changes item has room for
+// TestStoredChangesLimitCoversRemovals checks L-8 and M-22: the largest stored changes item has room for
 // maxRemoved+maxKeptAside removal notices of the largest size, beside the other kinds of change.
 func TestStoredChangesLimitCoversRemovals(t *testing.T) {
 	removals := (maxRemoved + maxKeptAside) * (changeHeadLength + signedRemovalLength)
@@ -740,7 +764,7 @@ func TestRemovalNoticeChangesListDigest(t *testing.T) {
 	}
 }
 
-// TestWatcherIsCalledOncePerChange checks L-11: a watcher is called once with the state that a write makes
+// TestWatcherIsCalledOncePerChange checks L-12: a watcher is called once with the state that a write makes
 // in force, and not again for a repeated object or for a write that fails.
 func TestWatcherIsCalledOncePerChange(t *testing.T) {
 	store, g, f := scenarioWith(t)
