@@ -431,6 +431,43 @@ func TestRelayGateCloseEndsHeldConnection(t *testing.T) {
 	}
 }
 
+// TestRelayGateReleasesHeldConnectionThatNodeCloses plays a node with two regions. After the
+// short probe, the map leaves out the waiting region (N-48), so the node closes the held
+// connection itself. The gate must then dial nothing when the wait ends and count no second
+// refusal (N-46), and the region must hold the next connection during the same wait.
+func TestRelayGateReleasesHeldConnectionThatNodeCloses(t *testing.T) {
+	s := DefaultSettings()
+	f := newGateFixture(t, gateRegionsFor(1, 2), s)
+	port := f.gate.groups[0].ports[0]
+
+	shortProbe(t, f, port)
+	if got := f.gate.regions(); len(got) != 1 || got[0].ID != 2 {
+		t.Fatalf("regions during the wait = %+v, want only region 2", got)
+	}
+	for range 2 {
+		derp := dialGate(t, port)
+		waitFor(t, "the DERP connection is held", func() bool { return gateHolds(f.gate) })
+		if _, err := derp.Write([]byte("hello")); err != nil {
+			t.Fatal(err)
+		}
+		_ = derp.Close()
+		waitFor(t, "the closed connection is released", func() bool { return !gateHolds(f.gate) })
+	}
+
+	f.clock.Advance(s.RetryFirst)
+	if got := f.gate.regions(); len(got) != 2 {
+		t.Fatalf("regions after the wait = %+v, want both", got)
+	}
+	// The next connection is the second dial, and its refusal is the second one.
+	shortProbe(t, f, port)
+	if got := f.relay.dials(); got != 2 {
+		t.Fatalf("dials = %d, want 2: none for the connections that the node closed", got)
+	}
+	if got, want := stateOf(t, f.gate, 1).Until, f.clock.Now().Add(2*s.RetryFirst); !got.Equal(want) {
+		t.Fatalf("wait ends at %v, want %v, the wait after the second refusal", got, want)
+	}
+}
+
 // shortProbe opens a connection through the gate, closes it at once and waits until the
 // gate has counted it.
 func shortProbe(t *testing.T, f gateFixture, port int) {

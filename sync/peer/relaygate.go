@@ -23,7 +23,8 @@
 // wait, the gate holds one local connection of the region and dials for it when the wait is
 // over. The latency probe over HTTPS of tailscale's netcheck is such an attempt and counts as
 // a refusal, and the DERP connection follows it at once; closing that one would lose the
-// first packets of the node. In every other wait the gate closes a new local connection at once.
+// first packets of the node. When the node closes the held connection, the gate dials nothing
+// for it. In every other wait the gate closes a new local connection at once.
 package peer
 
 import (
@@ -35,6 +36,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -316,32 +318,84 @@ func (g *relayGate) accepted(r *gateRegion, idx int, local net.Conn) {
 // directions. The attempt ends with finish, which counts it as a refusal (N-46).
 func (g *relayGate) serve(r *gateRegion, idx int, local net.Conn, waited <-chan struct{}) {
 	defer g.wg.Done()
-	if waited != nil && !g.awaitAttempt(r, local, waited) {
-		return
+	src := local
+	if waited != nil {
+		early, ok := g.awaitAttempt(r, local, waited)
+		if !ok {
+			return
+		}
+		src = &earlyConn{Conn: local, early: early}
 	}
 	var up net.Conn
-	cause := g.carry(r, idx, local, &up)
+	cause := g.carry(r, idx, src, &up)
 	g.finish(r, local, up, cause)
 }
 
 // awaitAttempt waits for the end of the wait of a held connection and opens its attempt. It
-// reports false, with the connection closed and nothing counted, when the gate has closed or
-// the attempt cannot be opened.
-func (g *relayGate) awaitAttempt(r *gateRegion, local net.Conn, waited <-chan struct{}) bool {
+// returns the bytes that the node sent during the wait. It reports false, with the connection
+// closed and nothing counted, when the node or the gate has closed, or the attempt cannot be
+// opened. The node closes a held connection when the map leaves the region out (N-48).
+func (g *relayGate) awaitAttempt(r *gateRegion, local net.Conn, waited <-chan struct{}) ([]byte, bool) {
+	early := make(chan earlyBytes, 1)
+	go func() { early <- readEarly(local, g.limiter.chunk()) }()
+	var got earlyBytes
 	select {
+	case got = <-early:
+		if got.err == nil { // the buffer is full, so the end of the connection cannot be seen
+			select {
+			case <-waited:
+			case <-g.ctx.Done():
+			}
+		}
 	case <-waited:
+		_ = local.SetReadDeadline(time.Unix(1, 0)) // ends the read
+		got = <-early
+		_ = local.SetReadDeadline(time.Time{})
 	case <-g.ctx.Done():
+		_ = local.Close()
+		got = <-early
 	}
+	open := got.err == nil || errors.Is(got.err, os.ErrDeadlineExceeded)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	r.held = false
-	if !g.closed && r.retry.begin(g.clock.Now()) {
-		return true
+	if open && !g.closed && r.retry.begin(g.clock.Now()) {
+		return got.data, true
 	}
 	delete(g.conns, local)
 	g.served--
 	_ = local.Close()
-	return false
+	return nil, false
+}
+
+// earlyBytes is what a node sent on a held connection, and the error that ended the read.
+type earlyBytes struct {
+	data []byte
+	err  error
+}
+
+// readEarly reads from c until limit bytes are there, which gives no error, or a read fails.
+func readEarly(c net.Conn, limit int) earlyBytes {
+	buf := make([]byte, limit)
+	n, err := io.ReadFull(c, buf)
+	return earlyBytes{data: buf[:n], err: err}
+}
+
+// earlyConn is a local connection whose first reads return the bytes read during the wait.
+// Only one goroutine reads from it.
+type earlyConn struct {
+	net.Conn
+	early []byte
+}
+
+// Read returns the early bytes first, then reads from the connection.
+func (c *earlyConn) Read(p []byte) (int, error) {
+	if len(c.early) > 0 {
+		n := copy(p, c.early)
+		c.early = c.early[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
 }
 
 // carry dials the relay of the listener and copies the bytes until one side ends. It
