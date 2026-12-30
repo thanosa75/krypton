@@ -199,30 +199,32 @@ func (c *gateCountedConn) Close() error {
 func TestRelayGateNodeConnects(t *testing.T) {
 	relays := startTestRelay(t)
 	var open openConns
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	n, err := startNode(ctx, NodeConfig{
-		Identity: deviceIdentity(t),
-		Dir:      t.TempDir(),
-		Relays:   []NetRelayRegion{relays},
-		Logger:   slog.New(slog.DiscardHandler),
-		Settings: DefaultSettings(),
-	}, func(ec engineConfig) (engine, error) {
-		ec.policy.mu.Lock()
-		prev := ec.policy.dialer
-		if prev == nil {
-			prev = (&net.Dialer{}).DialContext
-		}
-		base := loopbackDialer(prev)
-		ec.policy.dialer = func(ctx context.Context, network, address string) (net.Conn, error) {
-			c, err := base(ctx, network, address)
-			if err != nil {
-				return nil, err
+	n, err := startWithin(ctx, func(ctx context.Context) (*Node, error) {
+		return startNode(ctx, NodeConfig{
+			Identity: deviceIdentity(t),
+			Dir:      t.TempDir(),
+			Relays:   []NetRelayRegion{relays},
+			Logger:   slog.New(slog.DiscardHandler),
+			Settings: DefaultSettings(),
+		}, func(ec engineConfig) (engine, error) {
+			ec.policy.mu.Lock()
+			prev := ec.policy.dialer
+			if prev == nil {
+				prev = (&net.Dialer{}).DialContext
 			}
-			return open.track(c), nil
-		}
-		ec.policy.mu.Unlock()
-		return newTsnetEngine(ec)
+			base := loopbackDialer(prev)
+			ec.policy.dialer = func(ctx context.Context, network, address string) (net.Conn, error) {
+				c, err := base(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return open.track(c), nil
+			}
+			ec.policy.mu.Unlock()
+			return newTsnetEngine(ec)
+		})
 	})
 	if err != nil {
 		t.Fatalf("start node: %v", err)

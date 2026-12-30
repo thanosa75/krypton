@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -35,21 +36,47 @@ func deviceIdentity(t *testing.T) *Identity {
 // startLoopbackNode starts a node like StartNode, for the tests that run in this process.
 // The relays must be literal loopback addresses (checkLoopbackRelays), which is checked
 // before the node starts. The engine dials through loopbackDialer, so a connection
-// that goes through the dialler reaches only loopback.
+// that goes through the dialler reaches only loopback. The start is bounded (startWithin).
 func startLoopbackNode(ctx context.Context, cfg NodeConfig) (*Node, error) {
 	if err := checkLoopbackRelays(cfg.Relays); err != nil {
 		return nil, err
 	}
-	return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
-		ec.policy.mu.Lock()
-		prev := ec.policy.dialer
-		if prev == nil {
-			prev = (&net.Dialer{}).DialContext
-		}
-		ec.policy.dialer = loopbackDialer(prev)
-		ec.policy.mu.Unlock()
-		return newTsnetEngine(ec)
+	return startWithin(ctx, func(ctx context.Context) (*Node, error) {
+		return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
+			ec.policy.mu.Lock()
+			prev := ec.policy.dialer
+			if prev == nil {
+				prev = (&net.Dialer{}).DialContext
+			}
+			ec.policy.dialer = loopbackDialer(prev)
+			ec.policy.mu.Unlock()
+			return newTsnetEngine(ec)
+		})
 	})
+}
+
+// startWithin runs start, which starts a node with ctx, and returns its result. When the
+// start does not return within integrationTimeout, it returns an error, so that a test
+// fails in the time of its deadline and does not wait for the package timeout. ctx stays
+// the caller's: a node that starts late still stops when ctx ends, as startNode does.
+func startWithin(ctx context.Context, start func(context.Context) (*Node, error)) (*Node, error) {
+	type result struct {
+		n   *Node
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		n, err := start(ctx)
+		done <- result{n, err}
+	}()
+	timer := time.NewTimer(integrationTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.n, r.err
+	case <-timer.C:
+		return nil, fmt.Errorf("node did not start within %v", integrationTimeout)
+	}
 }
 
 // startNodeIn starts a node of the identity in the folder dir, with the relays and the
