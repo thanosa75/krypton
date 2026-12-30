@@ -83,7 +83,7 @@ func (p *groupProof) payload(label string) []byte {
 // the label of its role (P-57). The length and the number 0 are malformed (P-62).
 // A number other than the own one is refused: Table 7 of PEER_SPEC.md has the
 // old-key session for a number that the device keeps, and KR-039 builds it. Until
-// then any other number is refused (VD-55). The MAC is compared in constant time (P-58).
+// then any other number is refused (VD-56). The MAC is compared in constant time (P-58).
 func (p *groupProof) check(label string, payload []byte) error {
 	if len(payload) != proofLength {
 		return &Error{Code: CodeMalformedMessage, Err: fmt.Errorf("proof has %d bytes, want %d", len(payload), proofLength)}
