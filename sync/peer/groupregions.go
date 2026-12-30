@@ -6,7 +6,7 @@ package peer
 // signed base is in force and stored; the errors of the calls, with codes of error.go. Calls:
 // checkRelayRegions (group.go), readItem and nameOf (store.go, identity.go), publicHalf
 // (identity.go), baseBody.encode and signObject (object.go), parseObject (decode.go) and
-// applyLocked (grouplist.go), which is the one merge and store path that Apply uses. Nothing
+// mergeLocked and commit (grouplist.go), which are the one merge and store path that Apply uses. Nothing
 // here writes to a log. The seed is overwritten after use.
 
 import (
@@ -74,6 +74,12 @@ func (g *Group) SetRelayRegions(ctx context.Context, regions []uint16) error {
 	if err != nil {
 		return err
 	}
-	_, err = g.applyLocked(ctx, []*signedObject{base}, base)
-	return err
+	next, refusals, err := g.mergeLocked([]*signedObject{base})
+	if err != nil {
+		return err
+	}
+	if next.base == nil || next.base.digest != base.digest {
+		return refusedBase(refusals, base)
+	}
+	return g.commit(ctx, cur, next)
 }

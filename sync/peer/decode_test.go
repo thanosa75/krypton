@@ -704,7 +704,9 @@ func TestParseObjectSizes(t *testing.T) {
 		size int
 		want Code
 	}{
-		{"unknown kind", ObjectKind(5), 100, CodeInvalidArgument},
+		{"unknown kind", ObjectKind(6), 100, CodeInvalidArgument},
+		{"confirmation one byte short", ObjectConfirmation, signedConfirmationLength - 1, MalformedObject},
+		{"confirmation one byte over", ObjectConfirmation, signedConfirmationLength + 1, LimitExceeded},
 		{"link one byte short", ObjectLink, linkBodyLength + signatureLength - 1, MalformedObject},
 		{"link one byte over", ObjectLink, linkBodyLength + signatureLength + 1, LimitExceeded},
 		{"empty base", ObjectBase, 0, MalformedObject},
@@ -715,7 +717,12 @@ func TestParseObjectSizes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := parseObject(tt.kind, make([]byte, tt.size))
+			raw := make([]byte, tt.size)
+			if tt.kind == ObjectConfirmation {
+				// The format is checked before the length of a confirmation; give it a valid one.
+				raw[0] = objectFormat
+			}
+			_, err := parseObject(tt.kind, raw)
 			wantRefusal(t, err, tt.want)
 		})
 	}
@@ -1140,4 +1147,57 @@ func FuzzParseObject(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestConfirmationVector checks the confirmation vector: the object parses, its body is the vector's body
+// (so the layout of section 3.5 holds), and its signature verifies with the transport key of the seed (G-48).
+func TestConfirmationVector(t *testing.T) {
+	v := vectorOf(t, groupsDocument, "confirmation")
+	body := v.input(t, "body")
+	signed := v.output(t)
+	o, err := parseObject(ObjectConfirmation, signed)
+	check(t, err)
+	if !bytes.Equal(o.body, body) {
+		t.Fatal("the body of the object is not the body of the vector")
+	}
+	if !bytes.Equal(encodeConfirmation(*o.confirmation), body) {
+		t.Fatal("encodeConfirmation does not give back the body of the vector")
+	}
+	if _, err := openObject(publicOf(t, v.input(t, "seed")), labelSignConfirmation, signed); err != nil {
+		t.Fatalf("the signature does not verify with the transport key of the seed: %v", err)
+	}
+}
+
+// TestParseConfirmationRefusals checks the refusals of a confirmation body, each signed validly so that only
+// the body is wrong: a format that is not 1 gives UNKNOWN_FORMAT, a zero base version or key number and a
+// body of another length give MALFORMED_OBJECT, and a body of 142 bytes is over the limit of the kind.
+func TestParseConfirmationRefusals(t *testing.T) {
+	v := vectorOf(t, groupsDocument, "confirmation")
+	key := fixturePrivateKey(t, v.input(t, "seed"))
+	valid := v.input(t, "body")
+	if len(valid) != confirmationBodyLength {
+		t.Fatalf("the body of the vector has %d bytes, want %d", len(valid), confirmationBodyLength)
+	}
+	with := func(f func([]byte) []byte) []byte {
+		signed, err := signObject(key, labelSignConfirmation, f(bytes.Clone(valid)))
+		check(t, err)
+		return signed
+	}
+	tests := []struct {
+		name   string
+		signed []byte
+		want   Code
+	}{
+		{"format 2", with(func(b []byte) []byte { b[0] = 2; return b }), UnknownFormat},
+		{"base version 0", with(func(b []byte) []byte { clear(b[97:105]); return b }), MalformedObject},
+		{"key number 0", with(func(b []byte) []byte { clear(b[137:141]); return b }), MalformedObject},
+		{"body 140 bytes", with(func(b []byte) []byte { return b[:140] }), MalformedObject},
+		{"body 142 bytes", with(func(b []byte) []byte { return append(b, 0) }), LimitExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseObject(ObjectConfirmation, tt.signed)
+			wantRefusal(t, err, tt.want)
+		})
+	}
 }

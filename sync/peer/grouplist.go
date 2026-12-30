@@ -23,6 +23,11 @@ package peer
 //   L-7  Apply and Members are safe for concurrent use: they hold the mutex of groupList.
 //   L-8  decodeChanges refuses a stored changes item before it reserves memory for it, never panics,
 //        and accepts exactly the bytes that encodeChanges writes.
+//   L-9  applyAndConfirm takes the objects and makes this device's confirmation of the base in force
+//        in one write (L-5). It reuses a held confirmation of the same base, so a repeat writes nothing.
+//        With KEYS_MISSING it confirms the base that is still in force and returns the error with the confirmation.
+//   L-10 listState.digest gives the list digest of the state in force (G-48); it covers the link, the base,
+//        additions, updates and confirmations, and not the device records.
 
 import (
 	"bytes"
@@ -41,11 +46,13 @@ const changesFormat = 1
 const changeHeadLength = 5
 
 // maxStoredChanges is the largest stored changes item: the format byte, then for each of at
-// most maxDevices+2*maxKeptAside additions, maxDevices+maxKeptAside updates and maxDevices+maxKeptAside
-// records its head and its largest signed size (the bounds of M-9 and of section 21).
+// most maxDevices+2*maxKeptAside additions, maxDevices+maxKeptAside updates, maxDevices+maxKeptAside
+// confirmations and maxDevices+maxKeptAside records its head and its largest signed size (the bounds
+// of M-9 and of section 21).
 const maxStoredChanges = 1 +
 	(maxDevices+2*maxKeptAside)*(changeHeadLength+maxAdditionSigned) +
 	(maxDevices+maxKeptAside)*(changeHeadLength+maxUpdateSigned) +
+	(maxDevices+maxKeptAside)*(changeHeadLength+signedConfirmationLength) +
 	(maxDevices+maxKeptAside)*(changeHeadLength+maxRecordSigned)
 
 // errNewBaseKeys is the cause of KEYS_MISSING: a base with another key number or key check cannot be opened yet.
@@ -84,6 +91,79 @@ func (g *Group) Apply(ctx context.Context, objects []SignedObject) ([]Refusal, e
 	if err := g.usable(); err != nil {
 		return nil, err
 	}
+	parsed, err := parseAll(objects)
+	if err != nil {
+		return nil, err
+	}
+
+	g.list.mu.Lock()
+	defer g.list.mu.Unlock()
+	cur := g.list.state
+	next, refusals, err := g.mergeLocked(parsed)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.commit(ctx, cur, next); err != nil {
+		return nil, err
+	}
+	return refusals, nil
+}
+
+// applyAndConfirm takes the objects into the member list as Apply does, and then makes this
+// device's confirmation of the base in force (G-16). Both are written in one call of
+// replaceItems (L-9). It returns the signed confirmation, the member list after the call (the
+// zero MemberList while the group has no base), the refusals, and an error. With KEYS_MISSING
+// nothing of the objects is taken: the confirmation names the base that is still in force, and
+// the error is returned together with it. An error other than that leaves the list and the store unchanged.
+func (g *Group) applyAndConfirm(ctx context.Context, objects []SignedObject) (signed []byte, list MemberList, refused []Refusal, err error) {
+	if err := g.usable(); err != nil {
+		return nil, MemberList{}, nil, err
+	}
+	if g.identity == nil {
+		return nil, MemberList{}, nil, &Error{Code: CodeInvalidArgument, Err: errNotCreated}
+	}
+	parsed, err := parseAll(objects)
+	if err != nil {
+		return nil, MemberList{}, nil, err
+	}
+
+	g.list.mu.Lock()
+	defer g.list.mu.Unlock()
+	cur := g.list.state
+	next, refusals, err := g.mergeLocked(parsed)
+	var keysErr error
+	switch {
+	case err == nil:
+	case codeOf(err) == KeysMissing:
+		keysErr = err
+		next, refusals = cur, nil
+	default:
+		return nil, MemberList{}, nil, err
+	}
+	if next.base == nil {
+		return nil, MemberList{}, nil, mismatchError(baseName, errBaseNotInForce)
+	}
+
+	signed, err = g.ownConfirmation(ctx, next)
+	if err != nil {
+		return nil, MemberList{}, nil, err
+	}
+	own, err := parseObject(ObjectConfirmation, signed)
+	if err != nil {
+		return nil, MemberList{}, nil, err
+	}
+	withConfirmation, more, err := next.merge([]*signedObject{own})
+	if err != nil {
+		return nil, MemberList{}, nil, err
+	}
+	if err := g.commit(ctx, cur, withConfirmation); err != nil {
+		return nil, MemberList{}, nil, err
+	}
+	return signed, memberListOf(withConfirmation), append(refusals, more...), keysErr
+}
+
+// parseAll parses each object of a call (L-1). The first parse error is returned at once.
+func parseAll(objects []SignedObject) ([]*signedObject, error) {
 	parsed := make([]*signedObject, 0, len(objects))
 	for _, o := range objects {
 		so, err := parseObject(o.Kind, o.Bytes)
@@ -92,51 +172,111 @@ func (g *Group) Apply(ctx context.Context, objects []SignedObject) ([]Refusal, e
 		}
 		parsed = append(parsed, so)
 	}
-
-	g.list.mu.Lock()
-	defer g.list.mu.Unlock()
-	return g.applyLocked(ctx, parsed, nil)
+	return parsed, nil
 }
 
-// applyLocked is the merge and the store write of Apply, with the mutex of the list held. When
-// must is not nil, the call is refused as a whole, with the code of its refusal, unless must is
-// the base in force after the merge (N-29 of SetRelayRegions).
-func (g *Group) applyLocked(ctx context.Context, parsed []*signedObject, must *signedObject) ([]Refusal, error) {
+// mergeLocked merges the parsed objects into the state in force and checks that a new base
+// has the keys that the group holds (L-3). The caller holds g.list.mu. The state in force is not changed.
+func (g *Group) mergeLocked(parsed []*signedObject) (*listState, []Refusal, error) {
 	cur := g.list.state
 	next, refusals, err := cur.merge(parsed)
 	if err != nil {
-		return nil, err
-	}
-	if must != nil && (next.base == nil || next.base.digest != must.digest) {
-		return nil, refusedBase(refusals, must)
+		return nil, nil, err
 	}
 	if next.base == nil {
-		return nil, mismatchError(baseName, errBaseNotInForce)
+		return nil, nil, mismatchError(baseName, errBaseNotInForce)
 	}
 	if cur.base != nil {
 		curHead, nextHead := cur.base.base.head, next.base.base.head
 		if nextHead.keyNumber != curHead.keyNumber || !bytes.Equal(nextHead.keyCheck, curHead.keyCheck) {
-			return nil, &Error{Code: KeysMissing, Err: errNewBaseKeys}
+			return nil, nil, &Error{Code: KeysMissing, Err: errNewBaseKeys}
 		}
 	}
+	return next, refusals, nil
+}
+
+// commit makes next the state in force, and writes the base and the changes first when they
+// differ from cur (L-4, L-5). The caller holds g.list.mu. A failed write leaves the state in force unchanged.
+func (g *Group) commit(ctx context.Context, cur, next *listState) error {
 	if sameState(cur, next) {
 		g.list.state = next
-		return refusals, nil
+		return nil
 	}
 	changes, err := encodeChanges(next.changes)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
 	items := []Item{
 		{Name: baseName, Availability: Public, value: bytes.Clone(next.base.raw)},
 		{Name: changesName, Availability: Public, value: changes},
 	}
 	if err := replaceItems(ctx, g.store, items); err != nil {
-		return nil, err
+		return err
 	}
 	g.list.state = next
-	return refusals, nil
+	return nil
+}
+
+// ownConfirmation returns the signed confirmation of this device for the base in force of s.
+// A confirmation of the same base that s holds is returned as it is, so that a repeat of the
+// call gives the same bytes. Otherwise a new one is signed with the transport key (section 3.5).
+// The caller holds g.list.mu.
+func (g *Group) ownConfirmation(ctx context.Context, s *listState) ([]byte, error) {
+	own := g.identity.DeviceID()
+	head := s.base.base.head
+	c := confirmationBody{
+		group:       s.group,
+		device:      own,
+		link:        s.linkDigest,
+		baseVersion: head.version,
+		baseDigest:  s.base.digest,
+		keyNumber:   head.keyNumber,
+	}
+	for _, o := range s.changes {
+		k := o.confirmation
+		if o.kind == ObjectConfirmation && k.device == own && k.link == c.link && k.baseVersion == c.baseVersion &&
+			k.baseDigest == c.baseDigest && k.keyNumber == c.keyNumber {
+			return bytes.Clone(o.raw), nil
+		}
+	}
+	key, err := g.identity.signingKey(ctx, KeyTransport)
+	if err != nil {
+		return nil, err
+	}
+	return signObject(key, labelSignConfirmation, encodeConfirmation(c))
+}
+
+// memberListOf returns a copy of the member list of s, or the zero MemberList while s has no base.
+func memberListOf(s *listState) MemberList {
+	if s.list == nil {
+		return MemberList{}
+	}
+	return *s.list.clone()
+}
+
+// listCopy is the part of the list in force that LIST_STATE names (G-48), as a copy.
+type listCopy struct {
+	linkDigest  [identifierLength]byte
+	baseVersion uint64
+	baseDigest  [identifierLength]byte
+	keyNumber   uint32
+	digest      [identifierLength]byte
+}
+
+// digest returns the list digest of s (G-48): the digests of the current link, of the base,
+// and of the additions, updates and confirmations kept, in listDigest's order.
+func (s *listState) digest() [identifierLength]byte {
+	ds := [][identifierLength]byte{s.linkDigest}
+	if s.base != nil {
+		ds = append(ds, s.base.digest)
+	}
+	for _, o := range s.changes {
+		switch o.kind {
+		case ObjectAddition, ObjectUpdate, ObjectConfirmation:
+			ds = append(ds, o.digest)
+		}
+	}
+	return listDigest(ds)
 }
 
 // refusedBase returns the error for a base that the merge did not put in force: the code of its refusal.
@@ -182,8 +322,8 @@ func encodeChanges(changes []*signedObject) ([]byte, error) {
 
 // decodeChanges reads the stored item changes (L-8). A wrong format byte gives UNKNOWN_FORMAT.
 // A cut head or a length beyond the remaining bytes gives MALFORMED_OBJECT, and so does a kind that
-// is not an addition, an update or a record. Each object is then parsed by parseObject. The lengths
-// are checked before use, and the result grows only as objects are read.
+// is not an addition, an update, a confirmation or a record. Each object is then parsed by parseObject.
+// The lengths are checked before use, and the result grows only as objects are read.
 func decodeChanges(b []byte) ([]*signedObject, error) {
 	if len(b) == 0 {
 		return nil, malformed("changes are empty")
@@ -199,7 +339,7 @@ func decodeChanges(b []byte) ([]*signedObject, error) {
 		}
 		kind := ObjectKind(rest[0])
 		switch kind {
-		case ObjectAddition, ObjectUpdate, ObjectDeviceRecord:
+		case ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
 		default:
 			return nil, malformed("changes hold kind %d, which is not stored", rest[0])
 		}

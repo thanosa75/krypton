@@ -35,6 +35,8 @@ type Settings struct {
 	// PathLost is the interval at which the home region is checked and other regions are contacted
 	// (Table 13). A region that gives no answer for RegionTimeout counts as lost.
 	PathLost time.Duration
+	// AnnounceInterval is the interval of the local announcement (N-37).
+	AnnounceInterval time.Duration
 }
 
 // DefaultSettings returns the proposed defaults of Table 13. It is the only definition of these values.
@@ -49,6 +51,7 @@ func DefaultSettings() Settings {
 		RegionTimeout:      10 * time.Second,
 		EarlierRegionRetry: 10 * time.Minute,
 		PathLost:           30 * time.Second,
+		AnnounceInterval:   60 * time.Second,
 	}
 }
 
@@ -67,6 +70,7 @@ func (s Settings) validate() error {
 		{"RegionTimeout", s.RegionTimeout},
 		{"EarlierRegionRetry", s.EarlierRegionRetry},
 		{"PathLost", s.PathLost},
+		{"AnnounceInterval", s.AnnounceInterval},
 	}
 	for _, f := range fields {
 		if f.value <= 0 {

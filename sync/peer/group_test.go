@@ -1175,7 +1175,9 @@ func TestNoPrintableSecret(t *testing.T) {
 	for i := range typ.NumMethod() {
 		got = append(got, typ.Method(i).Name)
 	}
-	want := []string{"Apply", "CheckKit", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "SetRelayRegions", "SignedBase", "SignedLink"}
+	// Accept and Dial are the exchange of the member list (listexchange.go, KR-032).
+	// SetRelayRegions changes the relay regions of the group (groupregions.go, N-29).
+	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "SetRelayRegions", "SignedBase", "SignedLink"}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods of *Group = %v, want %v", got, want)

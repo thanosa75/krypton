@@ -70,6 +70,10 @@ func testPolicy(t *testing.T) (*netPolicy, *dialRecorder) {
 		t.Fatal(err)
 	}
 	n.setRouters([]netip.Addr{netip.MustParseAddr("192.168.1.1")})
+	n.setLocal([]netip.AddrPort{netip.MustParseAddrPort("192.0.2.70:41641")})
+	if err := n.addTyped(netip.MustParseAddrPort("198.51.100.80:41641")); err != nil {
+		t.Fatal(err)
+	}
 	return n, rec
 }
 
@@ -143,6 +147,18 @@ func TestPolicyTable(t *testing.T) {
 		{"router is not a relay", purposeRelay, "udp", "192.168.1.1:3478", false, ""},
 		{"other host on the router's network refused", purposeRouter, "udp", "192.168.1.2:5351", false, ""},
 
+		// Local discovery: TCP to an address with a valid local tag, or to a typed address (N-39, Table 12).
+		{"local address, TCP", purposeLocal, "tcp", "192.0.2.70:41641", true, "192.0.2.70:41641"},
+		{"local address, IPv4-mapped form", purposeLocal, "tcp", "[::ffff:192.0.2.70]:41641", true, "192.0.2.70:41641"},
+		{"typed address, TCP", purposeLocal, "tcp", "198.51.100.80:41641", true, "198.51.100.80:41641"},
+		{"typed address, tcp4", purposeLocal, "tcp4", "198.51.100.80:41641", true, "198.51.100.80:41641"},
+		{"local address, UDP refused", purposeLocal, "udp", "192.0.2.70:41641", false, ""},
+		{"local address, other port refused", purposeLocal, "tcp", "192.0.2.70:41642", false, ""},
+		{"local address by name refused", purposeLocal, "tcp", "device.test:41641", false, ""},
+		{"local address is not a device", purposeDevice, "tcp", "192.0.2.70:41641", false, ""},
+		{"typed address is not a device", purposeDevice, "tcp", "198.51.100.80:41641", false, ""},
+		{"address of another purpose is not local", purposeLocal, "tcp", "192.0.2.50:41641", false, ""},
+
 		// Everything else.
 		{"public DNS refused", purposeRelay, "udp", "8.8.8.8:53", false, ""},
 		{"public DNS refused for multicast", purposeMulticast, "udp", "8.8.8.8:53", false, ""},
@@ -214,7 +230,7 @@ func TestTailscaleServersRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, host := range hosts {
-			for _, p := range []purpose{purposeRelay, purposeDevice, purposeMulticast, purposeRouter} {
+			for _, p := range []purpose{purposeRelay, purposeDevice, purposeMulticast, purposeRouter, purposeLocal} {
 				err := n.allowed(p, "tcp", host)
 				if codeOf(err) != CodeDestinationRefused {
 					t.Errorf("list %s, purpose %d, %s: allowed gave %v, want %s", setList, p, host, err, CodeDestinationRefused)
@@ -244,13 +260,93 @@ func TestTunnelAddressRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.setRouters([]netip.Addr{inTunnel.Addr()})
-	for _, p := range []purpose{purposeRelay, purposeDevice, purposeList, purposeMulticast, purposeRouter} {
+	for _, p := range []purpose{purposeRelay, purposeDevice, purposeList, purposeMulticast, purposeRouter, purposeLocal} {
 		if _, err := n.dial(t.Context(), p, "udp", inTunnel.String()); codeOf(err) != CodeDestinationRefused {
 			t.Errorf("purpose %d: dial gave %v, want %s", p, err, CodeDestinationRefused)
 		}
 	}
 	if rec.count() != 0 {
 		t.Errorf("a tunnel address was dialled: %q", rec.last())
+	}
+}
+
+// TestTunnelAddressRefusedAfterTyped checks that a typed or local address in the tunnel range is still refused,
+// because the check of resolve comes before the purpose is looked at.
+func TestTunnelAddressRefusedAfterTyped(t *testing.T) {
+	n, rec := testPolicy(t)
+	tunnel := netip.MustParseAddrPort("[fd7a:115c:a1e0::1]:7410")
+	if err := n.addTyped(tunnel); err != nil {
+		t.Fatalf("addTyped: %v", err)
+	}
+	n.setLocal([]netip.AddrPort{tunnel})
+	if _, err := n.dial(t.Context(), purposeLocal, "tcp", tunnel.String()); codeOf(err) != CodeDestinationRefused {
+		t.Errorf("tunnel address after addTyped and setLocal: dial gave %v, want %s", err, CodeDestinationRefused)
+	}
+	if rec.count() != 0 {
+		t.Errorf("a tunnel address was dialled: %q", rec.last())
+	}
+}
+
+// TestSetLocalReplacesAndSkips checks that a later setLocal removes the earlier addresses, and that
+// unusable entries are skipped.
+func TestSetLocalReplacesAndSkips(t *testing.T) {
+	n, _ := testPolicy(t)
+	if err := n.allowed(purposeLocal, "tcp", "192.0.2.70:41641"); err != nil {
+		t.Fatalf("local address before the update refused: %v", err)
+	}
+	n.setLocal([]netip.AddrPort{
+		netip.MustParseAddrPort("192.0.2.71:41641"),
+		netip.MustParseAddrPort("192.0.2.72:0"),
+		netip.MustParseAddrPort("0.0.0.0:41641"),
+		netip.MustParseAddrPort("224.0.0.251:41641"),
+		{},
+	})
+	if err := n.allowed(purposeLocal, "tcp", "192.0.2.70:41641"); codeOf(err) != CodeDestinationRefused {
+		t.Errorf("address removed by setLocal: %v, want %s", err, CodeDestinationRefused)
+	}
+	if err := n.allowed(purposeLocal, "tcp", "192.0.2.71:41641"); err != nil {
+		t.Errorf("new local address refused: %v", err)
+	}
+	if err := n.allowed(purposeLocal, "tcp", "192.0.2.72:0"); codeOf(err) != CodeDestinationRefused {
+		t.Errorf("skipped port 0 address allowed: %v", err)
+	}
+	if err := n.allowed(purposeLocal, "tcp", "224.0.0.251:41641"); codeOf(err) != CodeDestinationRefused {
+		t.Errorf("skipped multicast address allowed: %v", err)
+	}
+	if err := n.allowed(purposeLocal, "tcp", "198.51.100.80:41641"); err != nil {
+		t.Errorf("typed address removed by setLocal: %v", err)
+	}
+}
+
+// TestAddTypedRefusesBadValues checks that addTyped refuses an invalid, port 0, unspecified or multicast address.
+func TestAddTypedRefusesBadValues(t *testing.T) {
+	bad := []netip.AddrPort{
+		{},
+		netip.MustParseAddrPort("198.51.100.80:0"),
+		netip.MustParseAddrPort("0.0.0.0:41641"),
+		netip.MustParseAddrPort("[::]:41641"),
+		netip.MustParseAddrPort("224.0.0.251:41641"),
+		netip.MustParseAddrPort("[ff02::fb]:41641"),
+	}
+	for _, ap := range bad {
+		n := newNetPolicy()
+		if err := n.addTyped(ap); codeOf(err) != CodeInvalidArgument {
+			t.Errorf("addTyped(%v): %v, want %s", ap, err, CodeInvalidArgument)
+		}
+		if err := n.allowed(purposeLocal, "tcp", ap.String()); codeOf(err) != CodeDestinationRefused {
+			t.Errorf("refused value %v is allowed after the error: %v", ap, err)
+		}
+	}
+}
+
+// TestLocalIPv4MappedStoredUnmapped checks that a typed IPv4-mapped address is stored in its plain form.
+func TestLocalIPv4MappedStoredUnmapped(t *testing.T) {
+	n := newNetPolicy()
+	if err := n.addTyped(netip.MustParseAddrPort("[::ffff:198.51.100.80]:41641")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.allowed(purposeLocal, "tcp", "198.51.100.80:41641"); err != nil {
+		t.Errorf("typed address stored mapped is refused: %v", err)
 	}
 }
 

@@ -586,3 +586,38 @@ func TestBaseEncodeRefusesNewFields(t *testing.T) {
 		})
 	}
 }
+
+// TestListDigestVector checks the list digest of G-48 against its vector: the seven digests, in the order of
+// the vector, give its output, and the order of the arguments does not change the digest (listDigest sorts them).
+func TestListDigestVector(t *testing.T) {
+	v := vectorOf(t, groupsDocument, "list-digest")
+	var digests [][identifierLength]byte
+	for _, in := range v.Inputs {
+		b := decodeHex(t, in.Hex)
+		if in.Hex == "" {
+			// digest_link refers to the vector of the group identifier, which is the digest of the link.
+			b = vectorOf(t, groupsDocument, "group-identifier").output(t)
+		}
+		if len(b) != identifierLength {
+			t.Fatalf("input %s has %d bytes, want %d", in.Name, len(b), identifierLength)
+		}
+		digests = append(digests, [identifierLength]byte(b))
+	}
+	if len(digests) != 7 {
+		t.Fatalf("the vector has %d inputs, want 7", len(digests))
+	}
+	want := v.output(t)
+	if got := listDigest(digests); !bytes.Equal(got[:], want) {
+		t.Fatalf("listDigest = %x, want %x", got, want)
+	}
+
+	reversed := slices.Clone(digests)
+	slices.Reverse(reversed)
+	before := slices.Clone(reversed)
+	if got := listDigest(reversed); !bytes.Equal(got[:], want) {
+		t.Fatalf("listDigest of the reversed order = %x, want %x", got, want)
+	}
+	if !slices.Equal(reversed, before) {
+		t.Fatal("listDigest changed the order of its argument")
+	}
+}

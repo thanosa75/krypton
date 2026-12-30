@@ -199,23 +199,23 @@ type connection struct {
 }
 
 // connectSides runs Accept on lconn with lctx and Dial on dconn with dctx at the same time.
-// The dialler expects expected, and the listener accepts the devices in accepted.
-func connectSides(dctx, lctx context.Context, dconn, lconn net.Conn, dialID, listenID *Identity, expected DeviceID, accepted []DeviceID) connection {
+// The dialler expects expected, and the listener accepts the devices in accepted. opts go to both sides.
+func connectSides(dctx, lctx context.Context, dconn, lconn net.Conn, dialID, listenID *Identity, expected DeviceID, accepted []DeviceID, opts ...SessionOption) connection {
 	var listener *Session
 	var acceptErr error
 	accepting := make(chan struct{})
 	go func() {
 		defer close(accepting)
-		listener, acceptErr = Accept(lctx, lconn, listenID, accepted)
+		listener, acceptErr = acceptSession(lctx, lconn, listenID, accepted, opts...)
 	}()
-	dialer, dialErr := Dial(dctx, dconn, dialID, expected)
+	dialer, dialErr := dialSession(dctx, dconn, dialID, expected, opts...)
 	<-accepting
 	return connection{dialer: dialer, listener: listener, dialErr: dialErr, acceptErr: acceptErr}
 }
 
 // connectConns is connectSides with one context for both sides.
-func connectConns(ctx context.Context, dconn, lconn net.Conn, dialID, listenID *Identity, expected DeviceID, accepted []DeviceID) connection {
-	return connectSides(ctx, ctx, dconn, lconn, dialID, listenID, expected, accepted)
+func connectConns(ctx context.Context, dconn, lconn net.Conn, dialID, listenID *Identity, expected DeviceID, accepted []DeviceID, opts ...SessionOption) connection {
+	return connectSides(ctx, ctx, dconn, lconn, dialID, listenID, expected, accepted, opts...)
 }
 
 // closeSessions closes the sessions of c that exist.
@@ -620,8 +620,8 @@ func rawClientConfig(certs []tls.Certificate, protos []string) *tls.Config {
 
 // acceptRawPeer runs Accept of listenID over memory pipes while a raw TLS client with cfg runs its
 // handshake. After a successful handshake, the client writes the frame that proof returns for its
-// connection state, if proof is not nil. It returns the result of Accept. It must be called on the
-// test goroutine, because proof may call t.
+// connection state, if proof is not nil, and then plays the clock stage with answerClock. It returns the
+// result of Accept. It must be called on the test goroutine, because proof may call t.
 func acceptRawPeer(t *testing.T, cfg *tls.Config, listenID *Identity, accepted []DeviceID, proof func(tls.ConnectionState) []byte) (*Session, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), networkLimit)
@@ -633,13 +633,15 @@ func acceptRawPeer(t *testing.T, cfg *tls.Config, listenID *Identity, accepted [
 		err error
 	}
 	accepting := async(func() outcome {
-		s, err := Accept(ctx, lconn, listenID, accepted)
+		s, err := acceptSession(ctx, lconn, listenID, accepted)
 		return outcome{s: s, err: err}
 	})
 	client := tls.Client(dconn, cfg)
 	if err := client.HandshakeContext(ctx); err == nil && proof != nil {
 		if frame := proof(client.ConnectionState()); frame != nil {
 			_, _ = client.Write(frame)
+			// A refused listener sends REFUSE here, which answerClock reports and this helper ignores.
+			_ = answerClock(client)
 		}
 	}
 	// The raw peer closes when the listener has ended its direction, so that a refusing
@@ -702,14 +704,14 @@ type sideResult struct {
 
 // startSide runs Dial, or Accept when dialler is false, of the identity local on conn, in a goroutine.
 // The other device is peer, and Accept accepts only that device.
-func startSide(ctx context.Context, conn net.Conn, local *Identity, dialler bool, peer DeviceID) <-chan sideResult {
+func startSide(ctx context.Context, conn net.Conn, local *Identity, dialler bool, peer DeviceID, opts ...SessionOption) <-chan sideResult {
 	return async(func() sideResult {
 		var s *Session
 		var err error
 		if dialler {
-			s, err = Dial(ctx, conn, local, peer)
+			s, err = dialSession(ctx, conn, local, peer, opts...)
 		} else {
-			s, err = Accept(ctx, conn, local, []DeviceID{peer})
+			s, err = acceptSession(ctx, conn, local, []DeviceID{peer}, opts...)
 		}
 		return sideResult{s: s, err: err}
 	})
@@ -999,7 +1001,7 @@ func TestClassicalPeer(t *testing.T) {
 				defer func() { _ = dconn.Close() }()
 				result := make(chan error, 1)
 				go func() {
-					s, err := Accept(t.Context(), lconn, id, []DeviceID{{}})
+					s, err := acceptSession(t.Context(), lconn, id, []DeviceID{{}})
 					if s != nil {
 						_ = s.Close()
 					}
@@ -1135,10 +1137,11 @@ func TestClassicalServers(t *testing.T) {
 				if _, err := tc.Write(proof); err != nil {
 					return err
 				}
+				_ = answerClock(tc)
 				_, _ = io.Copy(io.Discard, tc)
 				return nil
 			})
-			s, err := Dial(ctx, dconn, client, server.DeviceID())
+			s, err := dialSession(ctx, dconn, client, server.DeviceID())
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("the control was refused: %v", err)
@@ -1379,7 +1382,7 @@ func TestChangedOrCutStream(t *testing.T) {
 		dconn, lconn := pipeConns()
 		rec := &closeRecorder{Conn: dconn}
 		_ = lconn.Close()
-		s, err := Dial(t.Context(), rec, freshIdentity(t), DeviceID{1})
+		s, err := dialSession(t.Context(), rec, freshIdentity(t), DeviceID{1})
 		if s != nil {
 			t.Error("a session with a cut peer")
 		}
@@ -1545,7 +1548,7 @@ func TestCancelDuringHandshake(t *testing.T) {
 		time.AfterFunc(time.Second, cancel)
 		conn := &silentConn{done: make(chan struct{})}
 		start := time.Now()
-		s, err := Dial(ctx, conn, id, DeviceID{1})
+		s, err := dialSession(ctx, conn, id, DeviceID{1})
 		if s != nil {
 			t.Error("a session with a silent peer")
 		}
@@ -1569,7 +1572,7 @@ func TestCancelDuringAccept(t *testing.T) {
 		time.AfterFunc(time.Second, cancel)
 		conn := &silentConn{done: make(chan struct{})}
 		start := time.Now()
-		s, err := Accept(ctx, conn, id, []DeviceID{{1}})
+		s, err := acceptSession(ctx, conn, id, []DeviceID{{1}})
 		if s != nil {
 			t.Error("a session with a silent peer")
 		}
@@ -1590,7 +1593,7 @@ func TestAcceptHandshakeLimit(t *testing.T) {
 		id := freshIdentity(t)
 		conn := &silentConn{done: make(chan struct{})}
 		start := time.Now()
-		s, err := Accept(t.Context(), conn, id, []DeviceID{{1}})
+		s, err := acceptSession(t.Context(), conn, id, []DeviceID{{1}})
 		if s != nil {
 			t.Error("a session with a silent peer")
 		}
@@ -1614,7 +1617,7 @@ func TestSessionHandshakeLimit(t *testing.T) {
 		id := freshIdentity(t)
 		conn := &silentConn{done: make(chan struct{})}
 		start := time.Now()
-		s, err := Dial(t.Context(), conn, id, DeviceID{1})
+		s, err := dialSession(t.Context(), conn, id, DeviceID{1})
 		if s != nil {
 			t.Error("a session with a silent peer")
 		}
@@ -1638,7 +1641,7 @@ func TestSessionDrainLimit(t *testing.T) {
 		a := freshIdentity(t)
 		b := freshIdentity(t)
 		dconn, lconn := pipeConns()
-		c := connectConns(t.Context(), dconn, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+		c := connectConns(t.Context(), dconn, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()}, withClock(bubbleClock(0)))
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
 		}
@@ -1666,7 +1669,7 @@ func TestCancelDuringDrain(t *testing.T) {
 		dconn, lconn := pipeConns()
 		lctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		c := connectSides(t.Context(), lctx, dconn, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()})
+		c := connectSides(t.Context(), lctx, dconn, lconn, a, b, b.DeviceID(), []DeviceID{a.DeviceID()}, withClock(bubbleClock(0)))
 		t.Cleanup(func() { closeSessions(c) })
 		if c.dialErr != nil || c.acceptErr != nil {
 			t.Fatalf("dial: %v; accept: %v", c.dialErr, c.acceptErr)
@@ -1724,7 +1727,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 	id := freshIdentity(t)
 
 	t.Run("nil connection", func(t *testing.T) {
-		s, err := Dial(ctx, nilConn, id, DeviceID{1})
+		s, err := dialSession(ctx, nilConn, id, DeviceID{1})
 		checkCode(t, err, CodeInvalidArgument)
 		if s != nil {
 			t.Error("a session without a connection")
@@ -1735,7 +1738,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 		dconn, lconn := pipeConns()
 		defer func() { _ = lconn.Close() }()
 		rec := &closeRecorder{Conn: dconn}
-		s, err := Accept(nilCtx, rec, id, nil)
+		s, err := acceptSession(nilCtx, rec, id, nil)
 		checkCode(t, err, CodeInvalidArgument)
 		if s != nil || !rec.closed.Load() {
 			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
@@ -1746,7 +1749,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 		dconn, lconn := pipeConns()
 		defer func() { _ = lconn.Close() }()
 		rec := &closeRecorder{Conn: dconn}
-		s, err := Dial(ctx, rec, nil, DeviceID{1})
+		s, err := dialSession(ctx, rec, nil, DeviceID{1})
 		checkCode(t, err, CodeInvalidArgument)
 		if s != nil || !rec.closed.Load() {
 			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
@@ -1757,7 +1760,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 		dconn, lconn := pipeConns()
 		defer func() { _ = lconn.Close() }()
 		rec := &closeRecorder{Conn: dconn}
-		_, err := Accept(ctx, rec, &Identity{}, nil)
+		_, err := acceptSession(ctx, rec, &Identity{}, nil)
 		checkCode(t, err, CodeInvalidArgument)
 		if !rec.closed.Load() {
 			t.Error("the connection was not closed")
@@ -1777,7 +1780,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 		dconn, lconn := pipeConns()
 		defer func() { _ = lconn.Close() }()
 		rec := &closeRecorder{Conn: dconn}
-		s, err := Dial(ctx, rec, made, DeviceID{1})
+		s, err := dialSession(ctx, rec, made, DeviceID{1})
 		checkCode(t, err, CodeKeyMissing)
 		if s != nil || !rec.closed.Load() {
 			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
@@ -1792,7 +1795,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 		dconn, lconn := pipeConns()
 		defer func() { _ = lconn.Close() }()
 		rec := &closeRecorder{Conn: dconn}
-		s, err := Dial(ctx, rec, made, DeviceID{1})
+		s, err := dialSession(ctx, rec, made, DeviceID{1})
 		checkCode(t, err, CodeKeyMissing)
 		if s != nil || !rec.closed.Load() {
 			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
@@ -1807,7 +1810,7 @@ func TestSessionInvalidArguments(t *testing.T) {
 		dconn, lconn := pipeConns()
 		defer func() { _ = lconn.Close() }()
 		rec := &closeRecorder{Conn: dconn}
-		s, err := Dial(ctx, rec, made, DeviceID{1})
+		s, err := dialSession(ctx, rec, made, DeviceID{1})
 		checkCode(t, err, CodeInvalidArgument)
 		if s != nil || !rec.closed.Load() {
 			t.Errorf("session %v, closed %t; want no session and a closed connection", s, rec.closed.Load())
@@ -1997,6 +2000,9 @@ func TestProofOpensSession(t *testing.T) {
 			if !bytes.Equal(got, want) {
 				t.Errorf("the first message is % x, want the PROOF % x", got, want)
 			}
+			if err := answerClock(tc); err != nil {
+				t.Fatalf("the clock stage: %v", err)
+			}
 			res := within(t, done, networkLimit)
 			if res.err != nil {
 				t.Fatalf("the session was refused: %v", res.err)
@@ -2066,7 +2072,7 @@ func TestReflectedProof(t *testing.T) {
 		_ = tc.Close()
 		return nil
 	})
-	s, err := Dial(ctx, dconn, client, server.DeviceID())
+	s, err := dialSession(ctx, dconn, client, server.DeviceID())
 	checkCode(t, err, CodeWrongGroupKey)
 	if s != nil {
 		t.Error("a session with a reflected proof")
@@ -2229,9 +2235,9 @@ func silentPeer(t *testing.T, ctx context.Context, dialler, half, reads bool) si
 	var s *Session
 	var err error
 	if dialler {
-		s, err = Dial(ctx, lconn, local, raw.DeviceID())
+		s, err = dialSession(ctx, lconn, local, raw.DeviceID())
 	} else {
-		s, err = Accept(ctx, lconn, local, []DeviceID{raw.DeviceID()})
+		s, err = acceptSession(ctx, lconn, local, []DeviceID{raw.DeviceID()})
 	}
 	took := time.Since(start)
 	if s != nil {

@@ -44,6 +44,7 @@ const (
 	ObjectBase         ObjectKind = 2
 	ObjectAddition     ObjectKind = 3
 	ObjectUpdate       ObjectKind = 4
+	ObjectConfirmation ObjectKind = 5
 	ObjectDeviceRecord ObjectKind = 128
 )
 
@@ -58,6 +59,8 @@ func (k ObjectKind) String() string {
 		return "addition"
 	case ObjectUpdate:
 		return "update"
+	case ObjectConfirmation:
+		return "confirmation"
 	case ObjectDeviceRecord:
 		return "device record"
 	default:
@@ -76,6 +79,8 @@ func kindLabel(kind ObjectKind) string {
 		return labelSignAddition
 	case ObjectUpdate:
 		return labelSignUpdate
+	case ObjectConfirmation:
+		return labelSignConfirmation
 	case ObjectDeviceRecord:
 		return labelDeviceRecord
 	default:
@@ -92,6 +97,8 @@ func kindLimit(kind ObjectKind) int {
 		return maxAdditionSigned
 	case ObjectUpdate:
 		return maxUpdateSigned
+	case ObjectConfirmation:
+		return signedConfirmationLength
 	case ObjectDeviceRecord:
 		return maxRecordSigned
 	default:
@@ -493,6 +500,38 @@ type recordBody struct {
 	addresses    []netip.AddrPort
 }
 
+// confirmationBody is the confirmation of a device (section 3.5): the device states
+// the base version, its digest and the key number that it holds under the link.
+type confirmationBody struct {
+	group       [identifierLength]byte
+	device      DeviceID
+	link        [identifierLength]byte
+	baseVersion uint64
+	baseDigest  [identifierLength]byte
+	keyNumber   uint32
+}
+
+// parseConfirmation decodes the body of a confirmation. The body has exactly
+// confirmationBodyLength bytes. A base version and a key number of 0 are
+// MALFORMED_OBJECT, because both start from 1.
+func parseConfirmation(body []byte) (*confirmationBody, error) {
+	r := &reader{b: body}
+	r.format()
+	var c confirmationBody
+	copy(c.group[:], r.take("group identifier", identifierLength))
+	copy(c.device[:], r.take("device identifier", identifierLength))
+	copy(c.link[:], r.take("link digest", identifierLength))
+	c.baseVersion = r.u64("base version")
+	copy(c.baseDigest[:], r.take("base digest", identifierLength))
+	c.keyNumber = r.u32("group key number")
+	r.require(c.baseVersion >= 1, "base version starts from 1")
+	r.require(c.keyNumber >= 1, "group key number starts from 1")
+	if err := r.finish(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
 // parseRecord decodes the body of a device record. The length must be exactly the
 // fixed part and the addresses that the count gives. A count above maxRecordAddresses
 // is LIMIT_EXCEEDED. The key number and the sequence number start from 1. The three
@@ -584,11 +623,12 @@ type signedObject struct {
 	signature []byte
 	digest    [identifierLength]byte
 
-	link     *groupLink
-	base     *baseBody
-	addition *additionBody
-	update   *updateBody
-	record   *recordBody
+	link         *groupLink
+	base         *baseBody
+	addition     *additionBody
+	update       *updateBody
+	confirmation *confirmationBody
+	record       *recordBody
 
 	checked map[string]error
 }
@@ -601,7 +641,7 @@ type signedObject struct {
 // share memory with raw.
 func parseObject(kind ObjectKind, raw []byte) (*signedObject, error) {
 	switch kind {
-	case ObjectLink, ObjectBase, ObjectAddition, ObjectUpdate, ObjectDeviceRecord:
+	case ObjectLink, ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
 	default:
 		return nil, invalid("object kind %d is not known", kind)
 	}
@@ -629,6 +669,8 @@ func parseObject(kind ObjectKind, raw []byte) (*signedObject, error) {
 		o.addition, err = parseAddition(o.body)
 	case ObjectUpdate:
 		o.update, err = parseUpdate(o.body)
+	case ObjectConfirmation:
+		o.confirmation, err = parseConfirmation(o.body)
 	case ObjectDeviceRecord:
 		o.record, err = parseRecord(o.body)
 	}
