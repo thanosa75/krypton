@@ -1225,7 +1225,6 @@ func TestRecordOfAnotherKeyNumberWaitsForItsBase(t *testing.T) {
 	}
 }
 
-// TestLinkIsNotMerged: a link given to merge is CodeInvalidArgument, and nothing is applied (M-12).
 // confirmationOf returns the body of the confirmation of the device for the base b under the
 // link of the group.
 func (f *listFixture) confirmationOf(dev listDevice, b *signedObject) confirmationBody {
@@ -1452,6 +1451,7 @@ func TestConfirmationOfUnknownDeviceCountsWhenAdded(t *testing.T) {
 	}
 }
 
+// TestLinkIsNotMerged: a link given to merge is CodeInvalidArgument, and nothing is applied (M-12).
 func TestLinkIsNotMerged(t *testing.T) {
 	f := fixtures(t)
 	link, err := parseObject(ObjectLink, vectorOf(t, groupsDocument, "link-create").output(t))

@@ -26,8 +26,8 @@ package peer
 //   L-9  applyAndConfirm takes the objects and makes this device's confirmation of the base in force
 //        in one write (L-5). It reuses a held confirmation of the same base, so a repeat writes nothing.
 //        With KEYS_MISSING it confirms the base that is still in force and returns the error with the confirmation.
-//   L-10 listSnapshot and digest give the link digest, base version and digest, key number and list digest
-//        of the list in force (G-48); the list digest covers the link, the base, additions, updates and confirmations.
+//   L-10 listState.digest gives the list digest of the state in force (G-48); it covers the link, the base,
+//        additions, updates and confirmations, and not the device records.
 
 import (
 	"bytes"
@@ -261,28 +261,6 @@ type listCopy struct {
 	baseDigest  [identifierLength]byte
 	keyNumber   uint32
 	digest      [identifierLength]byte
-}
-
-// listSnapshot returns a copy of the list in force. It returns false while the group has no base,
-// and for a nil or zero Group (L-10).
-func (g *Group) listSnapshot() (listCopy, bool) {
-	if g == nil || g.list == nil {
-		return listCopy{}, false
-	}
-	g.list.mu.Lock()
-	defer g.list.mu.Unlock()
-	s := g.list.state
-	if s.base == nil {
-		return listCopy{}, false
-	}
-	head := s.base.base.head
-	return listCopy{
-		linkDigest:  s.linkDigest,
-		baseVersion: head.version,
-		baseDigest:  s.base.digest,
-		keyNumber:   head.keyNumber,
-		digest:      s.digest(),
-	}, true
 }
 
 // digest returns the list digest of s (G-48): the digests of the current link, of the base,

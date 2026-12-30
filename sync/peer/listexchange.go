@@ -12,7 +12,8 @@ package peer
 // bytes, context, encoding/binary, errors, fmt, slices, sync, time and net. Nothing here
 // writes to a log.
 //
-// Obligations of the exchange, each pinned by a test in listexchange_test.go (named in the test text):
+// Obligations of the exchange. The tests in listexchange_test.go name the X-n they pin in their comment. An
+// obligation marked "no test yet" is not pinned by a test of its own:
 //   X-1  Dial and Accept close conn on every error, including a nil or zero Group and a nil ctx.
 //        A nil conn has nothing to close.
 //   X-2  Dial refuses with CODE_INVALID_ARGUMENT, before the handshake, an expected device that is this
@@ -22,23 +23,24 @@ package peer
 //        LIST_DONE. Any other frame, and a second LIST_STATE, is CODE_MESSAGE_OUT_OF_ORDER.
 //   X-5  A part is checked before memory is reserved for it: a new object starts at offset 0, its total is 1 to
 //        the limit of its kind, the kind and total stay fixed within it, the offset is the bytes received, and
-//        the session announces at most listTotalLimit bytes. A violation is CODE_MALFORMED_MESSAGE, and the
+//        the session announces at most maxListBytes bytes. A violation is CODE_MALFORMED_MESSAGE, and the
 //        peer receives REFUSE 7.
 //   X-6  A received link with the digest of the own link is ignored. A create link with another digest, or a
 //        link of another group, is CODE_WRONG_GROUP and closes. A handover or recovery link with another digest
-//        is not stored and ends the exchange with CODE_LIST_DIFFERS.
-//   X-7  Nothing received is stored before LIST_DONE of the other device has arrived.
+//        is not stored and ends the exchange with CODE_LIST_DIFFERS. (The handover case: no test yet.)
+//   X-7  Nothing received is stored before LIST_DONE of the other device has arrived. (no test yet)
 //   X-8  When the link digests are equal and the other device is the administrator, this device sends its own
-//        LIST_DONE only after the LIST_DONE of the other device has arrived (G-50).
+//        LIST_DONE only after the LIST_DONE of the other device has arrived (G-50). (no test yet)
 //   X-9  The objects are taken, and the own CONFIRM is made, in one applyAndConfirm call. The own CONFIRM is
 //        written after the own LIST_DONE.
 //   X-10 The CONFIRM of the other device must name this group and the other device, and it is verified with the
 //        transport key of that device. Its link digest, base digest and key number must equal the own
-//        confirmation, else CODE_LIST_DIFFERS without REFUSE (G-49).
+//        confirmation, else CODE_LIST_DIFFERS without REFUSE (G-49). (The CODE_LIST_DIFFERS case: no test yet.)
 //   X-11 After the merge, a device that the list removes gets REFUSE 10 (DEVICE_REMOVED) instead of CONFIRM. A device
-//        that the list neither lists nor removes gets no REFUSE and CODE_WRONG_DEVICE_KEY.
+//        that the list neither lists nor removes gets no REFUSE and CODE_WRONG_DEVICE_KEY. (no test yet)
 //   X-12 Each frame received restarts a silence limit of listSilence. At its end the session sends REFUSE 8
-//        (TIMED_OUT) and closes. The own merge does not count against it.
+//        (TIMED_OUT) and closes. The own merge does not count against it. The limit is tested on its own
+//        (TestSilenceLimit); the session-level wait is not tested yet.
 //   X-13 A failure of the store or of the signing key is a local error: the connection closes and no REFUSE is sent.
 
 import (
@@ -87,15 +89,16 @@ var (
 )
 
 // listRun holds the data of one exchange. The writer goroutine reads view and sends the
-// frames; the reading goroutine fills the channels and waits for the writer.
+// frames, the own LIST_DONE and then the own CONFIRM; the reading goroutine fills the
+// channels. The reader never writes, so a peer that writes at the same time cannot block it (X-9).
 type listRun struct {
 	view       listView
 	silence    *silenceTimer
 	peerStates chan peerState // the LIST_STATE of the other device, once
 	peerDone   chan struct{}  // closed when the LIST_DONE of the other device has arrived
-	writerDone chan struct{}  // closed when the writer has ended; writerErr is set before
-	writerErr  error
-	stop       chan struct{} // closed when the exchange ends
+	confirm    chan []byte    // the own CONFIRM, once, after the merge
+	writerDone chan struct{}  // closed when the writer has ended
+	stop       chan struct{}  // closed when the exchange ends before the own CONFIRM is due
 }
 
 // listView is the part of the list in force that the exchange needs, copied under the lock of the Group.
@@ -255,14 +258,20 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 		view:       v,
 		peerStates: make(chan peerState, 1),
 		peerDone:   make(chan struct{}),
+		confirm:    make(chan []byte, 1),
 		writerDone: make(chan struct{}),
 		stop:       make(chan struct{}),
 	}
 	x.silence = newSilenceTimer(s.listWait, s.silenced)
 	defer x.silence.finish()
 	go s.runWriter(x)
+	// ok is set only when the own CONFIRM is due. Otherwise the writer is stopped, and a
+	// writer that is waiting for the CONFIRM does not send it.
+	ok := false
 	defer func() {
-		close(x.stop)
+		if !ok {
+			close(x.stop)
+		}
 		<-x.writerDone
 	}()
 
@@ -291,12 +300,9 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 		}
 	}
 	close(x.peerDone)
-	<-x.writerDone
-	if x.writerErr != nil {
-		return s.record(s.transportError(x.writerErr))
-	}
 
-	// The merge is one call, and the own merge is not counted by the silence limit (X-9, X-12).
+	// The merge is one call. The silence limit is paused during it, so that a slow store
+	// write does not count against the other device (X-9, X-12).
 	x.silence.disarm()
 	signed, list, _, err := g.applyAndConfirm(ctx, asm.objects)
 	keysErr := codeOf(err) == KeysMissing
@@ -306,19 +312,20 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	if err := s.checkStanding(g); err != nil {
 		return err
 	}
-	x.silence.arm()
-	if _, err := s.tls.Write(encodeFrame(frameConfirm, signed)); err != nil {
-		return s.failWith(s.transportError(err))
-	}
+	// The writer sends the own CONFIRM after the own LIST_DONE (X-9).
+	x.confirm <- signed
 	if keysErr {
+		// The CONFIRM of the base in force is sent first, then the session ends.
+		<-x.writerDone
 		return s.failWith(err)
 	}
 
-	// The CONFIRM of the other device (X-10).
+	// The CONFIRM of the other device (X-10). The silence limit covers the wait for it.
 	f, err = s.listFrame(x, onlyConfirm)
 	if err != nil {
 		return err
 	}
+	x.silence.finish()
 	theirs, err := verifyConfirmation(g, s.peer, list, f.payload)
 	if err != nil {
 		return s.classify(err)
@@ -332,9 +339,13 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	}
 	if asm.linkDiffers || theirs.link != own.confirmation.link || theirs.baseDigest != own.confirmation.baseDigest ||
 		theirs.keyNumber != own.confirmation.keyNumber {
+		<-x.writerDone
 		return s.failWith(&Error{Code: CodeListDiffers, Err: errListDiffers})
 	}
-	return nil
+	// The own CONFIRM has been written unless the writer failed, and then the session has ended.
+	ok = true
+	<-x.writerDone
+	return s.ended()
 }
 
 // checkStanding ends the session when the other device is removed (REFUSE 10) or is neither listed nor
@@ -405,16 +416,15 @@ func (s *Session) runWriter(x *listRun) {
 	defer close(x.writerDone)
 	err := s.writeList(x)
 	if err == nil || errors.Is(err, errListStopped) {
-		x.writerErr = err
 		return
 	}
-	x.writerErr = err
 	_ = s.record(s.transportError(err))
 	s.release()
 }
 
-// writeList sends this device's LIST_STATE, then the objects that the other device lacks, then LIST_DONE.
-// A non-administrator holds back LIST_DONE until the LIST_DONE of the administrator has arrived (X-8).
+// writeList sends this device's LIST_STATE, then the objects that the other device lacks, then LIST_DONE,
+// and last the own CONFIRM, when the reader has merged (X-9). A non-administrator holds back LIST_DONE
+// until the LIST_DONE of the administrator has arrived (X-8).
 func (s *Session) writeList(x *listRun) error {
 	own := x.view
 	if _, err := s.tls.Write(encodeFrame(frameListState, encodeListState(own))); err != nil {
@@ -450,8 +460,16 @@ func (s *Session) writeList(x *listRun) error {
 			return errListStopped
 		}
 	}
-	_, err := s.tls.Write(encodeFrame(frameListDone, nil))
-	return err
+	if _, err := s.tls.Write(encodeFrame(frameListDone, nil)); err != nil {
+		return err
+	}
+	select {
+	case signed := <-x.confirm:
+		_, err := s.tls.Write(encodeFrame(frameConfirm, signed))
+		return err
+	case <-x.stop:
+		return errListStopped
+	}
 }
 
 // u32Length returns n as the 4-byte length of the wire format. A length that does not fit gives

@@ -12,7 +12,9 @@ package peer
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"sync/atomic"
@@ -61,6 +63,15 @@ func joiner(t *testing.T, f *listFixture) listDevice {
 	return d
 }
 
+// personalPhone returns the phone of the fixtures (seed 0x81) as a device of the admin's person, so that the admin
+// can add it. Its identifier is the one of the fixture phone, because it comes from the same transport key.
+func personalPhone(t *testing.T, f *listFixture) listDevice {
+	t.Helper()
+	d, err := newListDevice("Phone", f.person1, 0x81)
+	check(t, err)
+	return d
+}
+
 // addJoiner applies the addition of the joiner, signed by the admin, and fails the test on any refusal.
 func addJoiner(t *testing.T, g *Group, f *listFixture, laptop listDevice) {
 	t.Helper()
@@ -74,13 +85,18 @@ func addJoiner(t *testing.T, g *Group, f *listFixture, laptop listDevice) {
 func joinerGroup(t *testing.T, g *Group) (*Group, *Identity) {
 	t.Helper()
 	id := memberIdentity(t, 0x31)
+	return groupAs(t, g, id), id
+}
+
+// groupAs returns the group of g as the device with identity id holds it before any addition: the create
+// link and the base of g, in a new store.
+func groupAs(t *testing.T, g *Group, id *Identity) *Group {
+	t.Helper()
 	so, err := parseObject(ObjectLink, g.SignedLink())
 	check(t, err)
 	state, err := firstList(g.ID(), so.body, g.SignedBase())
 	check(t, err)
-	store := newMemoryStore()
-	joined := &Group{store: store, id: g.id, identity: id, link: so.link.createLink, signedLink: g.SignedLink(), list: &groupList{state: state}}
-	return joined, id
+	return &Group{store: newMemoryStore(), id: g.id, identity: id, link: so.link.createLink, signedLink: g.SignedLink(), list: &groupList{state: state}}
 }
 
 // exchangeOver runs Dial of dialler with expected on one end and Accept of listener on the other, over
@@ -116,27 +132,110 @@ func listed(l *MemberList, id DeviceID) bool {
 	return false
 }
 
-// TestPairedDeviceAcceptedByOfflineDevice checks X-3 and X-9 with an addition that is not yet in the base:
-// the admin holds the addition of the joiner as a change, so it lists the joiner. The joiner, which lacks the
-// addition, dials the admin, is accepted, takes the addition in the exchange, and lists itself afterwards.
+// TestPairedDeviceAcceptedByOfflineDevice checks X-3 and X-9. The admin adds the laptop while the phone is offline.
+// The phone meets the admin and learns the laptop. Then the laptop dials the phone, which accepts it, and the laptop
+// takes from the phone the addition that it lacks, so it lists itself.
 func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 	_, admin, f := scenarioWith(t)
+	// The phone is offline: its copy of the group is made before the admin lists the phone or the laptop.
+	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
+	addJoiner(t, admin, f, personalPhone(t, f))
 	addJoiner(t, admin, f, laptop)
-	joined, _ := joinerGroup(t, admin)
-	if listed(joined.Members(), laptop.entry.id) {
-		t.Fatal("the joiner lists itself before the exchange")
+	if listed(phone.Members(), laptop.entry.id) {
+		t.Fatal("the offline phone lists the laptop before it meets the admin")
 	}
 
-	_, derr, aerr := exchangeOver(t, joined, admin.identity.DeviceID(), admin)
-	if derr != nil || aerr != nil {
-		t.Fatalf("dial: %v; accept: %v", derr, aerr)
+	if _, derr, aerr := exchangeOver(t, phone, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
+		t.Fatalf("phone and admin: dial %v; accept %v", derr, aerr)
 	}
-	if !listed(joined.Members(), laptop.entry.id) {
-		t.Fatal("the joiner does not list itself after the exchange")
+	if !listed(phone.Members(), laptop.entry.id) {
+		t.Fatal("the phone does not learn the laptop from the admin")
 	}
-	if !listed(admin.Members(), laptop.entry.id) {
-		t.Fatal("the admin does not list the joiner")
+
+	laptopGroup, _ := joinerGroup(t, admin)
+	addJoiner(t, laptopGroup, f, personalPhone(t, f))
+	if _, derr, aerr := exchangeOver(t, laptopGroup, phone.identity.DeviceID(), phone); derr != nil || aerr != nil {
+		t.Fatalf("laptop and phone: dial %v; accept %v", derr, aerr)
+	}
+	if !listed(laptopGroup.Members(), laptop.entry.id) {
+		t.Fatal("the laptop does not list itself after the exchange with the phone")
+	}
+}
+
+// TestDeviceLearnedThroughThirdDevice checks X-9 and X-11: the laptop holds the addition of a tablet that the admin
+// has signed, and the admin is not met again. The phone, which lists the laptop, learns the tablet from the laptop.
+func TestDeviceLearnedThroughThirdDevice(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	phone := groupAs(t, admin, memberIdentity(t, 0x81))
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, personalPhone(t, f))
+	addJoiner(t, admin, f, laptop)
+	if _, derr, aerr := exchangeOver(t, phone, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
+		t.Fatalf("phone and admin: dial %v; accept %v", derr, aerr)
+	}
+
+	tablet, err := newListDevice("Tablet", f.person1, 0x03)
+	check(t, err)
+	laptopGroup, _ := joinerGroup(t, admin)
+	addJoiner(t, laptopGroup, f, personalPhone(t, f))
+	addJoiner(t, laptopGroup, f, tablet)
+	if listed(phone.Members(), tablet.entry.id) {
+		t.Fatal("the phone lists the tablet before it meets the laptop")
+	}
+
+	if _, derr, aerr := exchangeOver(t, laptopGroup, phone.identity.DeviceID(), phone); derr != nil || aerr != nil {
+		t.Fatalf("laptop and phone: dial %v; accept %v", derr, aerr)
+	}
+	if !listed(phone.Members(), tablet.entry.id) {
+		t.Fatal("the phone does not learn the tablet through the laptop")
+	}
+	if listed(admin.Members(), tablet.entry.id) {
+		t.Fatal("the admin lists the tablet, although it was not met again")
+	}
+}
+
+// TestUnknownDeviceRefusedBeforeData checks X-11 at the handshake: a device that the group does not list is refused
+// by the listener with CODE_WRONG_DEVICE_KEY, the dialler gets CODE_HANDSHAKE_FAILED (P-17), and the listener
+// writes nothing to its store.
+func TestUnknownDeviceRefusedBeforeData(t *testing.T) {
+	store, admin, _ := scenarioWith(t)
+	stranger := groupAs(t, admin, memberIdentity(t, 0x91))
+	puts, replaces := store.puts, store.replaces
+
+	ds, derr, aerr := exchangeOver(t, stranger, admin.identity.DeviceID(), admin)
+	if ds != nil {
+		t.Fatal("the stranger has a session")
+	}
+	checkCode(t, derr, CodeHandshakeFailed)
+	checkCode(t, aerr, CodeWrongDeviceKey)
+	if store.puts != puts || store.replaces != replaces {
+		t.Fatal("the listener wrote to its store for a device that it refused")
+	}
+}
+
+// TestConfirmedVersionsAfterSessions checks M-14 through the exchange: after a session each device shows the base
+// version of its confirmation on the other side, and a device that was never met shows 0.
+func TestConfirmedVersionsAfterSessions(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	phone := groupAs(t, admin, memberIdentity(t, 0x81))
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, personalPhone(t, f))
+	addJoiner(t, admin, f, laptop)
+	if _, derr, aerr := exchangeOver(t, phone, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
+		t.Fatalf("phone and admin: dial %v; accept %v", derr, aerr)
+	}
+
+	seenByAdmin := deviceIn(t, admin.Members(), f.phone.entry.id).ConfirmedVersion
+	seenByPhone := deviceIn(t, phone.Members(), admin.identity.DeviceID()).ConfirmedVersion
+	if seenByAdmin == 0 || seenByPhone == 0 {
+		t.Fatalf("confirmed versions after the session are %d and %d, want both set", seenByAdmin, seenByPhone)
+	}
+	if got := deviceIn(t, admin.Members(), laptop.entry.id).ConfirmedVersion; got != 0 {
+		t.Fatalf("the laptop was never met, but the admin shows its confirmed version %d", got)
+	}
+	if got := deviceIn(t, phone.Members(), laptop.entry.id).ConfirmedVersion; got != 0 {
+		t.Fatalf("the laptop was never met, but the phone shows its confirmed version %d", got)
 	}
 }
 
@@ -211,30 +310,6 @@ func TestDialRefusesOwnAndUnlistedDevice(t *testing.T) {
 			checkCode(t, err, CodeInvalidArgument)
 			checkClosed(t, w)
 		})
-	}
-}
-
-// TestDeviceUnknownToGroupRefused checks X-11 at the handshake: a device that the group does not hold cannot
-// take part, and the listener ends with an error and closes.
-func TestDeviceUnknownToGroupRefused(t *testing.T) {
-	_, admin, _ := scenarioWith(t)
-	stranger := memberIdentity(t, 0x91)
-	ctx := t.Context()
-	dconn, lconn := pipeConns()
-	accepting := async(func() listOutcome {
-		s, err := admin.Accept(ctx, lconn)
-		return listOutcome{s: s, err: err}
-	})
-	ds, derr := dialSession(ctx, dconn, stranger, admin.identity.DeviceID())
-	out := within(t, accepting, networkLimit)
-	if derr == nil && ds != nil {
-		_ = ds.Close()
-	}
-	if out.err == nil {
-		t.Fatal("the admin accepted a device that the group does not hold")
-	}
-	if out.s != nil {
-		t.Fatal("the admin returned a session for a device that the group does not hold")
 	}
 }
 
@@ -414,6 +489,151 @@ func TestLocalFailureClassification(t *testing.T) {
 	}
 	if !localFailure(io.EOF) {
 		t.Error("an error without a code is not local")
+	}
+}
+
+// rawListPeer starts Accept of listener on one end. On the other end, the device of rawGroup proves the group key
+// and sends its LIST_STATE. It returns the raw connection, which the test drives, and the outcome of Accept.
+func rawListPeer(t *testing.T, listener, rawGroup *Group) (*tls.Conn, <-chan listOutcome) {
+	t.Helper()
+	ctx := t.Context()
+	raw := rawGroup.identity
+	view, ok := rawGroup.viewOfList()
+	if !ok {
+		t.Fatal("the raw device has no list")
+	}
+	dconn, lconn := pipeConns()
+	accepting := async(func() listOutcome {
+		s, err := listener.Accept(ctx, lconn)
+		return listOutcome{s: s, err: err}
+	})
+	// The raw peer dials, so the local side of rawConn is the client (localDialler is false).
+	tc, err := rawConn(ctx, dconn, transportCertificate(t, raw), false)
+	check(t, err)
+	proof, err := rawProof(ctx, raw, tc.ConnectionState(), true, listener.identity.DeviceID())
+	check(t, err)
+	_, err = tc.Write(append(proof, encodeFrame(frameListState, encodeListState(view))...))
+	check(t, err)
+	return tc, accepting
+}
+
+// TestExchangeRecordsMessageOrder checks X-4, X-8 and X-9 with a raw device in place of the laptop: the listener sends
+// LIST_STATE, the parts of the objects that the raw device lacks, LIST_DONE and CONFIRM, in this order. The listener's
+// Accept does not return before the raw device's CONFIRM, so the CONFIRM is due only after the own LIST_DONE.
+func TestExchangeRecordsMessageOrder(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, laptop)
+	rawGroup, _ := joinerGroup(t, admin)
+	tc, accepting := rawListPeer(t, admin, rawGroup)
+	_, err := tc.Write(encodeFrame(frameListDone, nil))
+	check(t, err)
+
+	var frames []frame
+	for {
+		f, err := readFrame(tc, func(frameType) bool { return true })
+		check(t, err)
+		frames = append(frames, f)
+		if f.kind == frameConfirm {
+			break
+		}
+	}
+	// The listener first sends its proof and the clock frames of the session; they come before LIST_STATE.
+	for len(frames) > 0 && frames[0].kind != frameListState {
+		if k := frames[0].kind; k != frameProof && k != frameClockRequest && k != frameClockResponse {
+			t.Fatalf("frame %v before LIST_STATE", k)
+		}
+		frames = frames[1:]
+	}
+	if len(frames) == 0 || frames[0].kind != frameListState {
+		t.Fatal("the listener sent no LIST_STATE")
+	}
+	parts, done := 0, 0
+	for _, f := range frames[1 : len(frames)-1] {
+		switch f.kind {
+		case frameListPart:
+			parts++
+		case frameListDone:
+			done++
+		default:
+			t.Fatalf("frame %v between LIST_STATE and CONFIRM", f.kind)
+		}
+	}
+	if parts == 0 || done != 1 {
+		t.Fatalf("the listener sent %d parts and %d LIST_DONE, want parts and one LIST_DONE", parts, done)
+	}
+	if frames[len(frames)-2].kind != frameListDone && frames[len(frames)-2].kind != frameListPart {
+		t.Fatal("CONFIRM does not follow LIST_DONE")
+	}
+	select {
+	case out := <-accepting:
+		t.Fatalf("Accept returned before the CONFIRM of the raw device: %v", out.err)
+	default:
+	}
+
+	// The raw device signs the CONFIRM of the listener with its own key and names itself (X-10).
+	so, err := parseObject(ObjectConfirmation, frames[len(frames)-1].payload)
+	check(t, err)
+	body := *so.confirmation
+	body.device = rawGroup.identity.DeviceID()
+	signed, err := signObject(joiner(t, f).transport, labelSignConfirmation, encodeConfirmation(body))
+	check(t, err)
+	_, err = tc.Write(encodeFrame(frameConfirm, signed))
+	check(t, err)
+	out := within(t, accepting, networkLimit)
+	if out.err != nil {
+		t.Fatalf("accept after the CONFIRM of the raw device: %v", out.err)
+	}
+	_ = out.s.Close()
+}
+
+// TestDataBeforeConfirmOutOfOrder checks X-4: after LIST_DONE, a DATA frame in place of CONFIRM is
+// CODE_MESSAGE_OUT_OF_ORDER, and nothing of the raw device is taken.
+func TestDataBeforeConfirmOutOfOrder(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, laptop)
+	rawGroup, _ := joinerGroup(t, admin)
+	tc, accepting := rawListPeer(t, admin, rawGroup)
+	_, err := tc.Write(encodeFrame(frameListDone, nil))
+	check(t, err)
+	_, err = tc.Write(encodeFrame(frameData, []byte("early")))
+	check(t, err)
+	out := within(t, accepting, networkLimit)
+	checkCode(t, out.err, CodeMessageOutOfOrder)
+	if out.s != nil {
+		t.Fatal("the listener returned a session after an out-of-order frame")
+	}
+}
+
+// TestLostConnectionKeepsOldOrNewList checks X-9 and X-13 at the store: when the merge of the phone fails, its store
+// keeps the old list unchanged and the dialler gets the store error, not a REFUSE. When the store works again, the
+// next session takes the objects, and the list is the new one.
+func TestLostConnectionKeepsOldOrNewList(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	phone := groupAs(t, admin, memberIdentity(t, 0x81))
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, personalPhone(t, f))
+	addJoiner(t, admin, f, laptop)
+	store := phone.store.(*memoryStore)
+	before := groupSnapshot(store)
+
+	store.replErr = errors.New("the store cannot replace the list")
+	_, derr, _ := exchangeOver(t, phone, admin.identity.DeviceID(), admin)
+	checkCode(t, derr, CodeStoreFailed)
+	if !sameSnapshot(before, groupSnapshot(store)) {
+		t.Fatal("the store of the phone changed although its merge failed")
+	}
+	if listed(phone.Members(), laptop.entry.id) {
+		t.Fatal("the phone lists the laptop although its merge failed")
+	}
+
+	store.replErr = nil
+	if _, derr, aerr := exchangeOver(t, phone, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
+		t.Fatalf("second session: dial %v; accept %v", derr, aerr)
+	}
+	if !listed(phone.Members(), laptop.entry.id) {
+		t.Fatal("the phone does not list the laptop after the second session")
 	}
 }
 

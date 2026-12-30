@@ -683,40 +683,38 @@ func TestApplyRefusesUpdateOfOtherSigner(t *testing.T) {
 	}
 }
 
-// TestListSnapshotAndDigest checks L-10: the snapshot gives the link, the base in force and the list digest,
-// the digest does not change with a device record (the list of G-48 holds none), and it changes with a
-// confirmation. A group with no base, a nil Group and a zero Group give no snapshot.
-func TestListSnapshotAndDigest(t *testing.T) {
-	_, g, f := scenarioWith(t)
-	var nilGroup *Group
-	if _, ok := nilGroup.listSnapshot(); ok {
-		t.Error("a nil Group gave a snapshot")
-	}
-	if _, ok := (&Group{}).listSnapshot(); ok {
-		t.Error("a zero Group gave a snapshot")
-	}
+// stateInForce returns the state in force of g, read under the mutex of its list.
+func stateInForce(g *Group) *listState {
+	g.list.mu.Lock()
+	defer g.list.mu.Unlock()
+	return g.list.state
+}
 
-	first, ok := g.listSnapshot()
-	if !ok {
-		t.Fatal("the scenario group gave no snapshot")
+// TestListStateDigest checks L-10: the list digest of the state in force covers the link, the base
+// and the kept changes, but not a device record (the list of G-48 holds none), and it changes with a
+// confirmation.
+func TestListStateDigest(t *testing.T) {
+	_, g, f := scenarioWith(t)
+	first := stateInForce(g)
+	if first.base == nil {
+		t.Fatal("the scenario group has no base")
 	}
-	if first.baseVersion != 1 || first.keyNumber != 1 {
-		t.Fatalf("snapshot has base version %d and key number %d, want 1 and 1", first.baseVersion, first.keyNumber)
+	if head := first.base.base.head; head.version != 1 || head.keyNumber != 1 {
+		t.Fatalf("base has version %d and key number %d, want 1 and 1", head.version, head.keyNumber)
 	}
-	if first.digest != listDigest([][identifierLength]byte{first.linkDigest, first.baseDigest}) {
+	firstDigest := first.digest()
+	if firstDigest != listDigest([][identifierLength]byte{first.linkDigest, first.base.digest}) {
 		t.Fatal("the digest of a list with only a link and a base is not listDigest of those two")
 	}
 
 	mustApply(t, g, asObject(f.record(t, f.admin, 1, 1, richNetworkKey(), []uint16{1}, richAddresses(t))))
-	afterRecord, _ := g.listSnapshot()
-	if afterRecord.digest != first.digest {
+	if stateInForce(g).digest() != firstDigest {
 		t.Fatal("a device record changed the list digest")
 	}
 
 	_, _, _, err := g.applyAndConfirm(t.Context(), nil)
 	check(t, err)
-	afterConfirm, _ := g.listSnapshot()
-	if afterConfirm.digest == first.digest {
+	if stateInForce(g).digest() == firstDigest {
 		t.Fatal("a confirmation did not change the list digest")
 	}
 }
