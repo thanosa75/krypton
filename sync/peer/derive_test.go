@@ -59,6 +59,18 @@ func TestKeyCheckMatchesVector(t *testing.T) {
 	}
 }
 
+// TestProofKeyMatchesVector checks the proof key of a session part against peer.json (Table 5).
+func TestProofKeyMatchesVector(t *testing.T) {
+	part := vectorBytes(t, "peer.json", "proof-key", "session_part")
+	got, err := proofKey(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := vectorBytes(t, "peer.json", "proof-key", ""); !bytes.Equal(got, want) {
+		t.Errorf("proofKey = %x, want %x", got, want)
+	}
+}
+
 // TestRecoveryPublicKeysMatchVectors checks both public keys of the recovery secret against groups.json (G-06).
 func TestRecoveryPublicKeysMatchVectors(t *testing.T) {
 	secret := vectorBytes(t, "groups.json", "recovery-signing-public-key", "recovery_secret")
@@ -83,6 +95,9 @@ func TestDeriveRefusesWrongSecretLength(t *testing.T) {
 		}
 		if _, err := sessionPart(secret); codeOf(err) != CodeInvalidArgument {
 			t.Errorf("sessionPart of %d bytes: error = %v, want %s", n, err, CodeInvalidArgument)
+		}
+		if _, err := proofKey(secret); codeOf(err) != CodeInvalidArgument {
+			t.Errorf("proofKey of %d bytes: error = %v, want %s", n, err, CodeInvalidArgument)
 		}
 		if _, _, err := recoveryPublicKeys(secret); codeOf(err) != CodeInvalidArgument {
 			t.Errorf("recoveryPublicKeys of %d bytes: error = %v, want %s", n, err, CodeInvalidArgument)

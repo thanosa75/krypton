@@ -21,6 +21,8 @@ const (
 	frameHeaderLength = 6
 	// MaxDataLength is the largest payload of a DATA frame and of the other types of up to that length (Table 2).
 	MaxDataLength = 65536
+	// proofLength is the exact payload of a PROOF: the key number (4 bytes) and the MAC (32 bytes) (Table 2).
+	proofLength = 36
 )
 
 // frameType is the type byte of a frame (Table 2).
@@ -51,7 +53,7 @@ const (
 func limits(t frameType) (minimum, maximum uint32, known bool) {
 	switch {
 	case t == frameProof:
-		return 36, 36, true
+		return proofLength, proofLength, true
 	case t == frameClockRequest:
 		return 8, 8, true
 	case t == frameClockResponse:

@@ -1,13 +1,15 @@
 package peer
 
 // Inputs: a net.Conn of the caller, which this package takes over; the Identity of
-// this device; the identifier that a dialler expects, or the identifiers that a
-// listener accepts; the bytes that the other device sends, as TLS records that carry
-// frames (frame.go). Outputs: a Session with Send, Receive, Close and Peer; the
-// payload of each DATA frame; the errors of error.go with their codes. Calls:
-// crypto/tls, crypto/rand, context, net, time and slices; identity.go (signingKey);
-// certificate.go (certificateDER, checkCertificate); frame.go (encodeFrame,
-// readFrame, encodeRefuse, wireCode, refusalError). The caller owns the accept loop:
+// this device, with its group key number and the session part in its store; the
+// identifier that a dialler expects, or the identifiers that a listener accepts; the
+// bytes that the other device sends, as TLS records that carry frames (frame.go).
+// Outputs: a Session with Send, Receive, Close and Peer; the payload of each DATA
+// frame; the errors of error.go with their codes. Calls: crypto/tls, crypto/rand,
+// context, net, time and slices; identity.go (signingKey, DeviceID); certificate.go
+// (certificateDER, checkCertificate); proof.go (sessionProofKey, exporterValue,
+// groupProof with payload and check); frame.go (encodeFrame, readFrame, encodeRefuse,
+// wireCode, refusalError). The caller owns the accept loop:
 // it limits how many connections it opens at once and recovers from a panic there
 // (AGENTS.md section 6). Nothing here writes to a log.
 
@@ -27,6 +29,8 @@ import (
 const (
 	// handshakeLimit is the time that a connection may take to complete its handshake (P-12).
 	handshakeLimit = 10 * time.Second
+	// proofLimit is the time that the proof of the group key may take after the handshake (P-31, Table 4).
+	proofLimit = 10 * time.Second
 	// closeLimit is how long a side that has sent REFUSE waits for the other side to close (P-41).
 	closeLimit = 2 * time.Second
 	// alpn is the application protocol of a session (P-12).
@@ -46,6 +50,8 @@ var (
 	errClassical = errors.New("the session needs TLS 1.3 with X25519MLKEM768")
 	// errCut is the read error of a byte stream that ends at a record boundary without close_notify.
 	errCut = errors.New("connection ended without close_notify")
+	// errNoProof is the cause of CodeTimedOut when the other side does not prove the group key in time.
+	errNoProof = errors.New("no proof of the group key within the time limit")
 )
 
 // cutConn reports an end of the connection without close_notify as an error. crypto/tls
@@ -71,9 +77,10 @@ func (c *cutConn) Read(p []byte) (int, error) {
 
 // Session is an open encrypted session with one device of the group. Send and
 // Receive may run at the same time, and each may be called by several goroutines.
-// The session has no goroutine of its own. The ctx of Dial or Accept governs the
-// whole life of the session. Until KR-030 adds the group key proof, a session
-// accepts DATA directly after the handshake, so it must not carry vault data.
+// Outside Dial and Accept the session has no goroutine of its own: the writer of the
+// proof and the limit timer exist only during them, and both have ended when they
+// return. The ctx of Dial or Accept governs the whole life of the session. A session
+// carries DATA only after both sides have proved the group key (P-27 to P-31).
 type Session struct {
 	tls     *tls.Conn
 	raw     net.Conn
@@ -81,6 +88,11 @@ type Session struct {
 	stop    func() bool
 	peer    DeviceID
 	dialler bool
+
+	// proofWait and closeWait are proofLimit and closeLimit. open sets them, and they do
+	// not change. A test sets shorter ones for a limit that needs real time.
+	proofWait time.Duration
+	closeWait time.Duration
 
 	// readMu serialises Receive.
 	readMu sync.Mutex
@@ -95,10 +107,13 @@ type Session struct {
 // Dial opens a session over conn with the device that expected names, as the TLS
 // client (P-11). Dial takes over conn and closes it on every error. The caller must
 // call Close or cancel ctx. ctx governs the whole life of the session, not only the
-// handshake: when it ends, conn is closed at once. The session does not yet prove the
-// group key (KR-030), so it must not carry vault data until then. A successful Dial
-// does not yet mean that the listener accepted this device (P-17): the first Receive
-// shows it.
+// handshake: when it ends, conn is closed at once. After the handshake, Dial runs the
+// proof of the group key (P-27 to P-31). It returns a session only after the proof of
+// the listener was checked and this device's own proof was sent. A listener that
+// refuses this device in the handshake makes Dial fail with HANDSHAKE_FAILED (P-17);
+// a listener that holds another group key gives WRONG_GROUP_KEY; a silent listener
+// gives TIMED_OUT. Stages 2 and 3 (KR-032, KR-033) do not exist yet, so DATA follows
+// stage 1 directly.
 func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID) (*Session, error) {
 	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true})
 }
@@ -106,8 +121,8 @@ func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID) (
 // Accept opens a session over conn as the TLS server (P-11). It accepts a dialler
 // whose identifier is in accepted, which holds the members and the removed devices
 // (P-15, P-16). An empty list accepts nobody. The list is copied. The rest is as for
-// Dial: Accept takes over conn, the caller must call Close or cancel ctx, and the
-// session does not yet prove the group key (KR-030).
+// Dial: Accept takes over conn, the caller must call Close or cancel ctx, and it
+// returns only after the group key proof of both sides (P-27 to P-31).
 func Accept(ctx context.Context, conn net.Conn, id *Identity, accepted []DeviceID) (*Session, error) {
 	allowed := make(map[DeviceID]bool, len(accepted))
 	for _, d := range accepted {
@@ -143,8 +158,8 @@ func (s *Session) Send(data []byte) error {
 // of the other side ends the session with its reason (ErrRefused), and this side
 // sends nothing back (P-74).
 //
-// The stage after the handshake is the data stage. KR-030 adds the group key proof
-// before it, so until then DATA is the only type that is accepted here.
+// Receive is called only after the proof of the group key, which open completes.
+// From then on DATA is the only type that is accepted here.
 func (s *Session) Receive() ([]byte, error) {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
@@ -152,14 +167,8 @@ func (s *Session) Receive() ([]byte, error) {
 		return nil, err
 	}
 	f, err := readFrame(s.tls, dataOnly)
-	if err != nil {
-		return nil, s.receiveFailed(f, err)
-	}
-	s.setValid()
-	if f.kind == frameRefuse {
-		final := s.record(refusalError(f))
-		s.release()
-		return nil, final
+	if rerr := s.arrived(f, err); rerr != nil {
+		return nil, rerr
 	}
 	return f.payload, nil
 }
@@ -178,8 +187,10 @@ func (s *Session) Close() error {
 	return nil
 }
 
-// open is the opening of both roles. It runs the handshake within handshakeLimit and
-// returns the session. On an error it closes conn and returns an error with a code.
+// open is the opening of both roles. It runs the handshake within handshakeLimit, then
+// the proof of the group key within proofLimit, and returns the session. On an error
+// it closes conn and returns an error with a code. A session that has been opened
+// has proved the group key on both sides.
 func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool) (*Session, error) {
 	if conn == nil {
 		return nil, invalidArgument(nil, errNilConn)
@@ -193,13 +204,114 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	hctx, cancel := context.WithTimeout(ctx, handshakeLimit)
 	defer cancel()
+	key, err := id.sessionProofKey(hctx)
+	if err != nil {
+		stop()
+		_ = conn.Close()
+		return nil, handshakeError(ctx, hctx, err)
+	}
+	defer clear(key)
 	tc, peer, err := negotiate(hctx, conn, id, dialler, allowed)
 	if err != nil {
 		stop()
 		_ = conn.Close()
 		return nil, handshakeError(ctx, hctx, err)
 	}
-	return &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler}, nil
+	exporter, err := exporterValue(tc.ConnectionState())
+	if err != nil {
+		stop()
+		_ = conn.Close()
+		return nil, handshakeError(ctx, hctx, err)
+	}
+	defer clear(exporter)
+	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit}
+	proof := &groupProof{key: key, keyNumber: id.keyNumber, exporter: exporter}
+	if dialler {
+		proof.dialler, proof.listener = id.DeviceID(), peer
+	} else {
+		proof.dialler, proof.listener = peer, id.DeviceID()
+	}
+	if err := s.prove(proof); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// prove runs the proof of the group key of stage 1 (P-27 to P-31). Both sides send
+// their PROOF at once. The first message that arrives must be the PROOF of the other
+// side (P-27), and it is checked (P-57, P-58). If no valid PROOF arrives within
+// proofLimit, the session sends REFUSE with TIMED_OUT and ends (P-31).
+//
+// One helper goroutine writes the own PROOF while this goroutine reads, because a
+// connection may hold a write until the other side reads (P-23). This goroutine waits
+// for that write before it looks at what it has read or at any error. So the own PROOF
+// is always the first message on the wire, also before a REFUSE that this side sends
+// from the reading path. The limit timer closes the connection, and so it also ends a
+// write that does not return. A failed write is reported last, after the reason of
+// the other side.
+func (s *Session) prove(p *groupProof) error {
+	own, other := labelProofListener, labelProofDialler
+	if s.dialler {
+		own, other = labelProofDialler, labelProofListener
+	}
+	payload := p.payload(own)
+	out := encodeFrame(frameProof, payload)
+	clear(payload)
+
+	expired := make(chan struct{})
+	var closer *time.Timer
+	limit := time.AfterFunc(s.proofWait, func() {
+		defer close(expired)
+		_ = s.record(&Error{Code: CodeTimedOut, Err: errNoProof})
+		closer = s.sendRefusal(CodeTimedOut)
+	})
+	sent := make(chan error, 1)
+	go func() {
+		_, err := s.tls.Write(out)
+		sent <- err
+	}()
+
+	f, err := readFrame(s.tls, proofOnly)
+	// Wait for the own PROOF before anything else. This wait is bounded: a write that
+	// does not return ends when the limit closes the connection.
+	sendErr := <-sent
+	if !limit.Stop() {
+		// The limit has passed, whatever arrived. REFUSE is on its way. Wait for the
+		// other side to close, as for every REFUSE (P-41); closer closes the connection
+		// after closeLimit.
+		<-expired
+		_, _ = io.Copy(io.Discard, s.tls)
+		closer.Stop()
+		s.release()
+		return s.ended()
+	}
+	if rerr := s.arrived(f, err); rerr != nil {
+		return rerr
+	}
+	if cerr := p.check(other, f.payload); cerr != nil {
+		return s.receiveFailed(f, cerr)
+	}
+	if sendErr != nil {
+		return s.receiveFailed(f, sendErr)
+	}
+	return nil
+}
+
+// arrived handles the result of one read on an open session. A failed read ends the
+// session as receiveFailed says. A valid frame marks the session as valid. A REFUSE
+// ends it with its reason, and this side sends nothing back (P-74). For any other
+// valid frame it returns nil, and the caller handles the frame.
+func (s *Session) arrived(f frame, err error) error {
+	if err != nil {
+		return s.receiveFailed(f, err)
+	}
+	s.setValid()
+	if f.kind == frameRefuse {
+		final := s.record(refusalError(f))
+		s.release()
+		return final
+	}
+	return nil
 }
 
 // negotiate runs the TLS handshake of the role over conn (P-11, P-12), with the
@@ -303,7 +415,14 @@ func invalidArgument(conn net.Conn, cause error) error {
 	return &Error{Code: CodeInvalidArgument, Err: cause}
 }
 
-// dataOnly allows DATA in the data stage. KR-030 replaces it with the stages of the proof.
+// proofOnly allows PROOF in stage 1, which comes first (P-27). REMOVAL_NOTICE is
+// refused here as out of order until KR-038 (P-35).
+func proofOnly(t frameType) bool {
+	return t == frameProof
+}
+
+// dataOnly allows DATA after stage 1. A second PROOF, or any other type, is out of
+// order here (P-61). Stages 2 and 3 do not exist yet.
 func dataOnly(t frameType) bool {
 	return t == frameData
 }
@@ -394,17 +513,25 @@ func (s *Session) receiveFailed(f frame, err error) error {
 // of closeLimit closes the connection if the other side does not close first. A
 // cancelled context closes it earlier.
 func (s *Session) answerRefusal(code Code) {
-	timer := time.AfterFunc(closeLimit, func() { _ = s.raw.Close() })
-	if number, ok := wireCode(code); ok {
-		_, _ = s.tls.Write(encodeRefuse(number))
-	}
-	_ = s.tls.CloseWrite()
+	timer := s.sendRefusal(code)
 	_, _ = io.Copy(io.Discard, s.tls)
 	timer.Stop()
 }
 
-// release closes the session. tls.Close sends close_notify first. The handshake
-// watcher stays active until then, so that a cancelled context cuts the wait short.
+// sendRefusal sends REFUSE with the number of code and ends the sending direction with
+// close_notify. It starts the timer of closeLimit that closes the connection, and
+// returns the timer: the caller stops it once the other side has closed (P-41).
+func (s *Session) sendRefusal(code Code) *time.Timer {
+	timer := time.AfterFunc(s.closeWait, func() { _ = s.raw.Close() })
+	if number, ok := wireCode(code); ok {
+		_, _ = s.tls.Write(encodeRefuse(number))
+	}
+	_ = s.tls.CloseWrite()
+	return timer
+}
+
+// release closes the session. tls.Close sends close_notify first. The context
+// watcher (stop) stays active until then, so that a cancelled context cuts the wait short.
 func (s *Session) release() {
 	_ = s.tls.Close()
 	_ = s.raw.Close()

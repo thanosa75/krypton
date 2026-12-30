@@ -2,7 +2,8 @@ package peer
 
 // Inputs: a group key or a session part of 32 bytes, the recovery secret of 32
 // bytes, and the labels of this file. Outputs: the session part, the entry part,
-// the key check and the public halves of the recovery keys (G-06), as copies;
+// the key check, the proof key of a session and the public halves of the recovery
+// keys (G-06), as copies;
 // errors with codes of error.go, which never hold a secret. Calls: crypto/hkdf,
 // crypto/sha256, slices and publicHalf of identity.go. Nothing here writes to a log.
 
@@ -20,6 +21,7 @@ const (
 	labelGroupSessionPart      = "group-session-part"
 	labelGroupEntryPart        = "group-entry-part"
 	labelKeyCheck              = "key-check"
+	labelProofKey              = "proof-key"
 	labelRecoverySigningSeed   = "recovery-signing-seed"
 	labelRecoveryReceivingSeed = "recovery-receiving-seed"
 )
@@ -66,6 +68,12 @@ func entryPart(groupKey []byte) ([]byte, error) {
 // can tell whether its session part belongs to the group.
 func keyCheck(sessionPart []byte) ([]byte, error) {
 	return deriveSecret(sessionPart, labelKeyCheck, nil)
+}
+
+// proofKey derives the key of the group key proof of one session from the session part
+// (Table 5). It is computed for each session and kept in memory. The caller overwrites it.
+func proofKey(sessionPart []byte) ([]byte, error) {
+	return deriveSecret(sessionPart, labelProofKey, nil)
 }
 
 // recoveryPublicKeys returns the public signing key (ML-DSA-65) and the public
