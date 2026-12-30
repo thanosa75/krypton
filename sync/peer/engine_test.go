@@ -6,8 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
+
+	"tailscale.com/tsnet"
 )
 
 // testEngine returns an engine with a control server, a policy and a logger that
@@ -135,5 +138,17 @@ func TestEngineCloseBeforeStartAndKeepsControl(t *testing.T) {
 	// The engine does not close the control server.
 	if _, err := tc.srv.dialControl(context.Background()); err != nil {
 		t.Fatalf("control server closed by the engine: %v", err)
+	}
+}
+
+// TestTsnetHasNoAppNameSetting checks N-45: tsnet v1.106.8 has no setting for an app
+// name, so none is sent. When an upgrade adds such a setting, the name must become Krypton.
+func TestTsnetHasNoAppNameSetting(t *testing.T) {
+	typ := reflect.TypeOf(tsnet.Server{})
+	for i := 0; i < typ.NumField(); i++ {
+		if name := typ.Field(i).Name; strings.Contains(strings.ToLower(name), "appname") {
+			t.Fatalf("tsnet.Server has the field %s: an upgrade added a setting for the app name. "+
+				"N-45 now requires the name Krypton in AppName (doc/PEER_NETWORK_SPEC.md), so set it and update this test", name)
+		}
 	}
 }

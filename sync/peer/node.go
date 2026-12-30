@@ -7,10 +7,16 @@ package peer
 // server reports. Outputs: a Node with its tunnel address; *Conn connections
 // that know their device and its Access; listeners that accept only devices of
 // the list, on the port of their Access; and the Local values with a channel that
-// closes at the next change. Calls: startNode runs newControlServer, newNetPolicy
-// and the engine constructor (newTsnetEngine in production); Identity.networkKey
-// reads the network secret; Clock starts the timers. Log lines go to the logger of
-// the caller and hold no key. Nothing is written to stdout or stderr.
+// closes at the next change. Calls: startNode runs newControlServer, newNetPolicy,
+// newRelayGate and the engine constructor (newTsnetEngine in production);
+// Identity.networkKey reads the network secret; Clock starts the timers; the relay
+// gate gives the regions that the control server serves (relaygate.go). Log lines
+// go to the logger of the caller and hold no key. Nothing is written to stdout or stderr.
+//
+// Relays (N-45 to N-49): the engine reaches each relay through the relay gate, a
+// listener on 127.0.0.1 for each relay. The policy keeps the real relays, so the
+// gate dials only what the relay list allows. RelayStates reports the state of
+// each region.
 //
 // Recovery (N-25): a device with AccessRecovery gets one connection in total. Its
 // entry is spent when that connection closes, or when Settings.RecoveryWait passes
@@ -69,7 +75,6 @@ type Node struct {
 	logger   *slog.Logger
 	settings Settings
 	clock    Clock
-	relays   []NetRelayRegion
 	dir      string
 	id       DeviceID
 	netKey   [32]byte
@@ -77,6 +82,7 @@ type Node struct {
 	eng      engine
 	control  *controlServer
 	policy   *netPolicy
+	gate     *relayGate // set before the engine starts; never nil in a returned node
 
 	setMu sync.Mutex // serialises SetDevices, including its wait for removals
 
@@ -158,7 +164,6 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 		logger:    cfg.Logger,
 		settings:  cfg.Settings,
 		clock:     clock,
-		relays:    cfg.Relays,
 		id:        cfg.Identity.DeviceID(),
 		listed:    map[DeviceID]NetDevice{},
 		effective: map[DeviceID]NetDevice{},
@@ -202,15 +207,35 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 	if err != nil {
 		return nil, startFailed(err)
 	}
-	if err := control.update(cfg.Relays, nil); err != nil {
-		_ = control.close()
-		return nil, startFailed(err)
-	}
+	// The policy keeps the real relays; the gate dials them through the policy and
+	// the control server gets the regions of the gate, not the real relays (N-45, N-49).
 	policy := newNetPolicy()
 	if err := policy.setRelays(cfg.Relays); err != nil {
 		_ = control.close()
 		return nil, startFailed(err)
 	}
+	gate, err := newRelayGate(relayGateConfig{
+		regions:  cfg.Relays,
+		settings: cfg.Settings,
+		clock:    clock,
+		logger:   cfg.Logger,
+		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return policy.dial(ctx, purposeRelay, network, address)
+		},
+		onChange: n.onGateChange,
+	})
+	if err != nil {
+		_ = control.close()
+		return nil, startFailed(err)
+	}
+	if err := control.update(gate.regions(), nil); err != nil {
+		n.closeGate(gate)
+		_ = control.close()
+		return nil, startFailed(err)
+	}
+	n.mu.Lock()
+	n.control, n.policy, n.gate = control, policy, gate
+	n.mu.Unlock()
 	eng, err := newEngine(engineConfig{
 		dir:           n.dir,
 		networkSecret: secret,
@@ -219,16 +244,20 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 		logger:        cfg.Logger,
 	})
 	if err != nil {
+		n.closeGate(gate)
 		_ = control.close()
 		return nil, startFailed(err)
 	}
 	clear(secret)
 	if err := eng.start(ctx); err != nil {
 		_ = eng.close()
+		n.closeGate(gate)
 		_ = control.close()
 		return nil, startFailed(err)
 	}
-	n.eng, n.control, n.policy = eng, control, policy
+	n.mu.Lock()
+	n.eng = eng
+	n.mu.Unlock()
 
 	go func() {
 		select {
@@ -441,7 +470,7 @@ func (n *Node) publishLocked(listed map[DeviceID]NetDevice) ([]*Conn, error) {
 	if err := n.policy.setDevices(devices); err != nil {
 		return nil, err
 	}
-	if err := n.control.update(n.relays, devices); err != nil {
+	if err := n.control.update(n.gate.regions(), devices); err != nil {
 		_ = n.policy.setDevices(sortedDevices(n.effective))
 		return nil, err
 	}
@@ -458,6 +487,33 @@ func (n *Node) publishLocked(listed map[DeviceID]NetDevice) ([]*Conn, error) {
 	close(n.changed)
 	n.changed = make(chan struct{})
 	return toClose, nil
+}
+
+// onGateChange gives the control server the regions of the gate after a change of
+// a state, such as the end of a wait or a new relay (N-48). It runs without locks
+// of the gate, and does nothing once the node is stopping.
+func (n *Node) onGateChange() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed || n.gate == nil {
+		return
+	}
+	if err := n.control.update(n.gate.regions(), sortedDevices(n.effective)); err != nil {
+		n.logger.Warn("relay regions not updated", "error", err)
+	}
+}
+
+// closeGate stops the gate of a node that did not start, within the stop time.
+func (n *Node) closeGate(gate *relayGate) {
+	ctx, cancel := context.WithTimeout(context.Background(), n.settings.NodeStop)
+	defer cancel()
+	_ = gate.close(ctx)
+}
+
+// RelayStates returns the state of each relay region (N-46) and a channel that closes
+// at the next change. A stopped node reports every region as refused.
+func (n *Node) RelayStates() ([]RelayRegionState, <-chan struct{}) {
+	return n.gate.states()
 }
 
 // sortedDevices returns the devices in the order of their identifiers.
@@ -747,10 +803,13 @@ func (n *Node) shutdown() error {
 	deadline := make(chan struct{})
 	stop := n.clock.AfterFunc(n.settings.NodeStop, func() { close(deadline) })
 	defer stop()
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), n.settings.NodeStop)
+	defer cancelStop()
 	go func() {
 		engErr := n.eng.close()
+		gateErr := n.gate.close(stopCtx)
 		ctlErr := n.control.close()
-		n.stopErr = errors.Join(engErr, ctlErr)
+		n.stopErr = errors.Join(engErr, gateErr, ctlErr)
 		close(n.done)
 	}()
 	select {

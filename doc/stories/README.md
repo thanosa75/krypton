@@ -438,7 +438,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-33 | Rule fixed, work planned | KR-033, KR-050, KR-052, KR-057 |
 | GAP-34 | Rule fixed, work planned | KR-022, KR-025, KR-030 |
 | GAP-35 | Rule fixed, work planned | KR-023, KR-034, KR-035, KR-047, KR-084, later (phase 6) |
-| GAP-36 | Needs an owner action | KR-008, KR-044, KR-045, KR-115, KR-136, KR-142 |
+| GAP-36 | Needs an owner action; built in part (KR-044) | KR-008, KR-044, KR-045, KR-115, KR-136, KR-142 |
 | GAP-37 | Rule fixed, built in part (KR-043) | KR-024, KR-043, KR-144 |
 | GAP-38 | Rule fixed, built in part (KR-143) | KR-007, KR-008, KR-026, KR-143, KR-043, KR-064 |
 | GAP-39 | Rule fixed, work planned | KR-049, later (phase 6) |
@@ -459,7 +459,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-54 | Rule fixed, work planned | KR-122, KR-141 |
 | GAP-55 | Rule fixed, built (KR-143) | KR-007, KR-024, KR-143 |
 | GAP-56 | Rule fixed, work planned | KR-024, KR-144 |
-| GAP-57 | Rule fixed, built in part (KR-143) | KR-024, KR-143 |
+| GAP-57 | Rule fixed, built in part (KR-143, KR-044) | KR-024, KR-143, KR-044 |
 
 Where accepted limits are told to the user: GAP-17 in KR-128, GAP-44 in KR-094, GAP-48 in KR-109, GAP-49 in KR-115, GAP-51 in KR-102, KR-103 and KR-126, GAP-53 in KR-076, KR-086, KR-105 and KR-118.
 

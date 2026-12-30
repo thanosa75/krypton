@@ -24,14 +24,19 @@ package peer
 //     exchange runs on the IPv6 /128 of N-03. The absence of IPv4 addresses was not checked.
 //   - B-06: not verified. The tests use one region with one relay, so the order of
 //     regions and the home region of another device were not tested.
-//   - B-07: not confirmed. Read: the doc comment of tsnet.Server.SystemDial says
-//     it "is not used for DERP or WireGuard traffic". Read with go doc: tailscale.com/net/netns,
-//     tailscale.com/net/tsdial and tailscale.com/tsd export no hook for UDP
-//     sockets. So DERP, WireGuard and UDP connections are not led through
-//     netPolicy.dial. Their destinations are limited only by the relay list and
-//     the peer records that the control server gives the node.
+//   - B-07: partly confirmed. The doc comment of tsnet.Server.SystemDial says it "is
+//     not used for DERP or WireGuard traffic", and the DERP client of v1.106.8 does
+//     not call it (KR-044). So DERP connections are led through the relay gate
+//     (relaygate.go), which dials each relay with netPolicy.dial. WireGuard and STUN
+//     UDP connections still do not pass netPolicy.dial: tailscale.com/net/netns,
+//     tailscale.com/net/tsdial and tailscale.com/tsd export no hook for UDP sockets.
+//     Their destinations are limited only by the relay list and the peer records
+//     that the control server gives the node.
+//   - Proxy environment variables: the DERP client reads HTTP proxy variables
+//     (derphttp, HookProxyFromEnvironment). A proxy set in the environment can take
+//     the DERP connection past the gate. The gate does not stop this; the variables
+//     are not read by Krypton. Limit, not fixed.
 //   - Port mapping (UPnP, NAT-PMP, PCP): not checked. No setting turns it off here.
-//   - Proxy environment variables: not checked.
 //   - Name lookups: not checked for tsnet. The control address is a literal IP, so
 //     the control connection makes no name lookup.
 //

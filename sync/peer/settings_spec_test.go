@@ -44,6 +44,32 @@ func parseSpecDefault(text string) (time.Duration, error) {
 	return time.Duration(n) * unit, nil
 }
 
+// parseSpecRate reads a rate of Table 13: a whole number and the unit KiB/s, in bytes per second.
+func parseSpecRate(text string) (int64, error) {
+	fields := strings.Fields(text)
+	if len(fields) != 2 || fields[1] != "KiB/s" {
+		return 0, fmt.Errorf("rate %q is not a number and KiB/s", text)
+	}
+	n, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("rate %q: %w", text, err)
+	}
+	return n * 1024, nil
+}
+
+// parseSpecPercent reads a percentage of Table 13: a whole number and the sign %.
+func parseSpecPercent(text string) (int64, error) {
+	num, ok := strings.CutSuffix(text, "%")
+	if !ok {
+		return 0, fmt.Errorf("percentage %q has no %%", text)
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("percentage %q: %w", text, err)
+	}
+	return n, nil
+}
+
 // specRowDefault returns the default text of the one row of Table 13 for the setting.
 // It fails when there is no row or more than one.
 func specRowDefault(doc, name string) (string, error) {
@@ -66,6 +92,26 @@ func specRowDefault(doc, name string) (string, error) {
 		return "", fmt.Errorf("Table 13 has %d rows for %s, want exactly 1", count, name)
 	}
 	return found, nil
+}
+
+// TestParseSpecRateAndPercent checks the rate and percentage forms of Table 13 (N-46, N-47).
+func TestParseSpecRateAndPercent(t *testing.T) {
+	if got, err := parseSpecRate("256 KiB/s"); err != nil || got != 262144 {
+		t.Errorf("parseSpecRate(256 KiB/s) = %d, %v; want 262144", got, err)
+	}
+	for _, bad := range []string{"256", "256 KB/s", "256 s", "x KiB/s"} {
+		if _, err := parseSpecRate(bad); err == nil {
+			t.Errorf("parseSpecRate(%q) gave no error", bad)
+		}
+	}
+	if got, err := parseSpecPercent("20%"); err != nil || got != 20 {
+		t.Errorf("parseSpecPercent(20%%) = %d, %v; want 20", got, err)
+	}
+	for _, bad := range []string{"20", "20 %", "x%"} {
+		if _, err := parseSpecPercent(bad); err == nil {
+			t.Errorf("parseSpecPercent(%q) gave no error", bad)
+		}
+	}
 }
 
 // TestParseSpecDefault checks the forms that Table 13 uses, and that other forms are refused.
@@ -108,27 +154,44 @@ func TestSettingsMatchTable13(t *testing.T) {
 	v := reflect.ValueOf(DefaultSettings())
 	typ := v.Type()
 	durationType := reflect.TypeOf(time.Duration(0))
+	int64Type := reflect.TypeOf(int64(0))
+	intType := reflect.TypeOf(int(0))
 	if typ.NumField() == 0 {
 		t.Fatal("Settings has no fields")
 	}
 	for i := range typ.NumField() {
 		field := typ.Field(i)
-		if field.Type != durationType {
-			t.Errorf("Settings.%s has type %s, want time.Duration", field.Name, field.Type)
-			continue
-		}
 		text, err := specRowDefault(doc, field.Name)
 		if err != nil {
 			t.Errorf("Settings.%s: %v", field.Name, err)
 			continue
 		}
-		want, err := parseSpecDefault(text)
-		if err != nil {
-			t.Errorf("Settings.%s: Table 13: %v", field.Name, err)
+		var want int64
+		switch field.Type {
+		case durationType:
+			d, err := parseSpecDefault(text)
+			if err != nil {
+				t.Errorf("Settings.%s: Table 13: %v", field.Name, err)
+				continue
+			}
+			want = int64(d)
+		case int64Type:
+			want, err = parseSpecRate(text)
+			if err != nil {
+				t.Errorf("Settings.%s: Table 13: %v", field.Name, err)
+				continue
+			}
+		case intType:
+			want, err = parseSpecPercent(text)
+			if err != nil {
+				t.Errorf("Settings.%s: Table 13: %v", field.Name, err)
+				continue
+			}
+		default:
+			t.Errorf("Settings.%s has type %s, which this test does not know", field.Name, field.Type)
 			continue
 		}
-		got := time.Duration(v.Field(i).Int())
-		if got != want {
+		if got := v.Field(i).Int(); got != want {
 			t.Errorf("Settings.%s is %v, Table 13 says %s", field.Name, got, text)
 		}
 	}

@@ -27,6 +27,18 @@ type Settings struct {
 	NodeStop time.Duration
 	// RecoveryWait is the time after which a recovery device without a connection is removed again (N-25).
 	RecoveryWait time.Duration
+	// RetryFirst is the first wait after a refusal of a relay (N-46).
+	RetryFirst time.Duration
+	// RetryMax is the largest base of the wait after a refusal of a relay (N-46).
+	RetryMax time.Duration
+	// RetryVariation is the random addition to each wait, in percent of its base, upwards only (N-46).
+	RetryVariation int
+	// RetryReset is the connection time that resets the count of refusals of a relay (N-46).
+	RetryReset time.Duration
+	// RelayRate is the traffic of one group through its relays, in bytes per second (N-47).
+	RelayRate int64
+	// RelayWindow is the window over which RelayRate is measured (N-47).
+	RelayWindow time.Duration
 }
 
 // DefaultSettings returns the proposed defaults of Table 13. It is the only definition of these values.
@@ -38,12 +50,19 @@ func DefaultSettings() Settings {
 		RemovalClose:     10 * time.Second,
 		NodeStop:         5 * time.Second,
 		RecoveryWait:     60 * time.Second,
+		RetryFirst:       1 * time.Second,
+		RetryMax:         5 * time.Minute,
+		RetryVariation:   20,
+		RetryReset:       1 * time.Minute,
+		RelayRate:        256 * 1024,
+		RelayWindow:      10 * time.Second,
 	}
 }
 
-// validate refuses a value that is not above 0. Its error names the field.
+// validate refuses a value that is not above 0, then a RetryMax below RetryFirst and
+// a RetryVariation above 100 percent. Its error names the field.
 func (s Settings) validate() error {
-	fields := []struct {
+	durations := []struct {
 		name  string
 		value time.Duration
 	}{
@@ -53,13 +72,34 @@ func (s Settings) validate() error {
 		{"RemovalClose", s.RemovalClose},
 		{"NodeStop", s.NodeStop},
 		{"RecoveryWait", s.RecoveryWait},
+		{"RetryFirst", s.RetryFirst},
+		{"RetryMax", s.RetryMax},
+		{"RetryReset", s.RetryReset},
+		{"RelayWindow", s.RelayWindow},
 	}
-	for _, f := range fields {
+	for _, f := range durations {
 		if f.value <= 0 {
-			return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting %s must be above 0", f.name)}
+			return notAboveZero(f.name)
 		}
 	}
+	if s.RelayRate <= 0 {
+		return notAboveZero("RelayRate")
+	}
+	if s.RetryVariation <= 0 {
+		return notAboveZero("RetryVariation")
+	}
+	if s.RetryMax < s.RetryFirst {
+		return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting RetryMax (%v) is below RetryFirst (%v)", s.RetryMax, s.RetryFirst)}
+	}
+	if s.RetryVariation > 100 {
+		return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting RetryVariation is %d, must be at most 100 percent", s.RetryVariation)}
+	}
 	return nil
+}
+
+// notAboveZero is the error for a setting that is not above 0. Its text names the field.
+func notAboveZero(name string) error {
+	return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting %s must be above 0", name)}
 }
 
 // Clock gives the time and starts timers. Tests use a simulated one.

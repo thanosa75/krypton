@@ -741,6 +741,32 @@ func controlGoroutineRunning() bool {
 	return strings.Contains(string(buf[:n]), "peer/control.go")
 }
 
+// TestDERPMapGateEntries checks the DERP map of each kind of entry: a plain relay keeps
+// its name, a STUN-only entry is marked, and a gated entry is on 127.0.0.1 with no IPv6
+// address and no STUN port (N-49).
+func TestDERPMapGateEntries(t *testing.T) {
+	v4 := netip.MustParseAddr("192.0.2.10")
+	regions := []NetRelayRegion{{ID: 7, Code: "R7", Relays: []NetRelay{
+		{Host: "relay.test", IPv4: v4, IPv6: netip.MustParseAddr("2001:db8::10"), DERPPort: 443, STUNPort: 3478},
+		{Host: "relay.test", IPv4: v4, STUNPort: 3478, stunOnly: true},
+		{Host: "relay.test", IPv4: gateAddr, DERPPort: 40000, STUNPort: -1, gated: true},
+	}}}
+	nodes := derpMap(regions).Regions[7].Nodes
+	if len(nodes) != 3 {
+		t.Fatalf("nodes = %d, want 3", len(nodes))
+	}
+	if n := nodes[0]; n.Name != "7relay.test" || n.STUNOnly || n.IPv6 != "2001:db8::10" || n.STUNPort != 3478 {
+		t.Errorf("plain node = %+v", n)
+	}
+	if n := nodes[1]; n.Name != "7relay.test-stun-1" || !n.STUNOnly || n.STUNPort != 3478 {
+		t.Errorf("STUN-only node = %+v", n)
+	}
+	if n := nodes[2]; n.Name != "7relay.test-gate" || n.STUNOnly || n.IPv4 != "127.0.0.1" || n.IPv6 != "none" ||
+		n.STUNPort != -1 || n.DERPPort != 40000 {
+		t.Errorf("gated node = %+v", n)
+	}
+}
+
 func TestNewControlServerRefusesBadConfig(t *testing.T) {
 	tc := newTestControl(t)
 	good := tc.srv.cfg

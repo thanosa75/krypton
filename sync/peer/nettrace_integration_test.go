@@ -142,6 +142,7 @@ func TestOrdinaryNetworkDestinations(t *testing.T) {
 	var res struct {
 		OK                bool     `json:"ok"`
 		ReportedAddresses []string `json:"reported_addresses"`
+		GateAddresses     []string `json:"gate_addresses"`
 	}
 	raw, err := os.ReadFile(resultPath)
 	if err == nil {
@@ -167,7 +168,12 @@ func TestOrdinaryNetworkDestinations(t *testing.T) {
 		outputs[name] = string(out[max(0, len(out)-traceMaxOutput):])
 	}
 
-	allow, err := allowedDestinations(relay, res.ReportedAddresses)
+	// The DERP connections of the nodes dial the relay gates on 127.0.0.1, so the probe must
+	// report at least one gate. Without one, the DERP traffic did not go through the gate.
+	if len(res.GateAddresses) == 0 {
+		problems = append(problems, "the probe reports no relay gate; the DERP connections did not use the gate")
+	}
+	allow, err := allowedDestinations(relay, res.ReportedAddresses, res.GateAddresses)
 	if err != nil {
 		problems = append(problems, err.Error())
 	}
@@ -381,8 +387,9 @@ var socketMarkProbe = endpoint{addr: netip.AddrFrom4([4]byte{127, 0, 0, 1}), por
 
 // allowedDestinations returns what an ordinary destination may be: the DERP and STUN
 // endpoints of the test relay, the reported addresses and the socket-mark probe as exact
-// ip:port pairs, and the default routers as IP only.
-func allowedDestinations(relay NetRelayRegion, reported []string) (allowance, error) {
+// ip:port pairs, and the default routers as IP only. The relay gates may be the
+// listeners on 127.0.0.1 that the probe reports, and no other loopback address.
+func allowedDestinations(relay NetRelayRegion, reported, gates []string) (allowance, error) {
 	allow := allowance{exact: map[endpoint]bool{socketMarkProbe: true}, routers: map[netip.Addr]bool{}}
 	for _, r := range relay.Relays {
 		for _, a := range []netip.Addr{r.IPv4, r.IPv6} {
@@ -401,6 +408,16 @@ func allowedDestinations(relay NetRelayRegion, reported []string) (allowance, er
 			return allowance{}, fmt.Errorf("reported address %q: %w", s, err)
 		}
 		allow.exact[endpoint{addr: ap.Addr().Unmap(), port: int(ap.Port())}] = true
+	}
+	for _, s := range gates {
+		ap, err := netip.ParseAddrPort(s)
+		if err != nil {
+			return allowance{}, fmt.Errorf("gate address %q: %w", s, err)
+		}
+		if ap.Addr() != gateAddr {
+			return allowance{}, fmt.Errorf("gate address %q is not on 127.0.0.1", s)
+		}
+		allow.exact[endpoint{addr: gateAddr, port: int(ap.Port())}] = true
 	}
 	routers, err := defaultRouters()
 	if err != nil {

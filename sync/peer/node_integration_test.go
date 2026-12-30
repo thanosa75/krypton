@@ -41,11 +41,13 @@ func startLoopbackNode(ctx context.Context, cfg NodeConfig) (*Node, error) {
 		return nil, err
 	}
 	return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
+		ec.policy.mu.Lock()
 		prev := ec.policy.dialer
 		if prev == nil {
 			prev = (&net.Dialer{}).DialContext
 		}
 		ec.policy.dialer = loopbackDialer(prev)
+		ec.policy.mu.Unlock()
 		return newTsnetEngine(ec)
 	})
 }

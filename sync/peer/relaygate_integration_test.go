@@ -1,0 +1,244 @@
+//go:build integration
+
+package peer
+
+// Integration tests of the relay gate with a real DERP server (relaygate.go): the
+// DERP frames of a client that dials the gate reach the other client, and a full node
+// reaches the region through the gate with one upstream connection (N-49).
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"tailscale.com/derp/derphttp"
+	"tailscale.com/net/netmon"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
+)
+
+// TestRelayGateRefusesDERPClientAnHour runs the DERP client of tailscale against a relay
+// that answers 429, through the gate, for one simulated hour. Each refusal is a connection
+// that ends early, so the gate counts it (N-46). The relay gets at most 20 connections in
+// the hour, and no connection during a wait reaches the relay (N-46, N-49).
+func TestRelayGateRefusesDERPClientAnHour(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
+	defer cancel()
+
+	var accepted atomic.Int32
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "too many requests in the test", http.StatusTooManyRequests)
+	}))
+	ts.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			accepted.Add(1)
+		}
+	}
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	sum := sha256.Sum256(ts.Certificate().Raw)
+	port := ts.Listener.Addr().(*net.TCPAddr).Port
+	region := NetRelayRegion{ID: 1, Code: "test", Relays: []NetRelay{{
+		Host:     "127.0.0.1",
+		IPv4:     netip.MustParseAddr("127.0.0.1"),
+		DERPPort: port,
+		STUNPort: -1,
+		CertName: "sha256-raw:" + hex.EncodeToString(sum[:]),
+	}}}
+	policy := newNetPolicy()
+	if err := policy.setRelays([]NetRelayRegion{region}); err != nil {
+		t.Fatalf("setRelays: %v", err)
+	}
+	clock := newFakeClock(gateStart)
+	var upstream atomic.Int32
+	g, err := newRelayGate(relayGateConfig{
+		regions:  []NetRelayRegion{region},
+		settings: DefaultSettings(),
+		clock:    clock,
+		dial:     countingPolicyDial(policy, &upstream),
+		random:   func() uint16 { return 0 },
+	})
+	if err != nil {
+		t.Fatalf("newRelayGate: %v", err)
+	}
+	t.Cleanup(func() { closeGateForTest(t, g) })
+
+	client := derphttp.NewRegionClient(key.NewNode(), func(string, ...any) {}, netmon.NewStatic(),
+		func() *tailcfg.DERPRegion { return derpMap(g.regions()).Regions[1] })
+	t.Cleanup(func() { _ = client.Close() })
+
+	end := clock.Now().Add(time.Hour)
+	for attempts := 0; clock.Now().Before(end); attempts++ {
+		if attempts > 100 {
+			t.Fatal("the client made more than 100 attempts in one simulated hour")
+		}
+		now := clock.Now()
+		cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
+		err := client.Connect(cctx)
+		ccancel()
+		if err == nil {
+			t.Fatal("the DERP client connected to a relay that answers 429")
+		}
+		var st RelayRegionState
+		waitFor(t, "the refusal is counted", func() bool {
+			st = stateOf(t, g, 1)
+			return st.Status == RelayWaiting && st.Until.After(now)
+		})
+		clock.Advance(st.Until.Sub(clock.Now()))
+	}
+	if n := accepted.Load(); n < 2 || n > 20 {
+		t.Fatalf("connections to the relay in one hour = %d, want 2 to 20", n)
+	}
+	if n := upstream.Load(); n != accepted.Load() {
+		t.Fatalf("upstream dials = %d, connections at the relay = %d; want them equal", n, accepted.Load())
+	}
+}
+
+// countingPolicyDial returns a dial of policy for relays that counts its calls.
+func countingPolicyDial(policy *netPolicy, count *atomic.Int32) dialFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		count.Add(1)
+		return policy.dial(ctx, purposeRelay, network, address)
+	}
+}
+
+// TestRelayGateCarriesDERPFrames checks that a DERP client that dials the gate reaches
+// the other client through the relay, with TLS end to end, and that one upstream
+// connection is used.
+func TestRelayGateCarriesDERPFrames(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
+	defer cancel()
+	r := startRecordingRelay(t)
+	policy := newNetPolicy()
+	if err := policy.setRelays([]NetRelayRegion{r.region}); err != nil {
+		t.Fatalf("setRelays: %v", err)
+	}
+	var upstream atomic.Int32
+	g, err := newRelayGate(relayGateConfig{
+		regions:  []NetRelayRegion{r.region},
+		settings: DefaultSettings(),
+		dial:     countingPolicyDial(policy, &upstream),
+	})
+	if err != nil {
+		t.Fatalf("newRelayGate: %v", err)
+	}
+	t.Cleanup(func() { closeGateForTest(t, g) })
+
+	via := &testRelay{addr: net.JoinHostPort("127.0.0.1", strconv.Itoa(g.groups[0].ports[0])), pool: r.pool}
+	privA, privB := key.NewNode(), key.NewNode()
+	a := via.dialRaw(t, ctx, privA)
+	b := r.dialRaw(t, ctx, privB)
+	got := receivedPackets(b)
+
+	if err := a.Send(privB.Public(), []byte("through the gate")); err != nil {
+		t.Fatalf("send through the gate: %v", err)
+	}
+	select {
+	case p, ok := <-got:
+		if !ok || string(p.Data) != "through the gate" || p.Source != privA.Public() {
+			t.Fatalf("received %q from %v (open %v); want the packet from a", p.Data, p.Source, ok)
+		}
+	case <-ctx.Done():
+		t.Fatal("the packet did not arrive through the gate")
+	}
+	if dials := upstream.Load(); dials != 1 {
+		t.Fatalf("upstream connections = %d, want 1", dials)
+	}
+	if s := stateOf(t, g, r.region.ID); s.Status != RelayConnected {
+		t.Fatalf("state through the gate = %+v, want connected", s)
+	}
+}
+
+// openConns counts the upstream connections that are open at once.
+type openConns struct {
+	mu      sync.Mutex
+	open    int
+	maxOpen int
+	dials   int
+}
+
+// track counts c as open until it is closed, and returns it wrapped.
+func (o *openConns) track(c net.Conn) net.Conn {
+	o.mu.Lock()
+	o.dials++
+	o.open++
+	o.maxOpen = max(o.maxOpen, o.open)
+	o.mu.Unlock()
+	return &gateCountedConn{Conn: c, o: o}
+}
+
+// gateCountedConn is an upstream connection that leaves the count when it is closed.
+type gateCountedConn struct {
+	net.Conn
+	o    *openConns
+	once sync.Once
+}
+
+func (c *gateCountedConn) Close() error {
+	c.once.Do(func() {
+		c.o.mu.Lock()
+		c.o.open--
+		c.o.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+// TestRelayGateNodeConnects checks that a node reaches its region through the gate: the
+// state of the region is connected, and the upstream connections of the region are never
+// open at the same time (N-49). The relay may end a connection, so the node can dial again.
+func TestRelayGateNodeConnects(t *testing.T) {
+	relays := startTestRelay(t)
+	var open openConns
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	n, err := startNode(ctx, NodeConfig{
+		Identity: deviceIdentity(t),
+		Dir:      t.TempDir(),
+		Relays:   []NetRelayRegion{relays},
+		Logger:   slog.New(slog.DiscardHandler),
+		Settings: DefaultSettings(),
+	}, func(ec engineConfig) (engine, error) {
+		ec.policy.mu.Lock()
+		prev := ec.policy.dialer
+		if prev == nil {
+			prev = (&net.Dialer{}).DialContext
+		}
+		base := loopbackDialer(prev)
+		ec.policy.dialer = func(ctx context.Context, network, address string) (net.Conn, error) {
+			c, err := base(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return open.track(c), nil
+		}
+		ec.policy.mu.Unlock()
+		return newTsnetEngine(ec)
+	})
+	if err != nil {
+		t.Fatalf("start node: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	waitUntil(t, "the region is connected", func() bool {
+		states, _ := n.RelayStates()
+		return len(states) == 1 && states[0].Status == RelayConnected
+	})
+	open.mu.Lock()
+	defer open.mu.Unlock()
+	if open.dials < 1 {
+		t.Fatalf("upstream connections = 0, want the region connected through the gate")
+	}
+	if open.maxOpen != 1 {
+		t.Fatalf("at most %d upstream connections were open at once, want 1 (N-49)", open.maxOpen)
+	}
+}

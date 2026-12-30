@@ -196,6 +196,83 @@ func startTestNode(t *testing.T, eng *fakeEngine, clock *manualClock) *Node {
 	return n
 }
 
+// TestNodeFailedStartClosesGate checks that a node which fails to start leaves no relay
+// gate open: each listener that the gate logged refuses connections afterwards.
+func TestNodeFailedStartClosesGate(t *testing.T) {
+	rec := &addrRecorder{}
+	cfg := testNodeConfig(t, &manualClock{})
+	cfg.Logger = slog.New(rec)
+	eng := newFakeEngine()
+	eng.startErr = errors.New("engine failed in the test")
+	_, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) { return eng, nil })
+	if err == nil {
+		t.Fatal("startNode with a failing engine returned no error")
+	}
+	addrs := rec.list()
+	if len(addrs) != len(testRelays()) {
+		t.Fatalf("gate listeners logged = %v, want one per relay", addrs)
+	}
+	for _, a := range addrs {
+		if c, err := net.Dial("tcp", a); err == nil {
+			_ = c.Close()
+			t.Fatalf("listener %s of the failed start still accepts connections", a)
+		}
+	}
+}
+
+// TestRelayStatesDuringNode checks the state of a running node while its relay refuses:
+// the region waits and the cause is kept, as the caller of RelayStates sees it (N-46).
+func TestRelayStatesDuringNode(t *testing.T) {
+	rec := &addrRecorder{}
+	clock := &manualClock{}
+	cfg := testNodeConfig(t, clock)
+	cfg.Logger = slog.New(rec)
+	refusal := errors.New("relay refused in the test")
+	n, err := startNode(t.Context(), cfg, func(ec engineConfig) (engine, error) {
+		ec.policy.mu.Lock()
+		ec.policy.dialer = func(context.Context, string, string) (net.Conn, error) { return nil, refusal }
+		ec.policy.mu.Unlock()
+		return newFakeEngine(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	addrs := rec.list()
+	if len(addrs) != 1 {
+		t.Fatalf("gate listeners logged = %v, want one", addrs)
+	}
+	c, err := net.Dial("tcp", addrs[0])
+	if err != nil {
+		t.Fatalf("dial the gate: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	waitFor(t, "the refusal is counted", func() bool {
+		states, _ := n.RelayStates()
+		return len(states) == 1 && states[0].Status == RelayWaiting && errors.Is(states[0].Reason, refusal)
+	})
+}
+
+// TestRelayStatesOfNode checks the states that Node.RelayStates reports: a region waits
+// before its first attempt, and every region is refused once the node has stopped.
+func TestRelayStatesOfNode(t *testing.T) {
+	clock := &manualClock{}
+	n := startTestNode(t, newFakeEngine(), clock)
+	id := testRelays()[0].ID
+
+	states, _ := n.RelayStates()
+	if len(states) != 1 || states[0].Region != id || states[0].Status != RelayWaiting || states[0].Reason != nil {
+		t.Fatalf("states of a running node = %+v, want region %d waiting without a reason", states, id)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	states, _ = n.RelayStates()
+	if len(states) != 1 || states[0].Status != RelayRefused || !errors.Is(states[0].Reason, errNodeStopped) {
+		t.Fatalf("states of a stopped node = %+v, want refused because the node is stopped", states)
+	}
+}
+
 // wantNodeCode fails the test unless err has the code.
 func wantNodeCode(t *testing.T, err error, code Code) {
 	t.Helper()

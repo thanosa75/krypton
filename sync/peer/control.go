@@ -797,7 +797,7 @@ func derpMap(regions []NetRelayRegion) *tailcfg.DERPMap {
 	for _, region := range regions {
 		id := tailcfg.DERPRegionID(region.ID)
 		r := &tailcfg.DERPRegion{RegionID: id, RegionCode: region.Code, RegionName: region.Code}
-		for _, relay := range region.Relays {
+		for j, relay := range region.Relays {
 			node := &tailcfg.DERPNode{
 				Name:     fmt.Sprintf("%d%s", region.ID, relay.Host),
 				RegionID: id,
@@ -805,6 +805,15 @@ func derpMap(regions []NetRelayRegion) *tailcfg.DERPMap {
 				CertName: relay.CertName,
 				DERPPort: relay.derpPort(),
 				STUNPort: relay.stunPort(),
+				STUNOnly: relay.stunOnly,
+			}
+			if relay.stunOnly {
+				node.Name = fmt.Sprintf("%s-stun-%d", node.Name, j)
+			}
+			if relay.gated {
+				// The gate answers on 127.0.0.1 only: no IPv6 address and no STUN (relaygate.go).
+				node.Name += "-gate"
+				node.IPv6 = "none"
 			}
 			if relay.IPv4.IsValid() {
 				node.IPv4 = relay.IPv4.String()
