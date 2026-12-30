@@ -16,7 +16,7 @@ vectors in `doc/vectors`, a second program in `doc/recheck` that recalculates th
 | `doc/recheck/` | Go module, standard library only, that recalculates the test vectors from the text of the specifications; run `go run .` there after a change |
 | `site/` | Landing page: static HTML and CSS, not published |
 | `press-kit/` | Logos, icons, colours and facts |
-| `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` (device keys, joining code, invitation, creation of a group, relay list, signed list of members and devices, encrypted session, and network node of each group) and `replica` (no code yet) |
+| `sync/` | Go module `github.com/thanosa75/krypton/sync` with the packages `peer` (device keys, joining code, invitation, creation of a group, relay list, choice of relay regions, signed list of members and devices, encrypted session, and network node of each group) and `replica` (no code yet) |
 | `dev/`, `Makefile` | Checks, used by the hooks and by CI |
 | `.claude/skills/dark-factory/` | Runs stories or whole phases, in parallel, up to merged pull requests |
 
@@ -157,8 +157,8 @@ Only what no hook checks:
 | [doc/DECISIONS.md](doc/DECISIONS.md) | Decisions, working defaults, actions for the owner |
 | [doc/GAPS.md](doc/GAPS.md) | Known gaps and the rule for each |
 | [doc/PEER_SPEC.md](doc/PEER_SPEC.md) | Identities, sessions and keys of `peer`; version 2, reviewed in KR-025 |
-| [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery of `peer`; version 2, reviewed in KR-025 |
-| [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and use of relays of `peer`; version 3; version 2 reviewed in KR-025, version 3 from KR-143, not reviewed |
+| [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md) | Joining, membership, removal and recovery of `peer`; version 3; version 2 reviewed in KR-025, version 3 from KR-046, not reviewed |
+| [doc/PEER_NETWORK_SPEC.md](doc/PEER_NETWORK_SPEC.md) | Addresses, relay regions, paths and use of relays of `peer`; version 4; version 2 reviewed in KR-025, version 3 from KR-143, version 4 from KR-046, not reviewed |
 | [doc/PEER_REVIEW.md](doc/PEER_REVIEW.md) | Review record of the three `peer` specifications, with the findings; closed |
 | [doc/WALKTHROUGH.md](doc/WALKTHROUGH.md) | Processes step by step |
 | [doc/SCREENS.md](doc/SCREENS.md) | The 54 approved screens |

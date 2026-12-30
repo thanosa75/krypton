@@ -95,10 +95,20 @@ func (g *Group) Apply(ctx context.Context, objects []SignedObject) ([]Refusal, e
 
 	g.list.mu.Lock()
 	defer g.list.mu.Unlock()
+	return g.applyLocked(ctx, parsed, nil)
+}
+
+// applyLocked is the merge and the store write of Apply, with the mutex of the list held. When
+// must is not nil, the call is refused as a whole, with the code of its refusal, unless must is
+// the base in force after the merge (N-29 of SetRelayRegions).
+func (g *Group) applyLocked(ctx context.Context, parsed []*signedObject, must *signedObject) ([]Refusal, error) {
 	cur := g.list.state
 	next, refusals, err := cur.merge(parsed)
 	if err != nil {
 		return nil, err
+	}
+	if must != nil && (next.base == nil || next.base.digest != must.digest) {
+		return nil, refusedBase(refusals, must)
 	}
 	if next.base == nil {
 		return nil, mismatchError(baseName, errBaseNotInForce)
@@ -127,6 +137,16 @@ func (g *Group) Apply(ctx context.Context, objects []SignedObject) ([]Refusal, e
 	}
 	g.list.state = next
 	return refusals, nil
+}
+
+// refusedBase returns the error for a base that the merge did not put in force: the code of its refusal.
+func refusedBase(refusals []Refusal, base *signedObject) error {
+	for _, r := range refusals {
+		if r.Digest == base.digest && r.Kind == base.kind {
+			return &Error{Code: r.Code, Err: fmt.Errorf("the new base is refused: %s", r.Code)}
+		}
+	}
+	return mismatchError(baseName, errBaseNotInForce)
 }
 
 // sameState reports whether two states hold the same base and the same kept changes, by their bytes.

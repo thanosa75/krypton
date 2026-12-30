@@ -349,9 +349,9 @@ type baseBody struct {
 
 // encode returns the body of the base. Each violation gives CodeInvalidArgument,
 // and its text names the field and the limit. The version, the key number and the
-// number of devices are at least 1. The relay regions, the people, the devices,
-// the vaults, the removed devices and the cut-offs are strictly ascending by their
-// keys, and every text is valid UTF-8 within its limit. A relay list address is
+// number of devices are at least 1. The relay regions keep the order of the group
+// and have no duplicate; the people, the devices, the vaults, the removed devices and
+// the cut-offs are strictly ascending by their keys, and every text is valid UTF-8 within its limit. A relay list address is
 // empty or starts with https://. A vault key number is at least 1, its role is
 // reader or editor, and a cut-off resumes above its last record or does not resume.
 func (b baseBody) encode() ([]byte, error) {
@@ -385,8 +385,8 @@ func (b baseBody) encode() ([]byte, error) {
 		return nil, err
 	}
 	for i, r := range b.relayRegions {
-		if i > 0 && r <= b.relayRegions[i-1] {
-			return nil, invalid("relay regions are not strictly ascending at position %d", i)
+		if slices.Contains(b.relayRegions[:i], r) {
+			return nil, invalid("relay region %d is given twice", r)
 		}
 		out = binary.BigEndian.AppendUint16(out, r)
 	}

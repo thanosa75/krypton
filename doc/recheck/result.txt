@@ -19,7 +19,7 @@ peer.json message-refuse ok
 peer.json message-data ok
 peer.json clock-difference ok
 peer.json version 2 vectors 19 invalid 0
-PEER_NETWORK_SPEC.md version 3 matches network.json version 3
+PEER_NETWORK_SPEC.md version 4 matches network.json version 4
 network.json join-code ok
 network.json join-code-text ok
 network.json join-relay-private-key ok
@@ -45,8 +45,8 @@ network.json region-rank ok
 network.json relay-order ok
 network.json replacement-order ok
 network.json relay-wait ok
-network.json version 3 vectors 25 invalid 0
-PEER_GROUPS_SPEC.md version 2 matches groups.json version 2
+network.json version 4 vectors 25 invalid 0
+PEER_GROUPS_SPEC.md version 3 matches groups.json version 3
 groups.json recovery-signing-public-key ok
 groups.json recovery-receiving-public-key ok
 groups.json key-check ok
@@ -156,5 +156,5 @@ groups.json frame-unknown-type MALFORMED_MESSAGE
 groups.json frame-short-header MALFORMED_MESSAGE
 groups.json frame-wrong-length MALFORMED_MESSAGE
 groups.json frame-header-length MALFORMED_MESSAGE
-groups.json version 2 vectors 46 invalid 63
+groups.json version 3 vectors 46 invalid 63
 differences: 0

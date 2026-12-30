@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md). The external security review (SEC-V13) follows in phase 5 |
-| Specification version | 2 |
-| Date | 2026-12-29 |
-| Story | KR-023 |
+| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md). The change of version 3 comes from KR-046 and is not reviewed. The external security review (SEC-V13) follows in phase 5 |
+| Specification version | 3 |
+| Date | 2026-12-30 |
+| Story | KR-023; version 3 from KR-046 |
 | Test vectors | `doc/vectors/groups.json`, made by `cd doc/vectors && go run .` |
 | Not included | Screens; record formats (KR-050); code text format, temporary address and contact address ([PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)); kit text (VD-51 in [DECISIONS.md](DECISIONS.md)); backup file (KR-112) |
 
@@ -40,7 +40,7 @@ Terms:
 
 ## 2 Encoding and signed objects
 
-**G-01 Encoding.** Integers are unsigned and big-endian. `text` is the length (2) followed by UTF-8 bytes. `list` is the count (2) followed by its elements. Lists are sorted ascending by their key, compared as bytes, and contain no duplicates. There are no trailing bytes. An unused field is all zero. Every object body starts with `format` (1), which is 1.
+**G-01 Encoding.** Integers are unsigned and big-endian. `text` is the length (2) followed by UTF-8 bytes. `list` is the count (2) followed by its elements. Lists are sorted ascending by their key, compared as bytes, and contain no duplicates. The exception is `relay regions` of a base, which keeps the order in which the administering device gave it, and which contains no duplicates. There are no trailing bytes. An unused field is all zero. Every object body starts with `format` (1), which is 1.
 
 **G-02 Signed objects.** A signed object is the body followed by an ML-DSA-65 signature of 3,309 bytes. The signature has an empty context. It signs the message `krypton/v1/` || label || 0x00 || body, where the label is given in G-03. The digest of an object is the SHA-256 of its signed message, without the signature, because ML-DSA signatures may be randomised. "The SHA-256 of the signed change" (Q-26) means this digest.
 
@@ -121,7 +121,7 @@ A larger number gives `LIMIT_EXCEEDED`, and the chain closes. The ceiling leaves
 | `group key number` (from 1) | 4 |
 | `key check` | 32 |
 | `group name`, a text of 0 to 200 bytes | 2 + 0 to 200 |
-| `relay regions`, a list of at most 16, each 2 bytes | 2 + 2 per region |
+| `relay regions`, a list of at most 16, each 2 bytes, in the order of the group, with no duplicate | 2 + 2 per region |
 | `relay list address`, a text of 0 to 200 bytes. Empty means the default list of N-28 of [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). Otherwise it starts with `https://`. Only an administering device changes it | 2 + 0 to 200 |
 | `people`, a list of at most 64, key = person: `person` 16, `name`, a text of 0 to 200 bytes | 16 + 2 + 0 to 200 each |
 | `device entries`, a list of 1 to 64, key = device identifier (section 3.2) | 6,386 plus name each |
@@ -131,7 +131,7 @@ A larger number gives `LIMIT_EXCEEDED`, and the chain closes. The ceiling leaves
 
 `key check` is `derive(session part, "key-check", empty)` ([PEER_SPEC.md](PEER_SPEC.md) P-42).
 
-The relay list address is a text of 0 to 200 bytes, so the field takes 2 to 202 bytes. A non-empty address must start with `https://`, else the result is `MALFORMED_OBJECT`. A length above 200 bytes gives `LIMIT_EXCEEDED` (R-06). Only an administering device changes it. The largest base has less than 2,097,152 bytes, which is the limit of G-03.
+The relay list address is a text of 0 to 200 bytes, so the field takes 2 to 202 bytes. A non-empty address must start with `https://`, else the result is `MALFORMED_OBJECT`. A length above 200 bytes gives `LIMIT_EXCEEDED` (R-06). Only an administering device changes it. The relay regions keep the order in which the administering device gave them, and a repeated region gives `MALFORMED_OBJECT`. The administering device changes the regions with a new base version under G-05. The byte layout is the same as in version 2, and a version 2 base whose regions are ascending stays valid. The largest base has less than 2,097,152 bytes, which is the limit of G-03.
 
 The `removed devices` entry keeps the record-signing key, because records that the device wrote before its removal are still checked with it. A removed person need not be in `people`. Every device entry's person and every access person must be in `people`. Vault names are not in the base. Personal vaults are not in the base. The person of a cut-off's device need not have access any more.
 
