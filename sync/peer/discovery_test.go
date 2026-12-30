@@ -91,10 +91,21 @@ func startDiscovery(t *testing.T, ctx context.Context, id *Identity, port uint16
 	return d
 }
 
-// acceptResult is what the serving side of a test got from Accept.
-type acceptResult struct {
+// localAcceptResult is what the serving side of a test got from Accept.
+type localAcceptResult struct {
 	sess *Session
 	err  error
+}
+
+// discoveryBubble runs f in a synctest bubble whose clock is first moved to 2027-01-01. The clock of a bubble
+// starts on 2000-01-01, which P-70 refuses, and Discovery opens its sessions with the system clock, so the tests
+// cannot give those sessions another clock. The move is made at once by the simulated clock; nothing waits for it.
+func discoveryBubble(t *testing.T, f func(t *testing.T)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
+		f(t)
+	})
 }
 
 // fixture is two devices of one group on a simulated link: A at 10.0.0.1 with port 40001, B at 10.0.0.2 with
@@ -106,13 +117,13 @@ type fixture struct {
 	idA, idB     *Identity
 	serve        *serveTable
 	a, b         *Discovery
-	accepted     chan acceptResult
+	accepted     chan localAcceptResult
 }
 
 func newFixture(t *testing.T, ctx context.Context) *fixture {
 	t.Helper()
 	part := testSessionPart()
-	f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan acceptResult, 8)}
+	f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan localAcceptResult, 8)}
 	f.hostA = f.net.host("10.0.0.1")
 	f.hostB = f.net.host("10.0.0.2")
 	f.idA = identityWithKey(t, 1, part)
@@ -133,7 +144,7 @@ func newFixture(t *testing.T, ctx context.Context) *fixture {
 func (f *fixture) serveAt(addr string) {
 	f.serve.set(addr, func(conn net.Conn) {
 		sess, err := Accept(f.ctx, conn, f.idB, []DeviceID{f.idA.DeviceID()})
-		f.accepted <- acceptResult{sess: sess, err: err}
+		f.accepted <- localAcceptResult{sess: sess, err: err}
 	})
 }
 
@@ -396,7 +407,7 @@ func freshDiscovery(t *testing.T, ctx context.Context, h *simHost) *Discovery {
 }
 
 // exchangeAccepted sends one message in each direction of a session that was just accepted, and closes both ends.
-func exchangeAccepted(t *testing.T, sess *Session, accepted <-chan acceptResult) {
+func exchangeAccepted(t *testing.T, sess *Session, accepted <-chan localAcceptResult) {
 	t.Helper()
 	defer func() { _ = sess.Close() }()
 	res := <-accepted
@@ -425,9 +436,9 @@ func TestDiscoveryFindsAndOpensSession(t *testing.T) {
 		lost time.Duration // time from the start of B in which every packet is lost
 	}{{"all packets arrive", 0}, {"first packets lost", 900 * time.Millisecond}} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			discoveryBubble(t, func(t *testing.T) {
 				ctx := t.Context()
-				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan acceptResult, 8)}
+				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan localAcceptResult, 8)}
 				f.hostA, f.hostB = f.net.host("10.0.0.1"), f.net.host("10.0.0.2")
 				f.idA = identityWithKey(t, 1, testSessionPart())
 				f.idB = identityWithKey(t, 1, testSessionPart())
@@ -479,7 +490,7 @@ func TestDiscoveryFindsAndOpensSession(t *testing.T) {
 }
 
 func TestDiscoveryViewIsCopy(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
 		v := waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return len(v.Devices) == 1 })
@@ -493,7 +504,7 @@ func TestDiscoveryViewIsCopy(t *testing.T) {
 }
 
 func TestDiscoveryIgnoresOthers(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		ctx := t.Context()
 		part := testSessionPart()
 		n := newSimNet()
@@ -598,7 +609,7 @@ func announcementsFrom(packets [][]byte, port uint16) map[announcement]bool {
 // any usual form, a name of a person, a group or a device, or the host name; and the values change (N-37).
 // Discovery is given no names at all, so the names stand for what a caller would show for these devices.
 func TestAnnouncementHoldsOnlySpecFields(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
 		waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return len(v.Devices) == 1 })
@@ -653,7 +664,7 @@ func TestAnnouncementHoldsOnlySpecFields(t *testing.T) {
 func TestDiscoveryStates(t *testing.T) {
 	permission := &Error{Code: CodeLocalPermission, Err: errors.New("denied")}
 	t.Run("permission refused at open, then granted", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{openErr: permission, echo: true}
 			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
 			if err != nil {
@@ -669,7 +680,7 @@ func TestDiscoveryStates(t *testing.T) {
 		})
 	})
 	t.Run("permission refused at publish", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{publishErr: permission, echo: true}
 			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
 			if err != nil {
@@ -682,7 +693,7 @@ func TestDiscoveryStates(t *testing.T) {
 		})
 	})
 	t.Run("no own announcement comes back", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{}
 			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
 			if err != nil {
@@ -699,7 +710,7 @@ func TestDiscoveryStates(t *testing.T) {
 		})
 	})
 	t.Run("the link blocks multicast", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			n := newSimNet()
 			h := n.host("10.0.0.1")
 			h.block(errors.New("multicast is not allowed"))
@@ -709,7 +720,7 @@ func TestDiscoveryStates(t *testing.T) {
 		})
 	})
 	t.Run("own announcement is not a device", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{echo: true}
 			id := identityWithKey(t, 1, testSessionPart())
 			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: id, Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
@@ -748,9 +759,9 @@ func TestDiscoveryStates(t *testing.T) {
 	} {
 		// Criterion 5: each fault gives its own state, a typed address still works, and discovery recovers.
 		t.Run(fault.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			discoveryBubble(t, func(t *testing.T) {
 				ctx := t.Context()
-				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan acceptResult, 8)}
+				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan localAcceptResult, 8)}
 				host := f.net.host("10.0.0.1")
 				f.idA = identityWithKey(t, 1, testSessionPart())
 				f.idB = identityWithKey(t, 1, testSessionPart())
@@ -808,7 +819,7 @@ func TestDiscoveryStates(t *testing.T) {
 }
 
 func TestLocalNetworkIsReplaceable(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		fake := &fakeLocal{echo: true}
 		d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
 		if err != nil {
@@ -829,7 +840,7 @@ func TestLocalNetworkIsReplaceable(t *testing.T) {
 // TestDiscoverySetDevicesRemoves checks LD-3: a member that is removed leaves the view when SetDevices returns,
 // and a removed member is not found again until it is a member once more.
 func TestDiscoverySetDevicesRemoves(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
 		waitView(t, f.a, time.Minute, func(v LocalView) bool { return len(v.Devices) == 1 })
@@ -853,7 +864,7 @@ func TestDiscoverySetDevicesRemoves(t *testing.T) {
 // TestDiscoverySetDevicesPublishes checks LD-13: a member that is added after the fast wakes is listed at once,
 // because SetDevices sends the query again, and not only at its next announcement.
 func TestDiscoverySetDevicesPublishes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
 		if err := f.a.SetDevices(nil); err != nil {
@@ -886,7 +897,7 @@ func (b *brokenAddresses) addresses() ([]netip.Addr, error) {
 // TestDiscoveryAddressFailure checks LD-12: while the own addresses cannot be read, the loop wakes at its
 // usual pace, and an address that is not heard any more still expires.
 func TestDiscoveryAddressFailure(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		ctx := t.Context()
 		n := newSimNet()
 		idA := identityWithKey(t, 1, testSessionPart())
@@ -927,7 +938,7 @@ func TestDiscoveryAddressFailure(t *testing.T) {
 // TestDiscoveryOpenWithoutAddress checks LD-4: a member that has no listed address gives CodeDeviceNotFound,
 // and so does a device that is not a member at all.
 func TestDiscoveryOpenWithoutAddress(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		n := newSimNet()
 		h := n.host("10.0.0.1")
 		d := freshDiscovery(t, t.Context(), h)
@@ -946,7 +957,7 @@ func TestDiscoveryOpenWithoutAddress(t *testing.T) {
 }
 
 func TestDiscoveryFindsOlderKeyNumber(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		ctx := t.Context()
 		part1 := testSessionPart()
 		part2 := pattern(0x31, sessionPartLength)
@@ -990,7 +1001,7 @@ func firstAddress(v LocalView, id DeviceID) string {
 // moves, it sends a new instance and salt, the new address is listed first within 10 s (the criterion allows
 // 2 minutes), a session opens there, and the old address is gone after 2 × AnnounceInterval and one poll.
 func TestDiscoveryAfterAddressChange(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
 		waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return len(v.Devices) == 1 })
@@ -1060,7 +1071,7 @@ func capturedOf(t *testing.T, n *simNet, port uint16) announcement {
 // a replay of a genuine one.
 func TestFalseAnnouncement(t *testing.T) {
 	t.Run("wrong tag", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			ctx := t.Context()
 			n := newSimNet()
 			hostA := n.host("10.0.0.1")
@@ -1083,7 +1094,7 @@ func TestFalseAnnouncement(t *testing.T) {
 		})
 	})
 	t.Run("invitation kind", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			ctx := t.Context()
 			n := newSimNet()
 			hostA := n.host("10.0.0.1")
@@ -1107,7 +1118,7 @@ func TestFalseAnnouncement(t *testing.T) {
 	})
 	// Criterion 3, LD-9: after 4 packets of one source in a second the fifth is checked, after more the next is not.
 	t.Run("flood from one source", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			f := newFixture(t, t.Context())
 			defer f.close()
 			waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
@@ -1148,7 +1159,7 @@ func TestFalseAnnouncement(t *testing.T) {
 	})
 	// LD-9: when the table of sources is full, a new source is refused, but a listed one is not.
 	t.Run("many sources", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			f := newFixture(t, t.Context())
 			defer f.close()
 			waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
@@ -1187,7 +1198,7 @@ func TestFalseAnnouncement(t *testing.T) {
 		{"refused session with the session part", testSessionPart()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			discoveryBubble(t, func(t *testing.T) {
 				ctx := t.Context()
 				f := newFixture(t, ctx)
 				defer f.close()
@@ -1240,7 +1251,7 @@ func TestFalseAnnouncement(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			discoveryBubble(t, func(t *testing.T) {
 				f := newFixture(t, t.Context())
 				defer f.close()
 				waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
@@ -1271,7 +1282,7 @@ func TestFalseAnnouncement(t *testing.T) {
 		})
 	}
 	t.Run("replay from another address", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			f := newFixture(t, t.Context())
 			defer f.close()
 			waitView(t, f.a, time.Minute, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
@@ -1319,7 +1330,7 @@ func TestDiscoveryBadConfiguration(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			discoveryBubble(t, func(t *testing.T) {
 				cfg := valid(t)
 				tt.change(&cfg)
 				p := newNetPolicy()
@@ -1339,7 +1350,7 @@ func TestDiscoveryBadConfiguration(t *testing.T) {
 		})
 	}
 	t.Run("no group key error", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			cfg := DiscoveryConfig{Identity: &Identity{store: newMemoryStore()}, Port: 40001, Settings: DefaultSettings()}
 			_, err := newDiscovery(t.Context(), cfg, newNetPolicy(), (&fakeLocal{}).open)
 			if !errors.Is(err, errNoGroupKey) {
@@ -1350,7 +1361,7 @@ func TestDiscoveryBadConfiguration(t *testing.T) {
 }
 
 func TestDiscoveryClose(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		f := newFixture(t, t.Context())
 		defer f.close()
 		waitView(t, f.a, time.Minute, func(v LocalView) bool { return len(v.Devices) == 1 })
@@ -1377,7 +1388,7 @@ func TestDiscoveryClose(t *testing.T) {
 }
 
 func TestDiscoveryStopsWithContext(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		n := newSimNet()
 		h := n.host("10.0.0.1")
@@ -1443,7 +1454,7 @@ func TestDialFailure(t *testing.T) {
 		}
 	})
 	t.Run("refused by the device", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			f := newFixture(t, t.Context())
 			defer f.close()
 			waitView(t, f.a, time.Minute, func(v LocalView) bool { return len(v.Devices) == 1 })
@@ -1455,7 +1466,7 @@ func TestDialFailure(t *testing.T) {
 		})
 	})
 	t.Run("typed address with a bad port", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		discoveryBubble(t, func(t *testing.T) {
 			d := freshDiscovery(t, t.Context(), newSimNet().host("10.0.0.1"))
 			defer func() { _ = d.Close() }()
 			_, err := d.OpenAddress(t.Context(), DeviceID{1}, netip.MustParseAddrPort("10.0.0.2:0"))
@@ -1467,7 +1478,7 @@ func TestDialFailure(t *testing.T) {
 }
 
 func TestDiscoveryLogsNoSecrets(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	discoveryBubble(t, func(t *testing.T) {
 		var buf lockedBuffer
 		f := newFixture(t, t.Context())
 		defer f.close()

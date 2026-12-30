@@ -37,15 +37,15 @@ func TestDiscoveryOnRealSockets(t *testing.T) {
 	waitFound(t, findCtx, b, idA.DeviceID())
 
 	// B accepts the session that A opens to the address that B announced.
-	accepted := make(chan acceptResult, 1)
+	accepted := make(chan localAcceptResult, 1)
 	go func() {
 		conn, err := lnB.Accept()
 		if err != nil {
-			accepted <- acceptResult{err: err}
+			accepted <- localAcceptResult{err: err}
 			return
 		}
 		sess, err := Accept(ctx, conn, idB, []DeviceID{idA.DeviceID()})
-		accepted <- acceptResult{sess: sess, err: err}
+		accepted <- localAcceptResult{sess: sess, err: err}
 	}()
 
 	sess, err := a.Open(ctx, idB.DeviceID())
@@ -54,7 +54,7 @@ func TestDiscoveryOnRealSockets(t *testing.T) {
 	}
 	defer func() { _ = sess.Close() }()
 
-	var res acceptResult
+	var res localAcceptResult
 	select {
 	case res = <-accepted:
 	case <-ctx.Done():
