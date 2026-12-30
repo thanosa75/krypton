@@ -23,6 +23,11 @@ const (
 	MaxDataLength = 65536
 	// proofLength is the exact payload of a PROOF: the key number (4 bytes) and the MAC (32 bytes) (Table 2).
 	proofLength = 36
+	// clockRequestLength is the exact payload of a CLOCK_REQUEST: the echo (8 bytes) (Table 2, P-65).
+	clockRequestLength = 8
+	// clockResponseLength is the exact payload of a CLOCK_RESPONSE: the echo (8 bytes) and the own
+	// time in milliseconds (8 bytes, big-endian) (Table 2, P-65, P-67).
+	clockResponseLength = 16
 )
 
 // frameType is the type byte of a frame (Table 2).
@@ -41,29 +46,64 @@ const (
 	frameData frameType = 0x05
 	// frameRemovalNotice is REMOVAL_NOTICE. Its payload is 1 to MaxDataLength bytes.
 	frameRemovalNotice frameType = 0x10
-	// frameListFirst and frameListLast bound the types 0x11 to 0x16 of PEER_GROUPS_SPEC.md (G-48).
-	// Their exact limits come with KR-031; here they accept 0 to MaxDataLength bytes.
-	frameListFirst frameType = 0x11
-	frameListLast  frameType = 0x16
+	// frameListState is LIST_STATE (G-48). Its payload is exactly 112 bytes.
+	frameListState frameType = 0x11
+	// frameListPart is LIST_PART (G-48). Its payload is 10 to 65,009 bytes: 9 bytes of header and
+	// 1 to 65,000 bytes of the object.
+	frameListPart frameType = 0x12
+	// frameListDone is LIST_DONE (G-48). Its payload is empty.
+	frameListDone frameType = 0x13
+	// frameConfirm is CONFIRM (G-48). Its payload is exactly 3,450 bytes, the signed confirmation.
+	frameConfirm frameType = 0x14
+	// frameHandoverOffer is HANDOVER_OFFER (G-48). Its payload is exactly 64 bytes.
+	frameHandoverOffer frameType = 0x15
+	// frameHandoverAccept is HANDOVER_ACCEPT (G-48). Its payload is exactly 5,358 bytes.
+	frameHandoverAccept frameType = 0x16
+)
+
+const (
+	// listStateLength is the exact payload of LIST_STATE: recovery number, serial, link digest,
+	// base version, base digest and list digest (G-48).
+	listStateLength = 112
+	// listPartHeadLength is the part header of LIST_PART: kind (1 byte), total (4 bytes) and offset (4 bytes).
+	listPartHeadLength = 9
+	// listPartMinLength and listPartMaxLength bound the payload of LIST_PART: the header and 1 to 65,000 bytes.
+	listPartMinLength = listPartHeadLength + 1
+	listPartMaxLength = listPartHeadLength + 65000
+	// handoverOfferLength is the exact payload of HANDOVER_OFFER.
+	handoverOfferLength = 64
+	// handoverAcceptLength is the exact payload of HANDOVER_ACCEPT.
+	handoverAcceptLength = 5358
 )
 
 // limits returns the minimum and the maximum payload length of a type, and whether
 // the type is known (Table 2). Types 0x17 to 0x1f are reserved, so they are unknown.
 // It is the only place with the limits of the types.
 func limits(t frameType) (minimum, maximum uint32, known bool) {
-	switch {
-	case t == frameProof:
+	switch t {
+	case frameProof:
 		return proofLength, proofLength, true
-	case t == frameClockRequest:
-		return 8, 8, true
-	case t == frameClockResponse:
-		return 16, 16, true
-	case t == frameRefuse:
+	case frameClockRequest:
+		return clockRequestLength, clockRequestLength, true
+	case frameClockResponse:
+		return clockResponseLength, clockResponseLength, true
+	case frameRefuse:
 		return 2, 2, true
-	case t == frameData, t == frameRemovalNotice:
+	case frameData, frameRemovalNotice:
 		return 1, MaxDataLength, true
-	case t >= frameListFirst && t <= frameListLast:
-		return 0, MaxDataLength, true
+	// The list types of G-48. Each has its own exact length, except LIST_PART, which has a range.
+	case frameListState:
+		return listStateLength, listStateLength, true
+	case frameListPart:
+		return listPartMinLength, listPartMaxLength, true
+	case frameListDone:
+		return 0, 0, true
+	case frameConfirm:
+		return signedConfirmationLength, signedConfirmationLength, true
+	case frameHandoverOffer:
+		return handoverOfferLength, handoverOfferLength, true
+	case frameHandoverAccept:
+		return handoverAcceptLength, handoverAcceptLength, true
 	}
 	return 0, 0, false
 }

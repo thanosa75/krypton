@@ -175,6 +175,91 @@ func TestReadFrameDataLengths(t *testing.T) {
 	}
 }
 
+// TestListFrameLimits pins the exact payload length of each list type of G-48 (KR-031): the length one
+// byte short of the limit, the limit, and one byte over. LIST_PART has a range, so its bounds are tested.
+func TestListFrameLimits(t *testing.T) {
+	tests := []struct {
+		kind   frameType
+		length uint32
+		want   Code
+	}{
+		{kind: frameListState, length: 111, want: CodeMalformedMessage},
+		{kind: frameListState, length: 112},
+		{kind: frameListState, length: 113, want: CodeMessageTooLong},
+		{kind: frameListPart, length: 9, want: CodeMalformedMessage},
+		{kind: frameListPart, length: 10},
+		{kind: frameListPart, length: 65009},
+		{kind: frameListPart, length: 65010, want: CodeMessageTooLong},
+		{kind: frameListDone, length: 0},
+		{kind: frameListDone, length: 1, want: CodeMessageTooLong},
+		{kind: frameConfirm, length: 3449, want: CodeMalformedMessage},
+		{kind: frameConfirm, length: 3450},
+		{kind: frameConfirm, length: 3451, want: CodeMessageTooLong},
+		{kind: frameHandoverOffer, length: 63, want: CodeMalformedMessage},
+		{kind: frameHandoverOffer, length: 64},
+		{kind: frameHandoverOffer, length: 65, want: CodeMessageTooLong},
+		{kind: frameHandoverAccept, length: 5357, want: CodeMalformedMessage},
+		{kind: frameHandoverAccept, length: 5358},
+		{kind: frameHandoverAccept, length: 5359, want: CodeMessageTooLong},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("type %#x, %d bytes", uint8(tt.kind), tt.length), func(t *testing.T) {
+			// The header is written here, so that the length is exact. The payload is read only when the length passes.
+			payload := make([]byte, tt.length)
+			_, err := readFrame(bytes.NewReader(rawFrame(frameVersion, tt.kind, tt.length, payload)), allowAll)
+			if got := codeOf(err); got != tt.want {
+				t.Errorf("code = %q, want %q (error: %v)", got, tt.want, err)
+			}
+		})
+	}
+	if minimum, maximum, known := limits(frameListPart); !known || minimum != 10 || maximum != 65009 {
+		t.Errorf("LIST_PART limits = %d to %d, want 10 to 65009", minimum, maximum)
+	}
+	if _, _, known := limits(0x17); known {
+		t.Error("type 0x17 is known, want reserved and unknown")
+	}
+}
+
+// TestListFrameVectors checks the four list frames of doc/vectors/groups.json: each frame is accepted by
+// readFrame at its exact length, and encodeFrame gives the same bytes from its payload.
+func TestListFrameVectors(t *testing.T) {
+	tests := []struct {
+		vector string
+		kind   frameType
+		length int
+	}{
+		{vector: "message-list-state", kind: frameListState, length: 112},
+		{vector: "message-list-part", kind: frameListPart, length: -1},
+		{vector: "message-list-done", kind: frameListDone, length: 0},
+		{vector: "message-confirm", kind: frameConfirm, length: 3450},
+	}
+	for _, tt := range tests {
+		t.Run(tt.vector, func(t *testing.T) {
+			full := vectorBytes(t, "groups.json", tt.vector, "")
+			if len(full) < frameHeaderLength {
+				t.Fatalf("vector has %d bytes, want a frame", len(full))
+			}
+			if full[0] != frameVersion || frameType(full[1]) != tt.kind {
+				t.Fatalf("vector starts with version %d and type %#x, want %d and %#x", full[0], full[1], frameVersion, uint8(tt.kind))
+			}
+			payload := full[frameHeaderLength:]
+			if tt.length >= 0 && len(payload) != tt.length {
+				t.Fatalf("payload has %d bytes, want %d", len(payload), tt.length)
+			}
+			if got := encodeFrame(tt.kind, payload); !bytes.Equal(got, full) {
+				t.Errorf("encodeFrame = %x, want %x", got, full)
+			}
+			f, err := readFrame(bytes.NewReader(full), allowAll)
+			if err != nil {
+				t.Fatalf("readFrame refused the vector: %v", err)
+			}
+			if !bytes.Equal(f.payload, payload) {
+				t.Error("payload differs after reading")
+			}
+		})
+	}
+}
+
 func TestEncodeFrameRoundTripsAtTheLimit(t *testing.T) {
 	payload := make([]byte, MaxDataLength)
 	for i := range payload {

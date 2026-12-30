@@ -39,6 +39,8 @@ type Settings struct {
 	RelayRate int64
 	// RelayWindow is the window over which RelayRate is measured (N-47).
 	RelayWindow time.Duration
+	// AnnounceInterval is the interval of the local announcement (N-37).
+	AnnounceInterval time.Duration
 }
 
 // DefaultSettings returns the proposed defaults of Table 13. It is the only definition of these values.
@@ -56,6 +58,7 @@ func DefaultSettings() Settings {
 		RetryReset:       1 * time.Minute,
 		RelayRate:        256 * 1024,
 		RelayWindow:      10 * time.Second,
+		AnnounceInterval: 60 * time.Second,
 	}
 }
 
@@ -76,6 +79,7 @@ func (s Settings) validate() error {
 		{"RetryMax", s.RetryMax},
 		{"RetryReset", s.RetryReset},
 		{"RelayWindow", s.RelayWindow},
+		{"AnnounceInterval", s.AnnounceInterval},
 	}
 	for _, f := range durations {
 		if f.value <= 0 {

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for owner review.** Of what is described as proposed, only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031), the network node of each group with its control server inside the app (KR-143) and the loading and refreshing of the relay list (KR-045) are implemented. |
+| Status | **Draft for owner review.** Of what is described as proposed, only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031), the exchange of the member list in each session (KR-032), the network node of each group with its control server inside the app (KR-143), the loading and refreshing of the relay list (KR-045) and local discovery on the local network (KR-048) are implemented. |
 | Version | 0.16, 2026-12-29. 0.2: multi-way sync across 6 to 20 devices. 0.3: shared group key, existing pairing code for joining, timestamps. 0.4: connections between different networks. 0.5: group setup and group signing key. 0.6: joining from any network. 0.7: walkthrough and rendered diagrams. 0.8: Wails v3.2.0. 0.9: one-time codes, chosen design and screen checklist. 0.10: several separate groups, such as Home and Office; "family" becomes "group". 0.11: app name Krypton, one master password for each group. 0.12: Mac and Windows first, iPhone and iPad later; a rule for every gap. 0.13: relays from Tailscale's public list, BSD-3-Clause licence. 0.14: user stories, approved screen design, open assumptions. 0.15: own repository, network connections through `tsnet` without a Tailscale account, shorter joining code. 0.16: Go 1.27.5, because 1.27.4 has known vulnerabilities. |
 | Audience | Project owner |
 | Base | Go 1.27.5 (the trials ran on earlier versions, named with each result); `tailscale.com` v1.106.8 (package `tsnet`); Wails v3.2.0 |
@@ -226,7 +226,7 @@ Table 4. `tsnet` starts with the relay and moves to a more direct path when one 
 
 | Path | How it is opened | Limits |
 |---|---|---|
-| Local network | Last known address, or an address found by Bonjour | Same network only |
+| Local network | Last known address, or an address found by multicast DNS (VD-59) | Same network only |
 | Direct over the internet | Both devices learn their public address by STUN, exchange it through the relay, and send UDP packets to each other at the same time (hole punching). `tsnet` can also ask a router to open a port by UPnP, NAT-PMP or PCP. | Not yet tested between real networks. Fails with some routers and mobile networks. One large study of a comparable method measured about 70% success [N1] |
 | Relay | Both devices hold an outgoing HTTPS connection to the relay | Depends on relays run by Tailscale. Works where only port 443 is open |
 

@@ -12,6 +12,7 @@ import (
 var settingNames = []string{
 	"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait",
 	"RetryFirst", "RetryMax", "RetryVariation", "RetryReset", "RelayRate", "RelayWindow",
+	"AnnounceInterval",
 }
 
 func TestDefaultSettings(t *testing.T) {
@@ -29,6 +30,7 @@ func TestDefaultSettings(t *testing.T) {
 		RetryReset:       time.Minute,
 		RelayRate:        256 * 1024,
 		RelayWindow:      10 * time.Second,
+		AnnounceInterval: 60 * time.Second,
 	}
 	if got != want {
 		t.Errorf("DefaultSettings() = %+v, want %+v", got, want)
