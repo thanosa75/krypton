@@ -9,7 +9,7 @@ package peer
 // context, net, time and slices; identity.go (signingKey, DeviceID); certificate.go
 // (certificateDER, checkCertificate); proof.go (sessionProofKey, exporterValue,
 // groupProof with payload and check); frame.go (encodeFrame, readFrame, encodeRefuse,
-// wireCode, refusalError). The caller owns the accept loop:
+// wireCode, refusalError); clock.go (compareClocks, ClockComparison, SessionOption). The caller owns the accept loop:
 // it limits how many connections it opens at once and recovers from a panic there
 // (AGENTS.md section 6). Nothing here writes to a log.
 
@@ -77,10 +77,11 @@ func (c *cutConn) Read(p []byte) (int, error) {
 
 // Session is an open encrypted session with one device of the group. Send and
 // Receive may run at the same time, and each may be called by several goroutines.
-// Outside Dial and Accept the session has no goroutine of its own: the writer of the
-// proof and the limit timer exist only during them, and both have ended when they
-// return. The ctx of Dial or Accept governs the whole life of the session. A session
-// carries DATA only after both sides have proved the group key (P-27 to P-31).
+// Outside Dial and Accept the session has no goroutine of its own: the writers of the
+// proof and of the clock stage and the limit timers exist only during them, and all have
+// ended when they return. The ctx of Dial or Accept governs the whole life of the session.
+// A session carries DATA only after both sides have proved the group key (P-27 to P-31)
+// and have exchanged their clocks (P-29).
 type Session struct {
 	tls     *tls.Conn
 	raw     net.Conn
@@ -89,10 +90,18 @@ type Session struct {
 	peer    DeviceID
 	dialler bool
 
-	// proofWait and closeWait are proofLimit and closeLimit. open sets them, and they do
-	// not change. A test sets shorter ones for a limit that needs real time.
+	// proofWait, closeWait and clockWait are proofLimit, closeLimit and clockLimit. open
+	// sets them, and they do not change. A test sets shorter ones for a limit that needs real time.
 	proofWait time.Duration
 	closeWait time.Duration
+	clockWait time.Duration
+
+	// clock gives the own time of the clock stage. open sets the system clock unless an option gives another.
+	clock Clock
+	// showsCodes is set by ShowsOneTimeCodes and changes the clock warning (P-69).
+	showsCodes bool
+	// comparison is the result of the clock stage. It is set once, before open returns.
+	comparison ClockComparison
 
 	// readMu serialises Receive.
 	readMu sync.Mutex
@@ -112,23 +121,24 @@ type Session struct {
 // the listener was checked and this device's own proof was sent. A listener that
 // refuses this device in the handshake makes Dial fail with HANDSHAKE_FAILED (P-17);
 // a listener that holds another group key gives WRONG_GROUP_KEY; a silent listener
-// gives TIMED_OUT. Stages 2 and 3 (KR-032, KR-033) do not exist yet, so DATA follows
-// stage 1 directly.
-func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID) (*Session, error) {
-	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true})
+// gives TIMED_OUT. After the proof, Dial runs the clock exchange (section 6), and it
+// returns only after that too. Stage 2 (KR-032) does not exist yet, so the clock stage
+// follows stage 1 directly. opts change the session, for example ShowsOneTimeCodes.
+func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID, opts ...SessionOption) (*Session, error) {
+	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true}, opts)
 }
 
 // Accept opens a session over conn as the TLS server (P-11). It accepts a dialler
 // whose identifier is in accepted, which holds the members and the removed devices
 // (P-15, P-16). An empty list accepts nobody. The list is copied. The rest is as for
 // Dial: Accept takes over conn, the caller must call Close or cancel ctx, and it
-// returns only after the group key proof of both sides (P-27 to P-31).
-func Accept(ctx context.Context, conn net.Conn, id *Identity, accepted []DeviceID) (*Session, error) {
+// returns only after the group key proof and the clock exchange of both sides (P-27 to P-31, section 6).
+func Accept(ctx context.Context, conn net.Conn, id *Identity, accepted []DeviceID, opts ...SessionOption) (*Session, error) {
 	allowed := make(map[DeviceID]bool, len(accepted))
 	for _, d := range accepted {
 		allowed[d] = true
 	}
-	return open(ctx, conn, id, false, allowed)
+	return open(ctx, conn, id, false, allowed, opts)
 }
 
 // Peer returns the identifier of the other device, which the handshake has checked (P-08).
@@ -188,10 +198,10 @@ func (s *Session) Close() error {
 }
 
 // open is the opening of both roles. It runs the handshake within handshakeLimit, then
-// the proof of the group key within proofLimit, and returns the session. On an error
-// it closes conn and returns an error with a code. A session that has been opened
-// has proved the group key on both sides.
-func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool) (*Session, error) {
+// the proof of the group key within proofLimit, then the clock exchange, and returns the
+// session. On an error it closes conn and returns an error with a code. A session that has
+// been opened has proved the group key on both sides and has exchanged the clocks.
+func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool, opts []SessionOption) (*Session, error) {
 	if conn == nil {
 		return nil, invalidArgument(nil, errNilConn)
 	}
@@ -224,7 +234,13 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 		return nil, handshakeError(ctx, hctx, err)
 	}
 	defer clear(exporter)
-	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit}
+	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit, clockWait: clockLimit}
+	for _, opt := range opts {
+		opt(s)
+	}
+	if s.clock == nil {
+		s.clock = systemClock{}
+	}
 	proof := &groupProof{key: key, keyNumber: id.keyNumber, exporter: exporter}
 	if dialler {
 		proof.dialler, proof.listener = id.DeviceID(), peer
@@ -232,6 +248,9 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 		proof.dialler, proof.listener = peer, id.DeviceID()
 	}
 	if err := s.prove(proof); err != nil {
+		return nil, err
+	}
+	if err := s.compareClocks(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -258,13 +277,7 @@ func (s *Session) prove(p *groupProof) error {
 	out := encodeFrame(frameProof, payload)
 	clear(payload)
 
-	expired := make(chan struct{})
-	var closer *time.Timer
-	limit := time.AfterFunc(s.proofWait, func() {
-		defer close(expired)
-		_ = s.record(&Error{Code: CodeTimedOut, Err: errNoProof})
-		closer = s.sendRefusal(CodeTimedOut)
-	})
+	limit := s.startLimit(s.proofWait, errNoProof)
 	sent := make(chan error, 1)
 	go func() {
 		_, err := s.tls.Write(out)
@@ -275,15 +288,8 @@ func (s *Session) prove(p *groupProof) error {
 	// Wait for the own PROOF before anything else. This wait is bounded: a write that
 	// does not return ends when the limit closes the connection.
 	sendErr := <-sent
-	if !limit.Stop() {
-		// The limit has passed, whatever arrived. REFUSE is on its way. Wait for the
-		// other side to close, as for every REFUSE (P-41); closer closes the connection
-		// after closeLimit.
-		<-expired
-		_, _ = io.Copy(io.Discard, s.tls)
-		closer.Stop()
-		s.release()
-		return s.ended()
+	if !limit.stop() {
+		return s.limitPassed(limit)
 	}
 	if rerr := s.arrived(f, err); rerr != nil {
 		return rerr
@@ -421,10 +427,65 @@ func proofOnly(t frameType) bool {
 	return t == frameProof
 }
 
-// dataOnly allows DATA after stage 1. A second PROOF, or any other type, is out of
-// order here (P-61). Stages 2 and 3 do not exist yet.
+// dataOnly allows DATA once the session is open. A second PROOF, a clock message, or any
+// other type, is out of order here (P-61). Stage 2 does not exist yet, and the clock
+// stage ends in open.
 func dataOnly(t frameType) bool {
 	return t == frameData
+}
+
+// stageLimit is a time limit of a stage (P-30, P-31). When it passes, it records CodeTimedOut,
+// sends REFUSE and closes the connection after closeWait (P-41). A limit that is stopped before
+// it passes does nothing.
+type stageLimit struct {
+	timer   *time.Timer
+	expired chan struct{} // closed when the limit has passed and REFUSE has been sent
+	closer  *time.Timer   // closes the connection after closeWait; set before expired is closed
+	stopped bool          // stop has been called, and inTime holds its result
+	inTime  bool          // the limit was stopped before it passed
+}
+
+// startLimit starts a limit of wait for a stage. When it passes, the session ends with
+// CodeTimedOut and cause.
+func (s *Session) startLimit(wait time.Duration, cause error) *stageLimit {
+	l := &stageLimit{expired: make(chan struct{})}
+	l.timer = time.AfterFunc(wait, func() {
+		defer close(l.expired)
+		_ = s.record(&Error{Code: CodeTimedOut, Err: cause})
+		l.closer = s.sendRefusal(CodeTimedOut)
+	})
+	return l
+}
+
+// stop stops the limit. It reports whether the limit was stopped before it passed. Later
+// calls return the same answer.
+func (l *stageLimit) stop() bool {
+	if !l.stopped {
+		l.stopped = true
+		l.inTime = l.timer.Stop()
+	}
+	return l.inTime
+}
+
+// hasPassed reports, without stopping the limit, whether it has passed.
+func (l *stageLimit) hasPassed() bool {
+	select {
+	case <-l.expired:
+		return true
+	default:
+		return false
+	}
+}
+
+// limitPassed ends the session after a limit has passed. REFUSE is on its way, so this
+// waits for the other side to close, as for every REFUSE (P-41). closer closes the
+// connection after closeWait.
+func (s *Session) limitPassed(l *stageLimit) error {
+	<-l.expired
+	_, _ = io.Copy(io.Discard, s.tls)
+	l.closer.Stop()
+	s.release()
+	return s.ended()
 }
 
 // ended returns the error that ends the session, or nil while it is open.
