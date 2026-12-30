@@ -152,6 +152,31 @@ func checkLength(field string, value []byte, want int) error {
 	return nil
 }
 
+// byteCount returns n as a 1-byte count. A value outside 0 to 255 is refused, so that the conversion never
+// truncates (gosec G115 sees the check in this function).
+func byteCount(field string, n int) (byte, error) {
+	if n < 0 || n > math.MaxUint8 {
+		return 0, invalid("%s is %d, want at most %d", field, n, math.MaxUint8)
+	}
+	return byte(n), nil
+}
+
+// uint16Count returns n as a 2-byte count. A value outside 0 to 65535 is refused.
+func uint16Count(field string, n int) (uint16, error) {
+	if n < 0 || n > math.MaxUint16 {
+		return 0, invalid("%s is %d, want at most %d", field, n, math.MaxUint16)
+	}
+	return uint16(n), nil
+}
+
+// uint32Count returns n as a 4-byte length. A value outside 0 to 2^32-1 is refused.
+func uint32Count(field string, n int) (uint32, error) {
+	if n < 0 || uint64(n) > math.MaxUint32 {
+		return 0, invalid("%s is %d, want at most %d", field, n, uint64(math.MaxUint32))
+	}
+	return uint32(n), nil
+}
+
 // objectDigest returns the SHA-256 digest of the signed message of an object: the
 // labelled body, without the signature (G-04). The group identifier is the digest of the create link.
 func objectDigest(label string, body []byte) [identifierLength]byte {
@@ -619,7 +644,11 @@ func (r recordBody) encode() ([]byte, error) {
 		}
 		out = binary.BigEndian.AppendUint16(out, slot)
 	}
-	out = append(out, byte(len(r.addresses)))
+	count, err := byteCount("device record addresses", len(r.addresses))
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, count)
 	for _, a := range r.addresses {
 		addr16 := a.Addr().As16()
 		out = append(out, addr16[:]...)

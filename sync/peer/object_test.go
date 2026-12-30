@@ -601,3 +601,29 @@ func TestListDigestVector(t *testing.T) {
 		t.Fatal("listDigest changed the order of its argument")
 	}
 }
+
+// TestCountsRefuseValuesThatDoNotFit checks the checked conversions of the encoders (gosec G115): each count
+// inside its width is written unchanged, and a count outside it is refused.
+func TestCountsRefuseValuesThatDoNotFit(t *testing.T) {
+	if b, err := byteCount("n", 255); err != nil || b != 255 {
+		t.Fatalf("byteCount(255) = %d, %v", b, err)
+	}
+	if _, err := byteCount("n", 256); err == nil {
+		t.Fatal("byteCount accepted 256")
+	}
+	if _, err := byteCount("n", -1); err == nil {
+		t.Fatal("byteCount accepted -1")
+	}
+	if u, err := uint16Count("n", 65535); err != nil || u != 65535 {
+		t.Fatalf("uint16Count(65535) = %d, %v", u, err)
+	}
+	if _, err := uint16Count("n", 65536); err == nil {
+		t.Fatal("uint16Count accepted 65536")
+	}
+	if u, err := uint32Count("n", 1<<20); err != nil || u != 1<<20 {
+		t.Fatalf("uint32Count(1<<20) = %d, %v", u, err)
+	}
+	if _, err := uint32Count("n", -1); err == nil {
+		t.Fatal("uint32Count accepted -1")
+	}
+}

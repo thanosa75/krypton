@@ -99,13 +99,18 @@ func vectorOf(t testing.TB, load func() (vectorDocument, error), name string) ve
 // input returns the named input of a vector.
 func (v vectorEntry) input(t testing.TB, name string) []byte {
 	t.Helper()
-	for _, in := range v.Inputs {
-		if in.Name == name {
-			return decodeHex(t, in.Hex)
-		}
+	return decodeHex(t, v.inputHex(t, name))
+}
+
+// inputHex returns the hex text of the named input. The test stops when there is no such input, so the
+// function never returns a constant (a constant return reads as a hardcoded nonce to gosec, G407).
+func (v vectorEntry) inputHex(t testing.TB, name string) string {
+	t.Helper()
+	i := slices.IndexFunc(v.Inputs, func(in vectorInput) bool { return in.Name == name })
+	if i < 0 {
+		t.Fatalf("vector %s has no input %s", v.Name, name)
 	}
-	t.Fatalf("vector %s has no input %s", v.Name, name)
-	return nil
+	return v.Inputs[i].Hex
 }
 
 // output returns the output of a vector.

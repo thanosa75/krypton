@@ -185,7 +185,11 @@ func writeCarrier(w io.Writer, msg []byte) error {
 	if len(msg) == 0 || len(msg) > exchangeLimit {
 		return &Error{Code: LimitExceeded, Err: fmt.Errorf("exchange message has %d bytes, the limit is %d", len(msg), exchangeLimit)}
 	}
-	out := binary.BigEndian.AppendUint32(make([]byte, 0, exchangeCarrierLength+len(msg)), uint32(len(msg)))
+	length, err := uint32Count("exchange message", len(msg))
+	if err != nil {
+		return err
+	}
+	out := binary.BigEndian.AppendUint32(make([]byte, 0, exchangeCarrierLength+len(msg)), length)
 	out = append(out, msg...)
 	if _, err := w.Write(out); err != nil {
 		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("write exchange message: %w", err)}

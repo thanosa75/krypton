@@ -180,7 +180,11 @@ func sealJoinKeys(code JoinCode, exporter [joinIdentifierLen]byte, messages [][]
 	if len(messages) == 0 || len(messages) > 1<<16-1 {
 		return nil, invalid("%d key messages, want from 1 to %d", len(messages), 1<<16-1)
 	}
-	plain := binary.BigEndian.AppendUint16(make([]byte, 0, joinCountLength+len(messages)*keyMessageSigned), uint16(len(messages)))
+	count, err := uint16Count("key message count", len(messages))
+	if err != nil {
+		return nil, err
+	}
+	plain := binary.BigEndian.AppendUint16(make([]byte, 0, joinCountLength+len(messages)*keyMessageSigned), count)
 	defer func() { clear(plain) }()
 	for _, m := range messages {
 		if err := checkLength("key message", m, keyMessageSigned); err != nil {
