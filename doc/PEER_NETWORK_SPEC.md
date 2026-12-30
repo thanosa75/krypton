@@ -453,7 +453,7 @@ Table 15. Assumptions that have not been verified. Each choice is behind the set
 | B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change | Not verified. `TestNodesConnectThroughRelay` and `TestEnginesConnect` use one region with one relay. The order of regions and the home region of another device are not tested |
 | B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 | Some connection bypasses the limit on destinations | Not confirmed. The `SystemDial` doc comment says that DERP and WireGuard do not use it, and no other public hook was found. `TestOrdinaryNetworkDestinations` (Linux amd64 only) passed, and every recorded destination was allowed. Not verified on macOS and Windows |
 | B-08 | The relays accept the app, the 256 KiB/s limit and the waits of N-46 | KR-008, deferred | The settings change. The fallback of N-50 is used | Not run. KR-008 is deferred |
-| B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes | Partly verified. `TestRelayPacketLimit`: the client and server of the library pass a packet of 65,536 bytes unchanged, and `Send` refuses one of 65,537 bytes. Only the library's own test server was used. Not verified: the public relays of Tailscale |
+| B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes | Partly verified. `TestRelayPacketLimit`: a packet of 65,536 bytes passes unchanged from one client of the library to another, through the library's own test server, and `Send` refuses one of 65,537 bytes. Not verified: the public relays of Tailscale |
 | B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version | Not verified |
 | B-11 | The owner answers Q-08, Q-20, Q-24, Q-29 and Q-36 as recorded in `doc/stories/README.md` | Owner decision | Sections 2, 4, 5, 7 and 8 change | Owner decision. Not made in KR-143 |
 
@@ -552,7 +552,8 @@ Of this document, these parts have been tested in code, in `sync/peer`:
 - the joining code (N-07 to N-09) and its validity (N-10, KR-034);
 - the tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16, KR-031);
 - the relay list of N-28 with the address rules of N-29 (KR-045);
-- a session through a relay (KR-043), in `relay_session_integration_test.go` with the build tag `integration`: `TestRelaySessionMiB`, `TestRelaySeesNoText`, `TestRelayFaults`, `TestRelayChangesEverything`, `TestRelayStranger`, `TestRelayAddresses`, `TestRelayRefusals` and `TestRelayPacketLimit`. The relay is the test relay of `relay_integration_test.go`, and the test dialler refuses every address but loopback (N-51, `loopback_test.go`). `TestNewNetworkKey` in `identity_test.go` checks the new network key of a device.
+- a session through a relay (KR-043), in `relay_session_integration_test.go` with the build tag `integration`: `TestRelaySessionMiB`, `TestRelaySeesNoText`, `TestRelayFaults`, `TestRelayChangesEverything`, `TestRelayStranger`, `TestRelayAddresses` and `TestRelayRefusals`. The relay is the test relay of `relay_integration_test.go`, and the test dialler refuses every address but loopback (N-51, `loopback_test.go`). `TestNewNetworkKey` in `identity_test.go` checks the new network key of a device;
+- the packet size of the relay (B-09): `TestRelayPacketLimit`, with two raw clients of the library and the test relay, and no node;
 
 The tests of KR-143 also check these obligations, in part:
 
@@ -562,4 +563,4 @@ The tests of KR-143 also check these obligations, in part:
 - N-41 (control server): the requests of Table 11 and the limits, in `control_test.go`, and the paths that the nodes ask for in `TestEnginesConnect`.
 - N-42 (destinations): the policy function and the `SystemDial` hook. The traced test `TestOrdinaryNetworkDestinations` covers Linux amd64 only. DERP, WireGuard and UDP are not covered (B-07).
 
-The settings of Table 13 are checked against this document by `sync/peer/settings_spec_test.go`. The integration tests named in Table 15 run real nodes. Table 15 gives the result for each assumption. Every other obligation of this document is not built or not tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
+The settings of Table 13 are checked against this document by `sync/peer/settings_spec_test.go`. The integration tests named in Table 15 run real nodes, except `TestRelayPacketLimit`, which uses two raw clients of the library against the test relay. Table 15 gives the result for each assumption. Every other obligation of this document is not built or not tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.

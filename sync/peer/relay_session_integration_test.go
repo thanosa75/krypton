@@ -236,14 +236,17 @@ func TestRelaySessionMiB(t *testing.T) {
 }
 
 // TestRelaySeesNoText checks criterion 2. The marker is sent several times in both directions
-// and arrives each time. No recorded packet holds it, and the packets of each direction, joined
-// in order, do not hold it either. A control shows that the recorder does find the marker when a
-// raw client sends it in the clear.
+// and arrives each time. The relay must carry the marker's session bytes itself: in each direction,
+// the WireGuard data packets recorded during the marker loop must hold at least 3*len(relayMarker)
+// bytes. No recorded packet holds the marker, and the packets of each direction, joined in order,
+// do not hold it either. A control shows that the recorder does find the marker when a raw client
+// sends it in the clear.
 func TestRelaySeesNoText(t *testing.T) {
 	relay := startRecordingRelay(t)
 	a, b, ida, idb, ln := startRelayPair(t, relay)
 	dialer, listener := relaySession(t, t.Context(), a, ln, b, ida, idb)
 	directions := []struct{ from, to *Session }{{dialer, listener}, {listener, dialer}}
+	before := len(relay.packets())
 	for range 3 {
 		for _, d := range directions {
 			got := within(t, async(func() transferResult { return transfer(d.from, d.to, relayMarker) }), networkLimit)
@@ -253,20 +256,28 @@ func TestRelaySeesNoText(t *testing.T) {
 
 	ka, kb := netKeyOf(ida), netKeyOf(idb)
 	packets := relay.packets()
+	during := packets[before:]
 	for _, p := range packets {
 		if bytes.Contains(p.data, relayMarker) {
 			t.Fatal("the relay recorded the marker text in one packet")
 		}
 	}
 	for _, pair := range [][2][32]byte{{ka, kb}, {kb, ka}} {
+		var sessionBytes int
+		for _, p := range during {
+			if p.src == pair[0] && p.dst == pair[1] && len(p.data) > 0 && p.data[0] == wireGuardData {
+				sessionBytes += len(p.data)
+			}
+		}
+		if sessionBytes < 3*len(relayMarker) {
+			t.Fatalf("the relay carried %d session bytes in one direction during the marker loop; want at least %d",
+				sessionBytes, 3*len(relayMarker))
+		}
 		var joined []byte
 		for _, p := range packets {
 			if p.src == pair[0] && p.dst == pair[1] {
 				joined = append(joined, p.data...)
 			}
-		}
-		if len(joined) == 0 {
-			t.Fatal("the relay recorded no packets in one direction; the check would prove nothing")
 		}
 		if bytes.Contains(joined, relayMarker) {
 			t.Fatal("the marker text appears in the packets of one direction")
