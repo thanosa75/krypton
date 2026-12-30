@@ -75,11 +75,48 @@ func simOpen(h *simHost) openLocalNetwork {
 	}
 }
 
+// discoveryGroup returns a group with the identity id, for a discovery that opens no session or only refused ones.
+// Its member list holds the admin device of the scenario (seed 0x01).
+func discoveryGroup(t *testing.T, id *Identity) *Group {
+	t.Helper()
+	_, scenario, _ := scenarioCopy(t)
+	return groupAs(t, scenario, id)
+}
+
+// pairGroups returns two devices of one group with the session part part. The first is the admin, which has added
+// the second ("Laptop 2", seed 0x31). The second holds the list from before its addition, so it does not list itself
+// until an exchange of the member list.
+func pairGroups(t *testing.T, part []byte) (admin, added *Group) {
+	t.Helper()
+	_, scenario, _ := scenarioCopy(t)
+	device := func(seed byte) *Group {
+		return groupAs(t, scenario, memberIdentityWith(t, seed, part))
+	}
+	admin, added = device(0x01), device(0x31)
+	f := fixtures(t)
+	addJoiner(t, admin, f, joiner(t, f))
+	return admin, added
+}
+
+// testDiscoveryConfig adds to cfg the group of its identity.
+func testDiscoveryConfig(t *testing.T, cfg DiscoveryConfig) DiscoveryConfig {
+	t.Helper()
+	cfg.Group = discoveryGroup(t, cfg.Identity)
+	return cfg
+}
+
 // startDiscovery starts a discovery on a simulated host with the default settings.
 func startDiscovery(t *testing.T, ctx context.Context, id *Identity, port uint16, h *simHost, p *netPolicy, older ...uint32) *Discovery {
 	t.Helper()
+	return startGroupDiscovery(t, ctx, discoveryGroup(t, id), port, h, p, older...)
+}
+
+// startGroupDiscovery is startDiscovery for the device of the group g.
+func startGroupDiscovery(t *testing.T, ctx context.Context, g *Group, port uint16, h *simHost, p *netPolicy, older ...uint32) *Discovery {
+	t.Helper()
 	d, err := newDiscovery(ctx, DiscoveryConfig{
-		Identity:        id,
+		Identity:        g.Identity(),
+		Group:           g,
 		OlderKeyNumbers: older,
 		Port:            port,
 		Settings:        DefaultSettings(),
@@ -109,12 +146,15 @@ func discoveryBubble(t *testing.T, f func(t *testing.T)) {
 }
 
 // fixture is two devices of one group on a simulated link: A at 10.0.0.1 with port 40001, B at 10.0.0.2 with
-// port 40002. Each lists the other as a member, and B serves sessions at its address.
+// port 40002. A is the admin of pairGroups and B the device it added. Each lists the other as a member, and B
+// serves sessions at its address with Group.Accept.
 type fixture struct {
 	ctx          context.Context
 	net          *simNet
 	hostA, hostB *simHost
 	idA, idB     *Identity
+	groupA       *Group
+	groupB       *Group
 	serve        *serveTable
 	a, b         *Discovery
 	accepted     chan localAcceptResult
@@ -126,10 +166,9 @@ func newFixture(t *testing.T, ctx context.Context) *fixture {
 	f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan localAcceptResult, 8)}
 	f.hostA = f.net.host("10.0.0.1")
 	f.hostB = f.net.host("10.0.0.2")
-	f.idA = identityWithKey(t, 1, part)
-	f.idB = identityWithKey(t, 1, part)
-	f.a = startDiscovery(t, ctx, f.idA, 40001, f.hostA, policyWith(f.serve))
-	f.b = startDiscovery(t, ctx, f.idB, 40002, f.hostB, policyWith(f.serve))
+	f.pair(t, part)
+	f.a = startGroupDiscovery(t, ctx, f.groupA, 40001, f.hostA, policyWith(f.serve))
+	f.b = startGroupDiscovery(t, ctx, f.groupB, 40002, f.hostB, policyWith(f.serve))
 	if err := f.a.SetDevices([]DeviceID{f.idB.DeviceID()}); err != nil {
 		t.Fatal(err)
 	}
@@ -140,10 +179,17 @@ func newFixture(t *testing.T, ctx context.Context) *fixture {
 	return f
 }
 
+// pair sets the groups and identities of the two devices.
+func (f *fixture) pair(t *testing.T, part []byte) {
+	t.Helper()
+	f.groupA, f.groupB = pairGroups(t, part)
+	f.idA, f.idB = f.groupA.Identity(), f.groupB.Identity()
+}
+
 // serveAt makes an address serve sessions as device B, and reports each result on the accepted channel.
 func (f *fixture) serveAt(addr string) {
 	f.serve.set(addr, func(conn net.Conn) {
-		sess, err := Accept(f.ctx, conn, f.idB, []DeviceID{f.idA.DeviceID()})
+		sess, err := f.groupB.Accept(f.ctx, conn)
 		f.accepted <- localAcceptResult{sess: sess, err: err}
 	})
 }
@@ -431,6 +477,7 @@ func exchangeAccepted(t *testing.T, sess *Session, accepted <-chan localAcceptRe
 // TestDiscoveryFindsAndOpensSession covers criterion 1: without a relay or a node, each device finds the other
 // within 10 seconds of the start of the second one, and a session carries a message both ways.
 func TestDiscoveryFindsAndOpensSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		lost time.Duration // time from the start of B in which every packet is lost
@@ -440,9 +487,8 @@ func TestDiscoveryFindsAndOpensSession(t *testing.T) {
 				ctx := t.Context()
 				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan localAcceptResult, 8)}
 				f.hostA, f.hostB = f.net.host("10.0.0.1"), f.net.host("10.0.0.2")
-				f.idA = identityWithKey(t, 1, testSessionPart())
-				f.idB = identityWithKey(t, 1, testSessionPart())
-				f.a = startDiscovery(t, ctx, f.idA, 40001, f.hostA, policyWith(f.serve))
+				f.pair(t, testSessionPart())
+				f.a = startGroupDiscovery(t, ctx, f.groupA, 40001, f.hostA, policyWith(f.serve))
 				defer func() { _ = f.a.Close() }()
 				if err := f.a.SetDevices([]DeviceID{f.idB.DeviceID()}); err != nil {
 					t.Fatal(err)
@@ -452,7 +498,7 @@ func TestDiscoveryFindsAndOpensSession(t *testing.T) {
 				f.hostA.mute(tc.lost > 0)
 				f.hostB.mute(tc.lost > 0)
 				start := time.Now()
-				f.b = startDiscovery(t, ctx, f.idB, 40002, f.hostB, policyWith(f.serve))
+				f.b = startGroupDiscovery(t, ctx, f.groupB, 40002, f.hostB, policyWith(f.serve))
 				defer func() { _ = f.b.Close() }()
 				if err := f.b.SetDevices([]DeviceID{f.idA.DeviceID()}); err != nil {
 					t.Fatal(err)
@@ -482,6 +528,39 @@ func TestDiscoveryFindsAndOpensSession(t *testing.T) {
 				}
 				if sess.Peer() != f.idB.DeviceID() {
 					t.Fatal("the session does not name B")
+				}
+				exchangeAccepted(t, sess, f.accepted)
+			})
+		})
+	}
+}
+
+// TestDiscoveryOpenExchangesMemberList checks that Open and OpenAddress give a session with a device that listens
+// with Group.Accept, and only after the exchange of the member list: the addition that only A holds is held by B
+// when they return.
+func TestDiscoveryOpenExchangesMemberList(t *testing.T) {
+	t.Parallel()
+	for _, typed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("typed address %t", typed), func(t *testing.T) {
+			discoveryBubble(t, func(t *testing.T) {
+				f := newFixture(t, t.Context())
+				defer f.close()
+				waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
+				if listsDevice(f.groupB.Members(), f.idB.DeviceID()) {
+					t.Fatal("B lists itself before any session")
+				}
+				var sess *Session
+				var err error
+				if typed {
+					sess, err = f.a.OpenAddress(t.Context(), f.idB.DeviceID(), netip.MustParseAddrPort("10.0.0.2:40002"))
+				} else {
+					sess, err = f.a.Open(t.Context(), f.idB.DeviceID())
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !listsDevice(f.groupB.Members(), f.idB.DeviceID()) {
+					t.Fatal("B does not hold the addition when the session is returned")
 				}
 				exchangeAccepted(t, sess, f.accepted)
 			})
@@ -662,11 +741,12 @@ func TestAnnouncementHoldsOnlySpecFields(t *testing.T) {
 }
 
 func TestDiscoveryStates(t *testing.T) {
+	t.Parallel()
 	permission := &Error{Code: CodeLocalPermission, Err: errors.New("denied")}
 	t.Run("permission refused at open, then granted", func(t *testing.T) {
 		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{openErr: permission, echo: true}
-			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
+			d, err := newDiscovery(t.Context(), testDiscoveryConfig(t, DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}), newNetPolicy(), fake.open)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -682,7 +762,7 @@ func TestDiscoveryStates(t *testing.T) {
 	t.Run("permission refused at publish", func(t *testing.T) {
 		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{publishErr: permission, echo: true}
-			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
+			d, err := newDiscovery(t.Context(), testDiscoveryConfig(t, DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}), newNetPolicy(), fake.open)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -695,7 +775,7 @@ func TestDiscoveryStates(t *testing.T) {
 	t.Run("no own announcement comes back", func(t *testing.T) {
 		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{}
-			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
+			d, err := newDiscovery(t.Context(), testDiscoveryConfig(t, DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}), newNetPolicy(), fake.open)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -723,7 +803,7 @@ func TestDiscoveryStates(t *testing.T) {
 		discoveryBubble(t, func(t *testing.T) {
 			fake := &fakeLocal{echo: true}
 			id := identityWithKey(t, 1, testSessionPart())
-			d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: id, Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
+			d, err := newDiscovery(t.Context(), testDiscoveryConfig(t, DiscoveryConfig{Identity: id, Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}), newNetPolicy(), fake.open)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -763,12 +843,11 @@ func TestDiscoveryStates(t *testing.T) {
 				ctx := t.Context()
 				f := &fixture{ctx: ctx, net: newSimNet(), serve: newServeTable(), accepted: make(chan localAcceptResult, 8)}
 				host := f.net.host("10.0.0.1")
-				f.idA = identityWithKey(t, 1, testSessionPart())
-				f.idB = identityWithKey(t, 1, testSessionPart())
+				f.pair(t, testSessionPart())
 				f.serveAt("10.0.0.2:40002")
-				other := identityWithKey(t, 1, testSessionPart())
+				other := discoveryGroup(t, identityWithKey(t, 1, testSessionPart()))
 				f.serve.set("10.0.0.7:40002", func(conn net.Conn) {
-					if sess, err := Accept(ctx, conn, other, []DeviceID{f.idA.DeviceID()}); err == nil {
+					if sess, err := other.Accept(ctx, conn); err == nil {
 						_ = sess.Close()
 					}
 				})
@@ -776,7 +855,7 @@ func TestDiscoveryStates(t *testing.T) {
 				var openErr atomic.Pointer[error]
 				fault.set(host, &openErr)
 				sim := simOpen(host)
-				a, err := newDiscovery(ctx, DiscoveryConfig{Identity: f.idA, Port: 40001, Settings: DefaultSettings()},
+				a, err := newDiscovery(ctx, DiscoveryConfig{Identity: f.idA, Group: f.groupA, Port: 40001, Settings: DefaultSettings()},
 					policyWith(f.serve), func(heard func(sighting)) (localNetwork, error) {
 						if e := openErr.Load(); e != nil {
 							return nil, *e
@@ -819,9 +898,10 @@ func TestDiscoveryStates(t *testing.T) {
 }
 
 func TestLocalNetworkIsReplaceable(t *testing.T) {
+	t.Parallel()
 	discoveryBubble(t, func(t *testing.T) {
 		fake := &fakeLocal{echo: true}
-		d, err := newDiscovery(t.Context(), DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}, newNetPolicy(), fake.open)
+		d, err := newDiscovery(t.Context(), testDiscoveryConfig(t, DiscoveryConfig{Identity: identityWithKey(t, 1, testSessionPart()), Port: 40001, Settings: DefaultSettings(), Clock: systemClock{}}), newNetPolicy(), fake.open)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -897,6 +977,7 @@ func (b *brokenAddresses) addresses() ([]netip.Addr, error) {
 // TestDiscoveryAddressFailure checks LD-12: while the own addresses cannot be read, the loop wakes at its
 // usual pace, and an address that is not heard any more still expires.
 func TestDiscoveryAddressFailure(t *testing.T) {
+	t.Parallel()
 	discoveryBubble(t, func(t *testing.T) {
 		ctx := t.Context()
 		n := newSimNet()
@@ -904,7 +985,7 @@ func TestDiscoveryAddressFailure(t *testing.T) {
 		idB := identityWithKey(t, 1, testSessionPart())
 		sim := simOpen(n.host("10.0.0.1"))
 		broken := &brokenAddresses{}
-		a, err := newDiscovery(ctx, DiscoveryConfig{Identity: idA, Port: 40001, Settings: DefaultSettings()},
+		a, err := newDiscovery(ctx, testDiscoveryConfig(t, DiscoveryConfig{Identity: idA, Port: 40001, Settings: DefaultSettings()}),
 			newNetPolicy(), func(heard func(sighting)) (localNetwork, error) {
 				var err error
 				broken.localNetwork, err = sim(heard)
@@ -1070,6 +1151,7 @@ func capturedOf(t *testing.T, n *simNet, port uint16) announcement {
 // TestFalseAnnouncement checks LD-1, LD-9 and LD-11 with announcements that no member can verify, and with
 // a replay of a genuine one.
 func TestFalseAnnouncement(t *testing.T) {
+	t.Parallel()
 	t.Run("wrong tag", func(t *testing.T) {
 		discoveryBubble(t, func(t *testing.T) {
 			ctx := t.Context()
@@ -1203,9 +1285,9 @@ func TestFalseAnnouncement(t *testing.T) {
 				f := newFixture(t, ctx)
 				defer f.close()
 				waitView(t, f.a, 10*time.Second, func(v LocalView) bool { return listed(v, f.idB.DeviceID()) })
-				attacker := identityWithKey(t, 1, tc.part)
+				attacker := discoveryGroup(t, identityWithKey(t, 1, tc.part))
 				f.serve.set("10.0.0.7:40666", func(conn net.Conn) {
-					if sess, err := Accept(ctx, conn, attacker, []DeviceID{f.idA.DeviceID()}); err == nil {
+					if sess, err := attacker.Accept(ctx, conn); err == nil {
 						_ = sess.Close()
 					}
 				})
@@ -1312,9 +1394,10 @@ func TestFalseAnnouncement(t *testing.T) {
 }
 
 func TestDiscoveryBadConfiguration(t *testing.T) {
+	t.Parallel()
 	part := testSessionPart()
 	valid := func(t *testing.T) DiscoveryConfig {
-		return DiscoveryConfig{Identity: identityWithKey(t, 2, part), Port: 40001, Settings: DefaultSettings()}
+		return testDiscoveryConfig(t, DiscoveryConfig{Identity: identityWithKey(t, 2, part), Port: 40001, Settings: DefaultSettings()})
 	}
 	tests := []struct {
 		name   string
@@ -1322,6 +1405,9 @@ func TestDiscoveryBadConfiguration(t *testing.T) {
 	}{
 		{"no identity", func(c *DiscoveryConfig) { c.Identity = nil }},
 		{"no group key", func(c *DiscoveryConfig) { c.Identity = &Identity{store: newMemoryStore()} }},
+		{"no group", func(c *DiscoveryConfig) { c.Group = nil }},
+		{"zero group", func(c *DiscoveryConfig) { c.Group = &Group{} }},
+		{"group of another identity", func(c *DiscoveryConfig) { c.Group = discoveryGroup(t, identityWithKey(t, 2, part)) }},
 		{"port 0", func(c *DiscoveryConfig) { c.Port = 0 }},
 		{"announce interval 0", func(c *DiscoveryConfig) { c.Settings.AnnounceInterval = 0 }},
 		{"older key 0", func(c *DiscoveryConfig) { c.OlderKeyNumbers = []uint32{0} }},
@@ -1478,6 +1564,7 @@ func TestDialFailure(t *testing.T) {
 }
 
 func TestDiscoveryLogsNoSecrets(t *testing.T) {
+	t.Parallel()
 	discoveryBubble(t, func(t *testing.T) {
 		var buf lockedBuffer
 		f := newFixture(t, t.Context())
@@ -1485,7 +1572,7 @@ func TestDiscoveryLogsNoSecrets(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		// The fixture logs nothing; a second discovery with the logger shows what discovery writes.
 		d, err := newDiscovery(t.Context(), DiscoveryConfig{
-			Identity: f.idA, Port: 40001, Logger: logger, Settings: DefaultSettings(), Clock: systemClock{},
+			Identity: f.idA, Group: f.groupA, Port: 40001, Logger: logger, Settings: DefaultSettings(), Clock: systemClock{},
 		}, newNetPolicy(), simOpen(f.net.host("10.0.0.5")))
 		if err != nil {
 			t.Fatal(err)

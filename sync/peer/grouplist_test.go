@@ -537,3 +537,184 @@ func encodedChanges(t testing.TB, changes ...*signedObject) []byte {
 	check(t, err)
 	return b
 }
+
+// TestApplyAndConfirmWritesOnce checks L-9 and L-4: the first call takes the addition and makes this device's
+// confirmation of the base in force in one Replace, and the repeat writes nothing and gives the same bytes.
+// The confirmation shows in the member list, and LoadGroup reads the same confirmed version back.
+func TestApplyAndConfirmWritesOnce(t *testing.T) {
+	ctx := t.Context()
+	store, g, f := scenarioWith(t)
+	laptop, err := newListDevice("Laptop 2", f.person1, 0x31)
+	check(t, err)
+	add := asObject(f.addition(t, f.admin, laptop.entry))
+	own := g.identity.DeviceID()
+
+	replaces := store.replaces
+	signed, list, refusals, err := g.applyAndConfirm(ctx, []SignedObject{add})
+	if err != nil || len(refusals) != 0 {
+		t.Fatalf("applyAndConfirm: error %v, refusals %v", err, refusals)
+	}
+	if store.replaces != replaces+1 {
+		t.Fatalf("%d Replace calls, want 1", store.replaces-replaces)
+	}
+	if got := deviceIn(t, &list, own).ConfirmedVersion; got != 1 {
+		t.Fatalf("own device shows confirmed version %d, want 1", got)
+	}
+	deviceIn(t, &list, laptop.entry.id)
+
+	replaces = store.replaces
+	again, list2, _, err := g.applyAndConfirm(ctx, []SignedObject{add})
+	if err != nil {
+		t.Fatalf("repeated applyAndConfirm: %v", err)
+	}
+	if store.replaces != replaces {
+		t.Fatalf("a repeated call called Replace %d more times", store.replaces-replaces)
+	}
+	if !bytes.Equal(signed, again) {
+		t.Fatal("a repeated call gave other confirmation bytes")
+	}
+	if !reflect.DeepEqual(list, list2) {
+		t.Fatal("a repeated call gave another member list")
+	}
+
+	loaded, err := LoadGroup(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deviceIn(t, loaded.Members(), own).ConfirmedVersion; got != 1 {
+		t.Fatalf("after LoadGroup the own device shows confirmed version %d, want 1", got)
+	}
+}
+
+// TestApplyAndConfirmStoreFailureKeepsList checks L-9 and L-5: when the Replace fails, applyAndConfirm returns
+// CodeStoreFailed, and neither the store nor the list in memory changes.
+func TestApplyAndConfirmStoreFailureKeepsList(t *testing.T) {
+	ctx := t.Context()
+	store, g, f := scenarioWith(t)
+	laptop, err := newListDevice("Laptop 2", f.person1, 0x31)
+	check(t, err)
+	before := groupSnapshot(store)
+	members := g.Members()
+
+	store.replErr = errors.New("disk full")
+	_, _, _, err = g.applyAndConfirm(ctx, []SignedObject{asObject(f.addition(t, f.admin, laptop.entry))})
+	if codeOf(err) != CodeStoreFailed {
+		t.Fatalf("error %v, want %s", err, CodeStoreFailed)
+	}
+	if !sameSnapshot(before, groupSnapshot(store)) {
+		t.Fatal("the store changed although the Replace failed")
+	}
+	if !reflect.DeepEqual(g.Members(), members) {
+		t.Fatal("the member list changed although the Replace failed")
+	}
+}
+
+// TestApplyAndConfirmKeysMissingConfirmsOldBase checks L-3 and L-9: a base with another key number is not taken,
+// and the returned error is KEYS_MISSING, but the confirmation names the base still in force.
+func TestApplyAndConfirmKeysMissingConfirmsOldBase(t *testing.T) {
+	f := fixtures(t)
+	_, g, _ := scenarioWith(t)
+	own := g.identity.DeviceID()
+	base := f.sealBase(t, f.baseOf(2, 2, f.admin.entry, f.phone.entry)).raw
+	baseBefore := g.SignedBase()
+
+	_, list, _, err := g.applyAndConfirm(t.Context(), []SignedObject{{Kind: ObjectBase, Bytes: base}})
+	if codeOf(err) != KeysMissing {
+		t.Fatalf("error %v, want %s", err, KeysMissing)
+	}
+	if !bytes.Equal(g.SignedBase(), baseBefore) {
+		t.Fatal("the base in force changed")
+	}
+	if got := deviceIn(t, &list, own).ConfirmedVersion; got != 1 {
+		t.Fatalf("own device shows confirmed version %d, want the base in force (1)", got)
+	}
+}
+
+// TestApplyAndConfirmNeedsIdentity checks that applyAndConfirm refuses a Group without an identity, and a
+// Group that is nil, before it reads any object.
+func TestApplyAndConfirmNeedsIdentity(t *testing.T) {
+	_, g, _ := scenarioWith(t)
+	noIdentity := &Group{store: g.store, id: g.id, list: g.list}
+	if _, _, _, err := noIdentity.applyAndConfirm(t.Context(), nil); codeOf(err) != CodeInvalidArgument {
+		t.Fatalf("error %v, want %s", err, CodeInvalidArgument)
+	}
+	var nilGroup *Group
+	if _, _, _, err := nilGroup.applyAndConfirm(t.Context(), nil); err == nil {
+		t.Fatal("a nil Group gave no error")
+	}
+}
+
+// TestApplyRefusesRecordOfOtherSigner checks M-14 and the signature rule of section 3.5: a device record that
+// names the admin but is signed with the transport key of the phone is refused with BAD_SIGNATURE, and the
+// list is unchanged.
+func TestApplyRefusesRecordOfOtherSigner(t *testing.T) {
+	store, g, f := scenarioWith(t)
+	body, err := encodeRecord(f.admin.entry.id, 1, 1, richNetworkKey(), pattern(0x93, networkKeyLength), []uint16{1}, richAddresses(t))
+	check(t, err)
+	forged, err := seal(ObjectDeviceRecord, f.phone.transport, body)
+	check(t, err)
+	before := groupSnapshot(store)
+	members := g.Members()
+
+	if _, err := g.Apply(t.Context(), []SignedObject{asObject(forged)}); codeOf(err) != BadSignature {
+		t.Fatalf("error %v, want %s", err, BadSignature)
+	}
+	if !sameSnapshot(before, groupSnapshot(store)) || !reflect.DeepEqual(g.Members(), members) {
+		t.Fatal("a refused record changed the store or the list")
+	}
+}
+
+// TestApplyRefusesUpdateOfOtherSigner checks the same rule for an update: an update that names the admin but
+// is signed with the transport key of the phone is refused with BAD_SIGNATURE, and nothing is written.
+func TestApplyRefusesUpdateOfOtherSigner(t *testing.T) {
+	store, g, f := scenarioWith(t)
+	body, err := encodeUpdate(f.group, f.admin.entry.id, 1, richNetworkKey(), 1, "contact")
+	check(t, err)
+	forged, err := seal(ObjectUpdate, f.phone.transport, body)
+	check(t, err)
+	before := groupSnapshot(store)
+	members := g.Members()
+
+	if _, err := g.Apply(t.Context(), []SignedObject{asObject(forged)}); codeOf(err) != BadSignature {
+		t.Fatalf("error %v, want %s", err, BadSignature)
+	}
+	if !sameSnapshot(before, groupSnapshot(store)) || !reflect.DeepEqual(g.Members(), members) {
+		t.Fatal("a refused update changed the store or the list")
+	}
+}
+
+// stateInForce returns the state in force of g, read under the mutex of its list.
+func stateInForce(g *Group) *listState {
+	g.list.mu.Lock()
+	defer g.list.mu.Unlock()
+	return g.list.state
+}
+
+// TestListStateDigest checks L-10: the list digest of the state in force covers the link, the base
+// and the kept changes, but not a device record (the list of G-48 holds none), and it changes with a
+// confirmation.
+func TestListStateDigest(t *testing.T) {
+	_, g, f := scenarioWith(t)
+	first := stateInForce(g)
+	if first.base == nil {
+		t.Fatal("the scenario group has no base")
+	}
+	if head := first.base.base.head; head.version != 1 || head.keyNumber != 1 {
+		t.Fatalf("base has version %d and key number %d, want 1 and 1", head.version, head.keyNumber)
+	}
+	firstDigest := first.digest()
+	if firstDigest != listDigest([][identifierLength]byte{first.linkDigest, first.base.digest}) {
+		t.Fatal("the digest of a list with only a link and a base is not listDigest of those two")
+	}
+
+	mustApply(t, g, asObject(f.record(t, f.admin, 1, 1, richNetworkKey(), []uint16{1}, richAddresses(t))))
+	if stateInForce(g).digest() != firstDigest {
+		t.Fatal("a device record changed the list digest")
+	}
+
+	_, _, _, err := g.applyAndConfirm(t.Context(), nil)
+	check(t, err)
+	if stateInForce(g).digest() == firstDigest {
+		t.Fatal("a confirmation did not change the list digest")
+	}
+}

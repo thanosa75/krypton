@@ -2,13 +2,15 @@ package peer
 
 // Discovery finds the other devices of the group on the local network (N-36 to N-39) and opens sessions with them.
 //
-// Inputs: a DiscoveryConfig (identity, older group key numbers, announced TCP port, logger, settings, clock);
+// Inputs: a DiscoveryConfig (identity, group of that identity, older group key numbers, announced TCP port,
+// logger, settings, clock);
 // the destination policy and the opener of the local network, which NewDiscovery takes from systemLocalNetwork
 // and tests replace; the member list of SetDevices; the sightings of the local network; and the addresses,
 // identifiers and sessions of Open and OpenAddress. Outputs: LocalView with a channel that closes at its next
-// change; sessions of Dial; errors with codes of error.go. Calls: localNetwork (mdns.go, mdnssocket.go),
-// foundDevice (localdevices.go), newDeviceAnnouncement and localDeviceTag (announcement.go), readItem and nameOf
-// (store.go, identity.go), Dial (session.go) and netPolicy (netpolicy.go). Logs: state changes only, by name.
+// change; sessions of Group.Dial, after the exchange of the member list; errors with codes of error.go. Calls:
+// localNetwork (mdns.go, mdnssocket.go), foundDevice (localdevices.go), newDeviceAnnouncement and localDeviceTag
+// (announcement.go), readItem and nameOf (store.go, identity.go), Group.Dial (listexchange.go), Group.usable and
+// Group.Identity (group.go) and netPolicy (netpolicy.go). Logs: state changes only, by name.
 // Nothing here logs or prints an identifier, tag, salt, address or session part.
 //
 // Obligations, each pinned by a test:
@@ -116,11 +118,13 @@ type LocalView struct {
 }
 
 // DiscoveryConfig holds what NewDiscovery needs. Identity holds the own group key number, which must be above 0.
+// Group is the group of the same device; Open and OpenAddress open their sessions through it.
 // OlderKeyNumbers are the older group keys whose session parts also verify announcements; each must be
 // above 0 and below the own number. Port is the TCP port that the device accepts sessions on. A nil Logger
 // discards, and a nil Clock is the clock of the computer.
 type DiscoveryConfig struct {
 	Identity        *Identity
+	Group           *Group
 	OlderKeyNumbers []uint32
 	Port            uint16
 	Logger          *slog.Logger
@@ -209,6 +213,12 @@ func (cfg DiscoveryConfig) check() error {
 	own := cfg.Identity.keyNumber
 	if own == 0 {
 		return &Error{Code: CodeInvalidArgument, Err: errNoGroupKey}
+	}
+	if cfg.Group.usable() != nil || cfg.Group.Identity() == nil {
+		return &Error{Code: CodeInvalidArgument, Err: errGroupNotCreated}
+	}
+	if cfg.Group.Identity().DeviceID() != cfg.Identity.DeviceID() {
+		return &Error{Code: CodeInvalidArgument, Err: errors.New("the group belongs to another identity")}
 	}
 	if cfg.Port == 0 {
 		return &Error{Code: CodeInvalidArgument, Err: errors.New("announced port is 0")}
@@ -321,8 +331,9 @@ func (d *Discovery) OpenAddress(ctx context.Context, id DeviceID, addr netip.Add
 	return d.dialDevice(ctx, id, addr)
 }
 
-// dialDevice opens a TCP connection to the address under the local dial policy, then runs Dial with the identity.
-// Dial closes the connection on every error, so this function does not. The state is read for dialFailure.
+// dialDevice opens a TCP connection to the address under the local dial policy, then opens a session through
+// the group with Group.Dial, which exchanges the member lists before it returns. Group.Dial closes the
+// connection on every error, so this function does not. The state is read for dialFailure.
 func (d *Discovery) dialDevice(ctx context.Context, id DeviceID, addr netip.AddrPort) (*Session, error) {
 	dctx, cancel := context.WithTimeout(ctx, localDialLimit)
 	conn, err := d.policy.dial(dctx, purposeLocal, "tcp", addr.String())
@@ -330,7 +341,7 @@ func (d *Discovery) dialDevice(ctx context.Context, id DeviceID, addr netip.Addr
 	if err != nil {
 		return nil, dialFailure(runtime.GOOS, err, d.localState())
 	}
-	sess, err := Dial(ctx, conn, d.cfg.Identity, id)
+	sess, err := d.cfg.Group.Dial(ctx, conn, id)
 	if err != nil {
 		return nil, dialFailure(runtime.GOOS, err, d.localState())
 	}

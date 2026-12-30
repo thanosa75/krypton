@@ -35,6 +35,8 @@ const (
 	proofLimit = 10 * time.Second
 	// closeLimit is how long a side that has sent REFUSE waits for the other side to close (P-41).
 	closeLimit = 2 * time.Second
+	// listSilence is the time that stages 2 and 3 may wait without a complete frame from the other side (P-30).
+	listSilence = 60 * time.Second
 	// alpn is the application protocol of a session (P-12).
 	alpn = "krypton-peer"
 )
@@ -79,12 +81,12 @@ func (c *cutConn) Read(p []byte) (int, error) {
 
 // Session is an open encrypted session with one device of the group. Send and
 // Receive may run at the same time, and each may be called by several goroutines.
-// Outside Dial and Accept the session has no goroutine of its own: the writers of the
-// proof and of the clock stage and the limit timers exist only during them, and all have
-// ended when they return. The ctx of Dial or Accept governs the whole life of the session.
-// A session carries DATA only after both sides have proved the group key (P-27 to P-31)
-// and have exchanged their clocks (P-29). The clock stage (stage 3) follows stage 1
-// directly, because stage 2 (member list, KR-032) does not exist yet and will go between them.
+// Outside the opening calls (Group.Dial and Group.Accept) the session has no goroutine of its
+// own: the writers of the proof, of the member list and of the clock stage and the limit timers
+// exist only during them, and all have ended when they return. The ctx of the opening call
+// governs the whole life of the session. A session of a group carries DATA only after both
+// sides have proved the group key (stage 1, P-27 to P-31), exchanged their member lists
+// (stage 2, listexchange.go) and exchanged their clocks (stage 3, P-29, clock.go).
 type Session struct {
 	tls     *tls.Conn
 	raw     net.Conn
@@ -97,6 +99,9 @@ type Session struct {
 	// sets them, and they do not change. A test sets shorter ones for a limit that needs real time.
 	proofWait time.Duration
 	closeWait time.Duration
+	// listWait is listSilence. open sets it, and it does not change. A test sets a shorter
+	// one only through a synctest bubble, where the time is simulated.
+	listWait  time.Duration
 	clockWait time.Duration
 
 	// clock gives the own time of the clock stage. open sets the system clock unless an option gives another.
@@ -116,37 +121,29 @@ type Session struct {
 	valid  bool  // a valid frame has arrived from the other device
 }
 
-// Dial opens a session over conn with the device that expected names, as the TLS
-// client (P-11). Dial takes over conn and closes it on every error. The caller must
-// call Close or cancel ctx. ctx governs the whole life of the session, not only the
-// handshake: when it ends, conn is closed at once. After the handshake, Dial runs the
-// proof of the group key (P-27 to P-31). It returns a session only after the proof of
-// the listener was checked and this device's own proof was sent. A listener that
-// refuses this device in the handshake makes Dial fail with HANDSHAKE_FAILED (P-17);
-// a listener that holds another group key gives WRONG_GROUP_KEY; a silent listener
-// gives TIMED_OUT. After the proof, Dial runs the clock exchange (section 6), and it
-// returns only after that too. Stage 2 (KR-032) does not exist yet, so the clock stage
-// follows stage 1 directly. DATA is possible only after the clock response has arrived
-// and the request of the other side has been answered (P-29). opts change the session,
-// for example ShowsOneTimeCodes.
-func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID, opts ...SessionOption) (*Session, error) {
-	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true}, opts)
+// dialSession opens a session over conn with the device that expected names, as the TLS
+// client (P-11), without stage 2: it runs the proof of the group key (stage 1) and then
+// the clock exchange (stage 3). Group.Dial runs the same stages with the exchange of the
+// member list between them, and is what callers outside this package use. dialSession
+// takes over conn and closes it on every error. The caller must call Close or cancel ctx.
+// ctx governs the whole life of the session, not only the handshake: when it ends, conn is
+// closed at once. A listener that refuses this device in the handshake makes it fail with
+// HANDSHAKE_FAILED (P-17); a listener that holds another group key gives WRONG_GROUP_KEY;
+// a silent listener gives TIMED_OUT. opts change the session, for example ShowsOneTimeCodes.
+func dialSession(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID, opts ...SessionOption) (*Session, error) {
+	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true}, opts, nil)
 }
 
-// Accept opens a session over conn as the TLS server (P-11). It accepts a dialler
-// whose identifier is in accepted, which holds the members and the removed devices
-// (P-15, P-16). An empty list accepts nobody. The list is copied. The rest is as for
-// Dial: Accept takes over conn, the caller must call Close or cancel ctx, and it
-// returns only after the group key proof and the clock exchange of both sides (P-27 to P-31,
-// section 6). The clock stage follows stage 1 directly, as in Dial (KR-032 adds stage 2
-// between them), and DATA is possible only after the clock response has arrived and the
-// request of the other side has been answered (P-29). opts are as for Dial.
-func Accept(ctx context.Context, conn net.Conn, id *Identity, accepted []DeviceID, opts ...SessionOption) (*Session, error) {
+// acceptSession opens a session over conn as the TLS server (P-11), without stage 2. It
+// accepts a dialler whose identifier is in accepted, which holds the members and the
+// removed devices (P-15, P-16). An empty list accepts nobody. The list is copied. The
+// rest is as for dialSession.
+func acceptSession(ctx context.Context, conn net.Conn, id *Identity, accepted []DeviceID, opts ...SessionOption) (*Session, error) {
 	allowed := make(map[DeviceID]bool, len(accepted))
 	for _, d := range accepted {
 		allowed[d] = true
 	}
-	return open(ctx, conn, id, false, allowed, opts)
+	return open(ctx, conn, id, false, allowed, opts, nil)
 }
 
 // Peer returns the identifier of the other device, which the handshake has checked (P-08).
@@ -176,8 +173,8 @@ func (s *Session) Send(data []byte) error {
 // of the other side ends the session with its reason (ErrRefused), and this side
 // sends nothing back (P-74).
 //
-// Receive is called only after open has completed stage 1 and stage 3 (the clock
-// exchange, P-29). From then on DATA is the only type that is accepted here.
+// Receive is called only after open has completed the stages, the last of which is the
+// clock exchange (P-29). From then on DATA is the only type that is accepted here.
 func (s *Session) Receive() ([]byte, error) {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
@@ -206,11 +203,11 @@ func (s *Session) Close() error {
 }
 
 // open is the opening of both roles. It runs the handshake within handshakeLimit, then
-// stage 1, the proof of the group key, within proofLimit, then stage 3, the clock exchange
-// (clock.go), and returns the session. Stage 2 (KR-032) will run between the two. On an
-// error it closes conn and returns an error with a code. A session that has been opened has
-// proved the group key on both sides and has exchanged the clocks.
-func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool, opts []SessionOption) (*Session, error) {
+// stage 1, the proof of the group key, within proofLimit, then stage 2, which is exchange,
+// then stage 3, the clock exchange (clock.go), and returns the session. A nil exchange
+// skips stage 2 (dialSession and acceptSession). exchange ends the session itself when it
+// fails. On an error open closes conn and returns an error with a code.
+func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool, opts []SessionOption, exchange func(*Session) error) (*Session, error) {
 	if conn == nil {
 		return nil, invalidArgument(nil, errNilConn)
 	}
@@ -243,7 +240,7 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 		return nil, handshakeError(ctx, hctx, err)
 	}
 	defer clear(exporter)
-	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit, clockWait: clockLimit, clock: systemClock{}}
+	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit, listWait: listSilence, clockWait: clockLimit, clock: systemClock{}}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -257,6 +254,11 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 	}
 	if err := s.prove(proof); err != nil {
 		return nil, err
+	}
+	if exchange != nil {
+		if err := exchange(s); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.compareClocks(); err != nil {
 		return nil, err
@@ -435,10 +437,10 @@ func proofOnly(t frameType) bool {
 	return t == frameProof
 }
 
-// dataOnly allows DATA once the session is open. A second PROOF, a clock message, or any
-// other type, is out of order here (P-61). DATA is possible only after the clock response
-// has arrived and the request of the other side has been answered (P-29), so the clock
-// stage, which ends in open, comes before it. Stage 2 (KR-032) does not exist yet.
+// dataOnly allows DATA once the session is open. A second PROOF, a list message, a clock message,
+// or any other type, is out of order here (P-61). DATA is possible only after the clock response
+// has arrived and the request of the other side has been answered (P-29), so the clock stage,
+// which ends in open, comes before it.
 func dataOnly(t frameType) bool {
 	return t == frameData
 }
