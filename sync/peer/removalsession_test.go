@@ -5,7 +5,7 @@ package peer
 // the tablet and a second tablet of a second person), the raw device of listexchange_test.go (startRaw, rawDevice), the
 // notice helpers of memberlist_test.go (noticeBody, sealNotice), and the helpers of session_test.go (async, within,
 // checkCode, networkLimit). Outputs: pass or fail of each test. Calls: Dial, Accept, RemoveDevice, RemovePerson,
-// RemovalUnconfirmed, Send, Receive, Close, Members, viewOfList, removalOf and the watchers of the group. Nothing here
+// RemovalUnconfirmed, Apply, Send, Receive, Close, Members, viewOfList, removalOf and the watchers of the group. Nothing here
 // uses the network beyond memory pipes, no test sleeps, and every wait has a deadline (networkLimit).
 //
 // Criteria of KR-038 (the numbers of its "Accepted when" list), and the test that pins each:
@@ -16,11 +16,10 @@ package peer
 //      (sessions that are already open).
 //   3  an uninformed device accepts the removed device, and refuses it after it has met an informed one:
 //      TestUninformedDeviceAcceptsThenRefuses.
-//   4  the removed device holds the newer list and meets a device that is not informed: that device applies the list and
-//      refuses the session with REFUSE 10, which is the last frame it sends. No notice is needed, since the list carries
-//      the removal (TestRemovalCarriedByRemovedDevice).
-//   5  the answer of RemovalUnconfirmed shrinks as the remaining devices confirm: TestRemovalUnconfirmedShrinks in
-//      removal_test.go, which another task owns and this file does not repeat.
+//   4  the removed device holds the newer list and its notice and meets a device that is not informed: that device
+//      applies them, sends the notice and REFUSE 10, and refuses the session (TestRemovalCarriedByRemovedDevice).
+//   5  the answer of RemovalUnconfirmed shrinks as the remaining devices connect
+//      (TestRemovalUnconfirmedShrinksThroughSessions).
 //   6  a notice signed by a member or by the removed device is refused, as a frame and in the list exchange, and a notice
 //      under another link is refused as stale (TestRemovalForgedNoticeRefused, TestRemovalStaleNoticeSendsNothing).
 //   The person with two devices of criteria 2 and 3: TestRemovePersonRefusesEachDevice.
@@ -449,61 +448,132 @@ func TestUninformedDeviceAcceptsThenRefuses(t *testing.T) {
 	checkRemovedBy(t, ds, derr, aerr, false)
 }
 
-// TestRemovalCarriedByRemovedDevice checks criterion 4 and Y-1, Y-4: the laptop holds the newer list itself, which carries
-// the removal. The extra tablet, which has not met an informed device, applies that list when the laptop meets it, and
-// refuses the session with DEVICE_REMOVED. Both the laptop as a real session and the laptop as a raw device are tried.
-// With the raw device, no list frame follows REMOVAL_NOTICE, because the writer of stage 2 is stopped first (X-11).
+// TestRemovalCarriedByRemovedDevice checks criterion 4 and Y-1: the laptop holds the newer base and its own removal
+// notice, and meets an extra tablet that has not met an informed device. The extra applies both, sends the notice and
+// REFUSE 10, and refuses the session. The laptop gets ErrRemoved, in either dial direction. With a raw laptop, the
+// notice comes directly before REFUSE, so no list frame follows it, because the writer of stage 2 is stopped first (X-11).
 func TestRemovalCarriedByRemovedDevice(t *testing.T) {
 	t.Parallel()
 	fl := newFleet(t)
 	extraA := fl.groupOf(t, 0x07)
 	extraB := fl.groupOf(t, 0x07)
+	extraC := fl.groupOf(t, 0x07)
 	check(t, fl.admin.RemoveDevice(t.Context(), fl.laptop.entry.id, 4))
-	laptopNew := fl.groupOf(t, 0x31)
-
-	// The extra tablet sends no notice here, because the laptop brings the list itself. Its REFUSE carries the code only,
-	// and ErrRemoved is not in the chain, since it comes from a signed notice alone (error.go).
-	t.Run("laptop dials", func(t *testing.T) {
-		t.Parallel()
-		ds, derr, aerr := exchangeOver(t, laptopNew, fl.extra.entry.id, extraA)
-		if ds != nil {
-			t.Fatal("a session opened with a removed device")
+	payload, removed := fl.admin.removalOf(fl.laptop.entry.id)
+	if !removed || payload == nil {
+		t.Fatal("the administrator has no removal notice for the laptop")
+	}
+	// informedLaptop returns the laptop with the newer base and the notice.
+	informedLaptop := func(t *testing.T) *Group {
+		t.Helper()
+		g := fl.groupOf(t, 0x31)
+		notice := SignedObject{Kind: ObjectRemovalNotice, Bytes: payload[:signedRemovalLength]}
+		if refusals := mustApply(t, g, notice); len(refusals) != 0 {
+			t.Fatalf("the laptop refused the notice: %v", refusals)
 		}
-		checkCode(t, derr, CodeDeviceRemoved)
-		checkCode(t, aerr, CodeDeviceRemoved)
-		if listsDevice(extraA.Members(), fl.laptop.entry.id) {
+		return g
+	}
+	applied := func(t *testing.T, g *Group) {
+		t.Helper()
+		if listsDevice(g.Members(), fl.laptop.entry.id) {
 			t.Error("the extra tablet did not apply the newer list before it refused")
 		}
+		if held, _ := g.removalOf(fl.laptop.entry.id); !bytes.Equal(held, payload) {
+			t.Error("the extra tablet does not hold the notice that the laptop brought")
+		}
+	}
+
+	t.Run("laptop dials", func(t *testing.T) {
+		laptopG := informedLaptop(t)
+		ds, derr, aerr := exchangeOver(t, laptopG, fl.extra.entry.id, extraA)
+		checkRemovedBy(t, ds, derr, aerr, true)
+		applied(t, extraA)
+	})
+
+	t.Run("laptop accepts", func(t *testing.T) {
+		laptopG := informedLaptop(t)
+		ds, derr, aerr := exchangeOver(t, extraC, fl.laptop.entry.id, laptopG)
+		checkRemovedBy(t, ds, derr, aerr, false)
+		applied(t, extraC)
 	})
 
 	t.Run("raw laptop", func(t *testing.T) {
-		t.Parallel()
-		view, ok := laptopNew.viewOfList()
+		view, ok := informedLaptop(t).viewOfList()
 		if !ok {
 			t.Fatal("the laptop has no list")
 		}
 		dconn, lconn := pipeConns()
 		r := startRaw(t, extraB, memberIdentity(t, 0x31), view, dconn, lconn)
 		sendListObject(t, r, ObjectBase, view.base)
+		notices := 0
 		for _, o := range view.held {
+			if o.Kind == ObjectRemovalNotice {
+				notices++
+			}
 			sendListObject(t, r, o.Kind, o.Bytes)
+		}
+		if notices != 1 {
+			t.Fatalf("the laptop sends %d removal notices, want 1", notices)
 		}
 		r.send(t, encodeFrame(frameListDone, nil))
 
-		// The extra answers the list with its own list, and then REFUSE with DEVICE_REMOVED. The REFUSE is the last frame.
 		frames := r.until(t, frameRefuse)
 		n := len(frames)
-		if n == 0 || frames[n-1].kind != frameRefuse {
-			t.Fatalf("the frames are %v, want REFUSE last", frameKinds(frames))
+		if n < 2 || frames[n-2].kind != frameRemovalNotice {
+			t.Fatalf("the frames are %v, want REMOVAL_NOTICE then REFUSE at the end", frameKinds(frames))
+		}
+		if slices.Contains(frameKinds(frames[:n-2]), frameRemovalNotice) {
+			t.Errorf("the frames are %v, want one REMOVAL_NOTICE", frameKinds(frames))
+		}
+		if !bytes.Equal(frames[n-2].payload, payload) {
+			t.Error("the notice is not the removal payload of the administrator")
 		}
 		if got := refusalError(frames[n-1]).Code; got != CodeDeviceRemoved {
 			t.Errorf("REFUSE %s, want %s", got, CodeDeviceRemoved)
 		}
-		checkCode(t, r.outcome(t), CodeDeviceRemoved)
-		if listsDevice(extraB.Members(), fl.laptop.entry.id) {
-			t.Error("the extra tablet still lists the laptop")
+		if f, err := readFrame(r.tc, anyFrame); err == nil {
+			t.Errorf("a frame of type %v follows the REFUSE", f.kind)
 		}
+		checkCode(t, r.outcome(t), CodeDeviceRemoved)
+		applied(t, extraB)
 	})
+}
+
+// TestRemovalUnconfirmedShrinksThroughSessions checks criterion 5: after a removal, the answer of RemovalUnconfirmed
+// on the administrator loses exactly the device that has just had a session with it, until it is empty. It is tried
+// with the administrator dialling and with the other devices dialling.
+func TestRemovalUnconfirmedShrinksThroughSessions(t *testing.T) {
+	t.Parallel()
+	for _, adminDials := range []bool{true, false} {
+		name := "the others dial"
+		if adminDials {
+			name = "the administrator dials"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fl := newFleet(t)
+			others := []struct {
+				id DeviceID
+				g  *Group
+			}{
+				{fl.phone.entry.id, fl.groupOf(t, 0x81)},
+				{fl.tablet.entry.id, fl.groupOf(t, 0x51)},
+				{fl.extra.entry.id, fl.groupOf(t, 0x07)},
+			}
+			check(t, fl.admin.RemoveDevice(t.Context(), fl.laptop.entry.id, 4))
+			waiting := []DeviceID{fl.phone.entry.id, fl.tablet.entry.id, fl.extra.entry.id}
+			wantUnconfirmed(t, fl.admin, fl.laptop.entry.id, slices.Clone(waiting)...)
+
+			for i, other := range others {
+				if adminDials {
+					openPair(t, fl.admin, other.id, other.g)
+				} else {
+					openPair(t, other.g, fl.admin.identity.DeviceID(), fl.admin)
+				}
+				wantUnconfirmed(t, fl.admin, fl.laptop.entry.id, slices.Clone(waiting[i+1:])...)
+			}
+		})
+	}
 }
 
 // frameKinds returns the types of the frames, for a message of a failed check.
