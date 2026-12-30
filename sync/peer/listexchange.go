@@ -12,8 +12,7 @@ package peer
 // bytes, context, encoding/binary, errors, fmt, slices, sync, time and net. Nothing here
 // writes to a log.
 //
-// Obligations of the exchange. The tests in listexchange_test.go name the X-n they pin in their comment. An
-// obligation marked "no test yet" is not pinned by a test of its own:
+// Obligations of the exchange. The tests in listexchange_test.go name the X-n they pin in their comment:
 //   X-1  Dial and Accept close conn on every error, including a nil or zero Group and a nil ctx.
 //        A nil conn has nothing to close.
 //   X-2  Dial refuses with CODE_INVALID_ARGUMENT, before the handshake, an expected device that is this
@@ -27,20 +26,20 @@ package peer
 //        peer receives REFUSE 7.
 //   X-6  A received link with the digest of the own link is ignored. A create link with another digest, or a
 //        link of another group, is CODE_WRONG_GROUP and closes. A handover or recovery link with another digest
-//        is not stored and ends the exchange with CODE_LIST_DIFFERS. (The handover case: no test yet.)
-//   X-7  Nothing received is stored before LIST_DONE of the other device has arrived. (no test yet)
+//        is not stored and ends the exchange with CODE_LIST_DIFFERS.
+//   X-7  Nothing received is stored before LIST_DONE of the other device has arrived.
 //   X-8  When the link digests are equal and the other device is the administrator, this device sends its own
-//        LIST_DONE only after the LIST_DONE of the other device has arrived (G-50). (no test yet)
+//        LIST_DONE only after the LIST_DONE of the other device has arrived (G-50).
 //   X-9  The objects are taken, and the own CONFIRM is made, in one applyAndConfirm call. The own CONFIRM is
 //        written after the own LIST_DONE.
 //   X-10 The CONFIRM of the other device must name this group and the other device, and it is verified with the
 //        transport key of that device. Its link digest, base digest and key number must equal the own
-//        confirmation, else CODE_LIST_DIFFERS without REFUSE (G-49). (The CODE_LIST_DIFFERS case: no test yet.)
+//        confirmation, else CODE_LIST_DIFFERS without REFUSE (G-49).
 //   X-11 After the merge, a device that the list removes gets REFUSE 10 (DEVICE_REMOVED) instead of CONFIRM. A device
-//        that the list neither lists nor removes gets no REFUSE and CODE_WRONG_DEVICE_KEY. (no test yet)
-//   X-12 Each frame received restarts a silence limit of listSilence. At its end the session sends REFUSE 8
-//        (TIMED_OUT) and closes. The own merge does not count against it. The limit is tested on its own
-//        (TestSilenceLimit); the session-level wait is not tested yet.
+//        that the list neither lists nor removes gets no REFUSE and CODE_WRONG_DEVICE_KEY.
+//   X-12 Each frame received restarts a silence limit of listSilence, and a writer that has not finished
+//        listSilence after the last frame counts as silence too. At the end of the limit the session sends
+//        REFUSE 8 (TIMED_OUT), closes and gives CODE_TIMED_OUT. The own merge does not count against it.
 //   X-13 A failure of the store or of the signing key is a local error: the connection closes and no REFUSE is sent.
 
 import (
@@ -316,7 +315,7 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	x.confirm <- signed
 	if keysErr {
 		// The CONFIRM of the base in force is sent first, then the session ends.
-		<-x.writerDone
+		x.awaitWriter()
 		return s.failWith(err)
 	}
 
@@ -325,7 +324,8 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	if err != nil {
 		return err
 	}
-	x.silence.finish()
+	// The limit does not run while this device checks and stores (X-12).
+	x.silence.disarm()
 	theirs, err := verifyConfirmation(g, s.peer, list, f.payload)
 	if err != nil {
 		return s.classify(err)
@@ -339,13 +339,27 @@ func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	}
 	if asm.linkDiffers || theirs.link != own.confirmation.link || theirs.baseDigest != own.confirmation.baseDigest ||
 		theirs.keyNumber != own.confirmation.keyNumber {
-		<-x.writerDone
+		x.awaitWriter()
 		return s.failWith(&Error{Code: CodeListDiffers, Err: errListDiffers})
 	}
 	// The own CONFIRM has been written unless the writer failed, and then the session has ended.
 	ok = true
+	x.awaitWriter()
+	if err := s.ended(); err != nil {
+		s.release()
+		return err
+	}
+	return nil
+}
+
+// awaitWriter waits until the writer has ended, within the silence limit (X-12). A peer that does
+// not read holds a write for as long as it likes, so the limit must run here: at its end the session
+// records TIMED_OUT, sends REFUSE 8 and closes the connection, which ends the write. The limit is
+// stopped for good when the writer has ended.
+func (x *listRun) awaitWriter() {
+	x.silence.arm()
 	<-x.writerDone
-	return s.ended()
+	x.silence.finish()
 }
 
 // checkStanding ends the session when the other device is removed (REFUSE 10) or is neither listed nor
@@ -711,10 +725,10 @@ func (k *silenceTimer) arm() {
 		k.timer.Stop()
 	}
 	k.timer = time.AfterFunc(k.wait, func() {
+		// fire runs under the lock, so that no limit takes effect after disarm or finish has returned.
 		k.mu.Lock()
-		current := !k.done && k.gen == gen
-		k.mu.Unlock()
-		if current {
+		defer k.mu.Unlock()
+		if !k.done && k.gen == gen {
 			k.fire()
 		}
 	})

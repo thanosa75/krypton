@@ -2,10 +2,11 @@ package peer
 
 // Inputs: the scenario group of group_test.go in a fresh memoryStore with the fixtures of
 // memberlist_test.go (admin device 0x01, person 1), a second device of the admin's person (joiner,
-// "Laptop 2", seed 0x31) with its own store, and raw parts of LIST_PART that the tests make. Outputs:
-// pass or fail of each test. Calls: Group.Dial, Group.Accept, Group.Apply, Group.Members,
-// verifyConfirmation, listAssembler, localFailure, silenceTimer, and rawConn and rawProof of
-// session_test.go. The obligations X-1 to X-13 of listexchange.go are named in the comment of each test.
+// "Laptop 2", seed 0x31) with its own store, raw parts of LIST_PART that the tests make, raw devices that
+// send frames one by one, and connections that are lost at a chosen write. Outputs: pass or fail of each
+// test. Calls: Group.Dial, Group.Accept, Group.Apply, Group.Members, loadList, verifyConfirmation,
+// listAssembler, localFailure, silenceTimer, and rawConn and rawProof of session_test.go. The obligations
+// X-1 to X-13 of listexchange.go are named in the comment of each test.
 // No test sleeps in real time: the silence limit is tested on a simulated clock (testing/synctest), and
 // waits end on a channel or a deadline.
 
@@ -15,8 +16,11 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -89,22 +93,35 @@ func joinerGroup(t *testing.T, g *Group) (*Group, *Identity) {
 }
 
 // groupAs returns the group of g as the device with identity id holds it before any addition: the create
-// link and the base of g, in a new store.
+// link and the base of g, stored in a new store and loaded with loadList, as LoadGroup does.
 func groupAs(t *testing.T, g *Group, id *Identity) *Group {
 	t.Helper()
 	so, err := parseObject(ObjectLink, g.SignedLink())
 	check(t, err)
-	state, err := firstList(g.ID(), so.body, g.SignedBase())
+	base, err := parseObject(ObjectBase, g.SignedBase())
 	check(t, err)
-	return &Group{store: newMemoryStore(), id: g.id, identity: id, link: so.link.createLink, signedLink: g.SignedLink(), list: &groupList{state: state}}
+	store := newMemoryStore()
+	check(t, replaceItems(t.Context(), store, []Item{
+		{Name: linkName, Availability: Public, value: g.SignedLink()},
+		{Name: baseName, Availability: Public, value: g.SignedBase()},
+	}))
+	state, err := loadList(t.Context(), store, g.ID(), *so.link, base)
+	check(t, err)
+	return &Group{store: store, id: g.id, identity: id, link: so.link.createLink, signedLink: g.SignedLink(), list: &groupList{state: state}}
 }
 
 // exchangeOver runs Dial of dialler with expected on one end and Accept of listener on the other, over
 // memory pipes. The sessions are closed when the test ends.
 func exchangeOver(t *testing.T, dialler *Group, expected DeviceID, listener *Group) (*Session, error, error) {
 	t.Helper()
-	ctx := t.Context()
 	dconn, lconn := pipeConns()
+	return exchangeConns(t, dialler, expected, listener, dconn, lconn)
+}
+
+// exchangeConns is exchangeOver on the two ends that the caller gives.
+func exchangeConns(t *testing.T, dialler *Group, expected DeviceID, listener *Group, dconn, lconn net.Conn) (*Session, error, error) {
+	t.Helper()
+	ctx := t.Context()
 	accepting := async(func() listOutcome {
 		s, err := listener.Accept(ctx, lconn)
 		return listOutcome{s: s, err: err}
@@ -239,7 +256,7 @@ func TestConfirmedVersionsAfterSessions(t *testing.T) {
 	}
 }
 
-// TestEqualListsExchange checks X-7 and X-9 when both lists are equal: the exchange ends with both
+// TestEqualListsExchange checks X-9 when both lists are equal: the exchange ends with both
 // sessions open and neither list changes.
 func TestEqualListsExchange(t *testing.T) {
 	_, admin, f := scenarioWith(t)
@@ -517,7 +534,7 @@ func rawListPeer(t *testing.T, listener, rawGroup *Group) (*tls.Conn, <-chan lis
 	return tc, accepting
 }
 
-// TestExchangeRecordsMessageOrder checks X-4, X-8 and X-9 with a raw device in place of the laptop: the listener sends
+// TestExchangeRecordsMessageOrder checks X-4 and X-9 with a raw device in place of the laptop: the listener sends
 // LIST_STATE, the parts of the objects that the raw device lacks, LIST_DONE and CONFIRM, in this order. The listener's
 // Accept does not return before the raw device's CONFIRM, so the CONFIRM is due only after the own LIST_DONE.
 func TestExchangeRecordsMessageOrder(t *testing.T) {
@@ -548,22 +565,13 @@ func TestExchangeRecordsMessageOrder(t *testing.T) {
 	if len(frames) == 0 || frames[0].kind != frameListState {
 		t.Fatal("the listener sent no LIST_STATE")
 	}
-	parts, done := 0, 0
-	for _, f := range frames[1 : len(frames)-1] {
-		switch f.kind {
-		case frameListPart:
-			parts++
-		case frameListDone:
-			done++
-		default:
-			t.Fatalf("frame %v between LIST_STATE and CONFIRM", f.kind)
+	if len(frames) < 4 || frames[len(frames)-2].kind != frameListDone {
+		t.Fatalf("the listener sent %d frames from LIST_STATE, want parts, then LIST_DONE, then CONFIRM", len(frames))
+	}
+	for _, f := range frames[1 : len(frames)-2] {
+		if f.kind != frameListPart {
+			t.Fatalf("frame %v between LIST_STATE and LIST_DONE", f.kind)
 		}
-	}
-	if parts == 0 || done != 1 {
-		t.Fatalf("the listener sent %d parts and %d LIST_DONE, want parts and one LIST_DONE", parts, done)
-	}
-	if frames[len(frames)-2].kind != frameListDone && frames[len(frames)-2].kind != frameListPart {
-		t.Fatal("CONFIRM does not follow LIST_DONE")
 	}
 	select {
 	case out := <-accepting:
@@ -606,10 +614,10 @@ func TestDataBeforeConfirmOutOfOrder(t *testing.T) {
 	}
 }
 
-// TestLostConnectionKeepsOldOrNewList checks X-9 and X-13 at the store: when the merge of the phone fails, its store
-// keeps the old list unchanged and the dialler gets the store error, not a REFUSE. When the store works again, the
-// next session takes the objects, and the list is the new one.
-func TestLostConnectionKeepsOldOrNewList(t *testing.T) {
+// TestStoreFailureKeepsOldList checks X-9 and X-13 at the store: when the merge of the phone fails, its store
+// keeps the old list unchanged and the dialler gets the store error. When the store works again, the next
+// session takes the objects, and the list is the new one.
+func TestStoreFailureKeepsOldList(t *testing.T) {
 	_, admin, f := scenarioWith(t)
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
@@ -675,4 +683,764 @@ func TestSilenceLimit(t *testing.T) {
 			t.Fatal("a finished limit fired")
 		}
 	})
+}
+
+// cutAt is a connection that is lost at its write number at, counted from 1: half of that write reaches
+// the other side, and then the connection is closed. A TLS frame of this size is one write.
+type cutAt struct {
+	net.Conn
+	at     int32
+	writes atomic.Int32
+	cut    atomic.Bool
+}
+
+func (c *cutAt) Write(p []byte) (int, error) {
+	if c.writes.Add(1) != c.at {
+		return c.Conn.Write(p)
+	}
+	c.cut.Store(true)
+	n, _ := c.Conn.Write(p[:len(p)/2])
+	_ = c.Close()
+	return n, io.ErrClosedPipe
+}
+
+// storedList loads the member list from the store of g, and fails the test when it does not load. It returns
+// the digests of the base and of the changes without the confirmations, and the digests of the confirmations.
+func storedList(t *testing.T, g *Group) (list, confirmations string) {
+	t.Helper()
+	store := g.store.(*memoryStore)
+	raw, err := readItemMax(t.Context(), store, baseName, maxBaseSigned)
+	check(t, err)
+	base, err := parseObject(ObjectBase, raw)
+	check(t, err)
+	so, err := parseObject(ObjectLink, g.SignedLink())
+	check(t, err)
+	state, err := loadList(t.Context(), store, g.ID(), *so.link, base)
+	if err != nil {
+		t.Fatalf("the stored list does not load: %v", err)
+	}
+	held, confirmed := []string{fmt.Sprintf("%x", base.digest)}, []string{}
+	for _, o := range state.changes {
+		line := fmt.Sprintf("%d:%x", o.kind, o.digest)
+		if o.kind == ObjectConfirmation {
+			confirmed = append(confirmed, line)
+		} else {
+			held = append(held, line)
+		}
+	}
+	slices.Sort(held)
+	slices.Sort(confirmed)
+	return strings.Join(held, " "), strings.Join(confirmed, " ")
+}
+
+// differingPair returns the administrator and the laptop, each with additions that the other lacks: the
+// administrator holds two further devices, and the laptop holds one that it signed itself.
+func differingPair(t *testing.T) (admin, laptopGroup *Group) {
+	t.Helper()
+	_, admin, f := scenarioWith(t)
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, laptop)
+	laptopGroup, _ = joinerGroup(t, admin)
+	addJoiner(t, laptopGroup, f, laptop)
+	for name, seed := range map[string]byte{"Tablet": 0x03, "Watch": 0x04} {
+		d, err := newListDevice(name, f.person1, seed)
+		check(t, err)
+		addJoiner(t, admin, f, d)
+	}
+	desk, err := newListDevice("Desk", f.person1, 0x05)
+	check(t, err)
+	mustApply(t, laptopGroup, asObject(f.addition(t, laptop, desk.entry)))
+	return admin, laptopGroup
+}
+
+// TestLostConnectionKeepsOldOrNewList checks X-7 and X-9: the connection is lost at every write of each
+// direction in turn. Afterwards each store holds the previous list or the complete new one, and it loads.
+func TestLostConnectionKeepsOldOrNewList(t *testing.T) {
+	admin, laptop := differingPair(t)
+	oldAdmin, _ := storedList(t, admin)
+	oldLaptop, _ := storedList(t, laptop)
+	if _, derr, aerr := exchangeOver(t, laptop, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
+		t.Fatalf("dial %v; accept %v", derr, aerr)
+	}
+	newAdmin, confirmedByAdmin := storedList(t, admin)
+	newLaptop, confirmedByLaptop := storedList(t, laptop)
+	if newAdmin != newLaptop || oldAdmin == newAdmin || oldLaptop == newLaptop {
+		t.Fatal("the pair does not start with two lists that end as one")
+	}
+
+	for _, fromDialler := range []bool{true, false} {
+		t.Run(roleName(fromDialler), func(t *testing.T) {
+			cuts := 0
+			for at := int32(1); ; at++ {
+				admin, laptop := differingPair(t)
+				dconn, lconn := pipeConns()
+				cut := &cutAt{at: at}
+				if fromDialler {
+					cut.Conn, dconn = dconn, cut
+				} else {
+					cut.Conn, lconn = lconn, cut
+				}
+				_, derr, aerr := exchangeConns(t, laptop, admin.identity.DeviceID(), admin, dconn, lconn)
+				if !cut.cut.Load() {
+					break
+				}
+				cuts++
+				if derr == nil && aerr == nil {
+					t.Fatalf("write %d: both sides succeeded over a lost connection", at)
+				}
+				for _, side := range []struct {
+					name                string
+					g                   *Group
+					before, after, seen string
+				}{
+					{"admin", admin, oldAdmin, newAdmin, confirmedByAdmin},
+					{"laptop", laptop, oldLaptop, newLaptop, confirmedByLaptop},
+				} {
+					list, confirmed := storedList(t, side.g)
+					if list != side.before && list != side.after {
+						t.Fatalf("write %d: the %s holds a mixture: %s", at, side.name, list)
+					}
+					for _, c := range strings.Fields(confirmed) {
+						if !strings.Contains(side.seen, c) {
+							t.Fatalf("write %d: the %s holds an unknown confirmation", at, side.name)
+						}
+					}
+				}
+			}
+			// The handshake, the proof and the frames of the list each take writes.
+			if cuts < 6 {
+				t.Fatalf("only %d writes were cut", cuts)
+			}
+		})
+	}
+}
+
+// rawDevice is a device that the test drives frame by frame, connected to the Accept of a listener.
+type rawDevice struct {
+	tc        *tls.Conn
+	accepting <-chan listOutcome
+}
+
+// startRaw connects id to the listener over the two ends, proves the group key and sends the LIST_STATE of
+// view. It reads the proof of the listener, so the next frame that it reads is the LIST_STATE.
+func startRaw(t *testing.T, listener *Group, id *Identity, view listView, dconn, lconn net.Conn) *rawDevice {
+	t.Helper()
+	ctx := t.Context()
+	accept := func() (*Session, error) { return listener.Accept(ctx, lconn) }
+	return startRawOn(t, accept, listener.identity.DeviceID(), id, view, dconn)
+}
+
+// startRawOn is startRaw with the call that the listener side makes.
+func startRawOn(t *testing.T, accept func() (*Session, error), listener DeviceID, id *Identity, view listView, dconn net.Conn) *rawDevice {
+	t.Helper()
+	ctx := t.Context()
+	r := &rawDevice{accepting: async(func() listOutcome {
+		s, err := accept()
+		return listOutcome{s: s, err: err}
+	})}
+	tc, err := rawConn(ctx, dconn, transportCertificate(t, id), false)
+	check(t, err)
+	r.tc = tc
+	t.Cleanup(func() { _ = dconn.Close() })
+	proof, err := rawProof(ctx, id, tc.ConnectionState(), true, listener)
+	check(t, err)
+	r.send(t, proof)
+	if f := r.read(t); f.kind != frameProof {
+		t.Fatalf("frame %v, want PROOF", f.kind)
+	}
+	r.send(t, encodeFrame(frameListState, encodeListState(view)))
+	return r
+}
+
+func (r *rawDevice) send(t *testing.T, raw []byte) {
+	t.Helper()
+	_, err := r.tc.Write(raw)
+	check(t, err)
+}
+
+func (r *rawDevice) read(t *testing.T) frame {
+	t.Helper()
+	f, err := readFrame(r.tc, anyFrame)
+	check(t, err)
+	return f
+}
+
+// anyFrame allows every type of frame, for the reading of a raw device.
+func anyFrame(frameType) bool { return true }
+
+// object sends one object as a single LIST_PART.
+func (r *rawDevice) object(t *testing.T, o *signedObject) {
+	t.Helper()
+	total, err := u32Length(uint64(len(o.raw)))
+	check(t, err)
+	r.send(t, encodeFrame(frameListPart, listPartPayload(o.kind, total, 0, o.raw)))
+}
+
+// until reads frames up to and including the first one of the kind, and returns them.
+func (r *rawDevice) until(t *testing.T, kind frameType) []frame {
+	t.Helper()
+	var frames []frame
+	for {
+		f := r.read(t)
+		frames = append(frames, f)
+		if f.kind == kind {
+			return frames
+		}
+		if f.kind == frameRefuse {
+			t.Fatalf("%v while waiting for frame %v", refusalError(f), kind)
+		}
+	}
+}
+
+// refused reads up to the REFUSE of the listener and checks its code. No CONFIRM comes before it.
+func (r *rawDevice) refused(t *testing.T, code Code) {
+	t.Helper()
+	for {
+		f := r.read(t)
+		switch f.kind {
+		case frameRefuse:
+			if got := refusalError(f).Code; got != code {
+				t.Fatalf("REFUSE %s, want %s", got, code)
+			}
+			_ = r.tc.Close()
+			return
+		case frameConfirm:
+			t.Fatal("CONFIRM in place of REFUSE")
+		}
+	}
+}
+
+// closedWithoutRefuse reads to the end of the connection and fails on a REFUSE.
+func (r *rawDevice) closedWithoutRefuse(t *testing.T) {
+	t.Helper()
+	for {
+		f, err := readFrame(r.tc, anyFrame)
+		if err != nil {
+			_ = r.tc.Close()
+			return
+		}
+		if f.kind == frameRefuse {
+			t.Fatalf("the listener sent %v", refusalError(f))
+		}
+	}
+}
+
+// outcome returns the error of Accept and closes a session that it returned.
+func (r *rawDevice) outcome(t *testing.T) error {
+	t.Helper()
+	out := within(t, r.accepting, networkLimit)
+	if out.s != nil {
+		_ = out.s.Close()
+	}
+	return out.err
+}
+
+// laptopSetup is the administrator that lists the laptop, and what the test needs to drive the laptop.
+type laptopSetup struct {
+	store    *memoryStore
+	admin    *Group
+	f        *listFixture
+	laptop   listDevice
+	identity *Identity
+	view     listView
+}
+
+func newLaptopSetup(t *testing.T) *laptopSetup {
+	t.Helper()
+	store, admin, f := scenarioWith(t)
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, laptop)
+	group, id := joinerGroup(t, admin)
+	addJoiner(t, group, f, laptop)
+	view, ok := group.viewOfList()
+	if !ok {
+		t.Fatal("the laptop has no list")
+	}
+	return &laptopSetup{store: store, admin: admin, f: f, laptop: laptop, identity: id, view: view}
+}
+
+// raw connects the laptop to the administrator over memory pipes, with the LIST_STATE of view.
+func (l *laptopSetup) raw(t *testing.T, view listView) *rawDevice {
+	t.Helper()
+	dconn, lconn := pipeConns()
+	return startRaw(t, l.admin, l.identity, view, dconn, lconn)
+}
+
+// confirmation returns the confirmation of the laptop for the list of its view, after change.
+func (l *laptopSetup) confirmation(t *testing.T, change func(c *confirmationBody)) []byte {
+	t.Helper()
+	c := confirmationBody{
+		group: l.view.group, device: l.laptop.entry.id, link: l.view.list.linkDigest,
+		baseVersion: l.view.list.baseVersion, baseDigest: l.view.list.baseDigest, keyNumber: l.view.list.keyNumber,
+	}
+	if change != nil {
+		change(&c)
+	}
+	signed, err := signObject(l.laptop.transport, labelSignConfirmation, encodeConfirmation(c))
+	check(t, err)
+	return signed
+}
+
+// tablet returns a further device that the administrator can add.
+func (l *laptopSetup) tablet(t *testing.T) listDevice {
+	t.Helper()
+	d, err := newListDevice("Tablet", l.f.person1, 0x03)
+	check(t, err)
+	return d
+}
+
+// TestExchangeRefusesUpdateOfOtherSigner checks that a change of a device's network key and relay region is
+// not applied when another device signed it: the laptop sends an update of the tablet with its own signature.
+func TestExchangeRefusesUpdateOfOtherSigner(t *testing.T) {
+	l := newLaptopSetup(t)
+	tablet := l.tablet(t)
+	addJoiner(t, l.admin, l.f, tablet)
+	before := deviceIn(t, l.admin.Members(), tablet.entry.id)
+
+	body, err := encodeUpdate(l.f.group, tablet.entry.id, 1, richNetworkKey(), 7, "contact")
+	check(t, err)
+	forged, err := seal(ObjectUpdate, l.laptop.transport, body)
+	check(t, err)
+
+	r := l.raw(t, l.view)
+	r.object(t, forged)
+	r.send(t, encodeFrame(frameListDone, nil))
+	// The merge has run when the listener answers with a CONFIRM or a REFUSE.
+	for f := r.read(t); f.kind != frameConfirm && f.kind != frameRefuse; f = r.read(t) {
+		continue
+	}
+	_ = r.tc.Close()
+	if err := r.outcome(t); err == nil {
+		t.Fatal("Accept succeeded without the CONFIRM of the other device")
+	}
+
+	after := deviceIn(t, l.admin.Members(), tablet.entry.id)
+	if !bytes.Equal(after.NetworkKey, before.NetworkKey) || !slices.Equal(after.RelayRegions, before.RelayRegions) {
+		t.Fatal("an update that another device signed was applied")
+	}
+}
+
+// TestExchangeAppliesUpdateOfTheDevice checks that an update that the device signed itself passes through a
+// session and is applied.
+func TestExchangeAppliesUpdateOfTheDevice(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, laptop)
+	group, _ := joinerGroup(t, admin)
+	addJoiner(t, group, f, laptop)
+	mustApply(t, group, asObject(f.update(t, laptop, 1, richNetworkKey(), 7)))
+
+	if _, derr, aerr := exchangeOver(t, group, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
+		t.Fatalf("dial %v; accept %v", derr, aerr)
+	}
+	got := deviceIn(t, admin.Members(), laptop.entry.id)
+	if !bytes.Equal(got.NetworkKey, richNetworkKey()) || !slices.Equal(got.RelayRegions, []uint16{7}) {
+		t.Fatal("the update of the laptop is not applied")
+	}
+}
+
+// TestExchangeStoresNothingBeforeListDone checks X-7: the store is unchanged while the LIST_DONE of the other
+// device has not arrived, although a complete object has.
+func TestExchangeStoresNothingBeforeListDone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLaptopSetup(t)
+		tablet := l.tablet(t)
+		before := groupSnapshot(l.store)
+		r := l.raw(t, l.view)
+		r.object(t, l.f.addition(t, l.f.admin, tablet.entry))
+		synctest.Wait()
+		if !sameSnapshot(before, groupSnapshot(l.store)) || listed(l.admin.Members(), tablet.entry.id) {
+			t.Fatal("an object was taken before LIST_DONE")
+		}
+		r.send(t, encodeFrame(frameListDone, nil))
+		r.until(t, frameConfirm)
+		if !listed(l.admin.Members(), tablet.entry.id) {
+			t.Fatal("the object is not taken after LIST_DONE")
+		}
+		_ = r.tc.Close()
+		if err := r.outcome(t); err == nil {
+			t.Fatal("Accept succeeded without the CONFIRM of the other device")
+		}
+	})
+}
+
+// TestExchangeHoldsBackListDone checks X-8 (G-50). The raw device sends no LIST_DONE at first. A listener
+// sends its own only afterwards when the raw device is the administrator and the link digests are equal. It
+// sends it at once when the links differ, when neither is the administrator, and when it is the
+// administrator itself.
+func TestExchangeHoldsBackListDone(t *testing.T) {
+	cases := []struct {
+		name string
+		peer string // the raw device: admin, phone or laptop (the listener is then the administrator)
+		link bool   // the raw device names another link
+		held bool
+	}{
+		{name: "peer is the administrator", peer: "admin", held: true},
+		{name: "links differ", peer: "admin", link: true},
+		{name: "neither is the administrator", peer: "phone"},
+		{name: "listener is the administrator", peer: "laptop"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, admin, f := scenarioWith(t)
+				laptop := joiner(t, f)
+				addJoiner(t, admin, f, laptop)
+				addJoiner(t, admin, f, personalPhone(t, f))
+				listener, id := joinerGroup(t, admin)
+				addJoiner(t, listener, f, laptop)
+				addJoiner(t, listener, f, personalPhone(t, f))
+				switch tc.peer {
+				case "admin":
+					id = admin.identity
+				case "phone":
+					id = memberIdentity(t, 0x81)
+				case "laptop":
+					listener = admin
+				}
+				view, ok := listener.viewOfList()
+				if !ok {
+					t.Fatal("no list")
+				}
+				if tc.link {
+					view.list.linkDigest = [identifierLength]byte{0x45}
+				}
+				dconn, lconn := pipeConns()
+				r := startRaw(t, listener, id, view, dconn, lconn)
+				var done atomic.Bool
+				reading := async(func() error {
+					for {
+						f, err := readFrame(r.tc, anyFrame)
+						if err != nil {
+							return err
+						}
+						if f.kind == frameListDone {
+							done.Store(true)
+						}
+					}
+				})
+				synctest.Wait()
+				if done.Load() == tc.held {
+					t.Fatalf("LIST_DONE before that of the peer: %t, want %t", done.Load(), !tc.held)
+				}
+				r.send(t, encodeFrame(frameListDone, nil))
+				synctest.Wait()
+				if !done.Load() {
+					t.Fatal("no LIST_DONE after that of the peer")
+				}
+				_ = dconn.Close()
+				if err := within(t, reading, networkLimit); err == nil {
+					t.Fatal("the reading ended without an error")
+				}
+				if err := r.outcome(t); err == nil {
+					t.Fatal("Accept succeeded over a closed connection")
+				}
+			})
+		})
+	}
+}
+
+// TestEqualListsSendNoPart checks that a listener whose list digest is that of the other device sends
+// LIST_DONE and CONFIRM without any LIST_PART.
+func TestEqualListsSendNoPart(t *testing.T) {
+	l := newLaptopSetup(t)
+	view, ok := l.admin.viewOfList()
+	if !ok {
+		t.Fatal("no list")
+	}
+	r := l.raw(t, view)
+	r.send(t, encodeFrame(frameListDone, nil))
+	for _, f := range r.until(t, frameConfirm) {
+		if f.kind == frameListPart {
+			t.Fatal("LIST_PART for equal lists")
+		}
+	}
+	r.send(t, encodeFrame(frameConfirm, l.confirmation(t, nil)))
+	if err := r.outcome(t); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+}
+
+// TestThirdExchangeWritesNothing checks X-9: the third session between the same devices writes nothing to
+// either store.
+func TestThirdExchangeWritesNothing(t *testing.T) {
+	admin, laptop := differingPair(t)
+	stores := []*memoryStore{admin.store.(*memoryStore), laptop.store.(*memoryStore)}
+	var writes [2]int
+	for session := 1; session <= 3; session++ {
+		for i, s := range stores {
+			writes[i] = s.puts + s.replaces + s.deletes
+		}
+		if _, derr, aerr := exchangeOver(t, laptop, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
+			t.Fatalf("session %d: dial %v; accept %v", session, derr, aerr)
+		}
+	}
+	for i, s := range stores {
+		if got := s.puts + s.replaces + s.deletes; got != writes[i] {
+			t.Fatalf("the third session made %d writes to store %d", got-writes[i], i)
+		}
+	}
+}
+
+// recoveryLinkObject returns a signed recovery link of the group, which the exchange does not store.
+func recoveryLinkObject(t *testing.T, f *listFixture) *signedObject {
+	t.Helper()
+	signing, receiving, err := recoveryPublicKeys(pattern(0x17, seedLength))
+	check(t, err)
+	body := []byte{objectFormat, linkKindRecovery}
+	body = append(body, f.group[:]...)
+	body = append(body, f.linkDigest[:]...)
+	body = binary.BigEndian.AppendUint32(body, 2)
+	body = binary.BigEndian.AppendUint32(body, 1)
+	body = binary.BigEndian.AppendUint32(body, 1)
+	body = append(body, f.admin.entry.id[:]...)
+	body = append(body, f.groupKey.PublicKey().Bytes()...)
+	body = append(body, signing...)
+	body = append(body, receiving...)
+	o, err := seal(ObjectLink, f.groupKey, body)
+	check(t, err)
+	return o
+}
+
+// TestExchangeListDiffers checks X-6 and X-10: a CONFIRM of another base, and a recovery link of another
+// digest, end the session with CODE_LIST_DIFFERS. No REFUSE is sent, and the received objects stay stored.
+func TestExchangeListDiffers(t *testing.T) {
+	for _, name := range []string{"confirmation of another base", "recovery link"} {
+		t.Run(name, func(t *testing.T) {
+			l := newLaptopSetup(t)
+			tablet := l.tablet(t)
+			ownLink := l.admin.SignedLink()
+			view := l.view
+			var change func(c *confirmationBody)
+			var link *signedObject
+			if name == "recovery link" {
+				view.list.linkDigest = [identifierLength]byte{0x46}
+				link = recoveryLinkObject(t, l.f)
+			} else {
+				change = func(c *confirmationBody) { c.baseDigest = [identifierLength]byte{0x47} }
+			}
+			r := l.raw(t, view)
+			if link != nil {
+				r.object(t, link)
+			}
+			r.object(t, l.f.addition(t, l.f.admin, tablet.entry))
+			r.send(t, encodeFrame(frameListDone, nil))
+			r.until(t, frameConfirm)
+			r.send(t, encodeFrame(frameConfirm, l.confirmation(t, change)))
+			r.closedWithoutRefuse(t)
+			checkCode(t, r.outcome(t), CodeListDiffers)
+			if !listed(l.admin.Members(), tablet.entry.id) {
+				t.Fatal("the received addition is not kept")
+			}
+			if !bytes.Equal(l.admin.SignedLink(), ownLink) {
+				t.Fatal("the link was changed")
+			}
+		})
+	}
+}
+
+// TestExchangeKeysMissing checks X-9 with a base of a further group key (G-23): the base in force stays,
+// its CONFIRM is sent, and the session ends with KEYS_MISSING.
+func TestExchangeKeysMissing(t *testing.T) {
+	l := newLaptopSetup(t)
+	base := l.admin.SignedBase()
+	r := l.raw(t, l.view)
+	r.object(t, l.f.sealBase(t, l.f.baseOf(2, 2, l.f.admin.entry, l.laptop.entry)))
+	r.send(t, encodeFrame(frameListDone, nil))
+	frames := r.until(t, frameConfirm)
+	so, err := parseObject(ObjectConfirmation, frames[len(frames)-1].payload)
+	check(t, err)
+	if so.confirmation.baseVersion != 1 {
+		t.Fatalf("confirmed base version %d, want 1", so.confirmation.baseVersion)
+	}
+	r.closedWithoutRefuse(t)
+	checkCode(t, r.outcome(t), KeysMissing)
+	if !bytes.Equal(l.admin.SignedBase(), base) {
+		t.Fatal("the base in force changed")
+	}
+}
+
+// TestExchangeRemovedDevice checks X-3 and X-11: a device that the merged list removes gets REFUSE 10 in
+// place of CONFIRM, and the merged list stays stored. A removed device is still accepted at the handshake,
+// so a second session tells it the same.
+func TestExchangeRemovedDevice(t *testing.T) {
+	l := newLaptopSetup(t)
+	body := l.f.baseOf(2, 1, l.f.admin.entry)
+	body.removed = []removedDevice{{id: l.laptop.entry.id, person: l.laptop.entry.person, recordSigning: l.laptop.entry.recordSigning}}
+	base := l.f.sealBase(t, body)
+
+	for session := 1; session <= 2; session++ {
+		r := l.raw(t, l.view)
+		if session == 1 {
+			r.object(t, base)
+		}
+		r.send(t, encodeFrame(frameListDone, nil))
+		r.refused(t, CodeDeviceRemoved)
+		checkCode(t, r.outcome(t), CodeDeviceRemoved)
+	}
+	if !bytes.Equal(l.admin.SignedBase(), base.raw) || listed(l.admin.Members(), l.laptop.entry.id) {
+		t.Fatal("the merged list is not stored")
+	}
+}
+
+// TestExchangeUnlistedPeer checks X-11: a device that the merged list neither lists nor removes gets no
+// REFUSE, and Accept returns CODE_WRONG_DEVICE_KEY.
+func TestExchangeUnlistedPeer(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	mustApply(t, admin, asObject(f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry))))
+	view, ok := admin.viewOfList()
+	if !ok {
+		t.Fatal("no list")
+	}
+	view.list.digest = [identifierLength]byte{0x48}
+	dconn, lconn := pipeConns()
+	r := startRaw(t, admin, memberIdentity(t, 0x81), view, dconn, lconn)
+	r.object(t, f.sealBase(t, f.baseOf(3, 1, f.admin.entry)))
+	r.send(t, encodeFrame(frameListDone, nil))
+	r.closedWithoutRefuse(t)
+	checkCode(t, r.outcome(t), CodeWrongDeviceKey)
+}
+
+// TestExchangeListDoneInsideObject checks X-5 through a session: LIST_DONE after a part of an object is
+// CODE_MALFORMED_MESSAGE, and the other device receives REFUSE 7.
+func TestExchangeListDoneInsideObject(t *testing.T) {
+	l := newLaptopSetup(t)
+	r := l.raw(t, l.view)
+	r.send(t, encodeFrame(frameListPart, listPartPayload(ObjectBase, 100, 0, make([]byte, 10))))
+	r.send(t, encodeFrame(frameListDone, nil))
+	r.refused(t, CodeMalformedMessage)
+	checkCode(t, r.outcome(t), CodeMalformedMessage)
+}
+
+// TestExchangeStoreFailureSendsNoRefuse checks X-13: when the store fails, the connection closes and the
+// other device receives no REFUSE.
+func TestExchangeStoreFailureSendsNoRefuse(t *testing.T) {
+	l := newLaptopSetup(t)
+	l.store.replErr = errors.New("the store cannot replace the list")
+	r := l.raw(t, l.view)
+	r.object(t, l.f.addition(t, l.f.admin, l.tablet(t).entry))
+	r.send(t, encodeFrame(frameListDone, nil))
+	r.closedWithoutRefuse(t)
+	checkCode(t, r.outcome(t), CodeStoreFailed)
+}
+
+// TestExchangeSilence checks X-12 through a session, on a simulated clock: each frame restarts the limit,
+// and after listSilence without one the listener sends REFUSE 8 and returns CODE_TIMED_OUT.
+func TestExchangeSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLaptopSetup(t)
+		r := l.raw(t, l.view)
+		time.Sleep(listSilence - time.Second)
+		r.send(t, encodeFrame(frameListPart, listPartPayload(ObjectBase, 100, 0, make([]byte, 10))))
+		time.Sleep(listSilence - time.Second)
+		synctest.Wait()
+		select {
+		case out := <-r.accepting:
+			t.Fatalf("Accept returned within the limit of the last frame: %v", out.err)
+		default:
+		}
+		r.refused(t, CodeTimedOut)
+		checkCode(t, r.outcome(t), CodeTimedOut)
+	})
+}
+
+// TestExchangeSilenceWhenPeerStopsReading checks X-12 for the writer: over an unbuffered pipe, a device that
+// sends its frames and then reads nothing holds a write of the listener. Accept still ends with
+// CODE_TIMED_OUT: on the success path, on LIST_DIFFERS and on KEYS_MISSING. The limits are short real ones,
+// because a simulated clock does not advance while a goroutine waits for the write lock of the TLS connection.
+func TestExchangeSilenceWhenPeerStopsReading(t *testing.T) {
+	for _, path := range []string{"equal confirmation", "other confirmation", "keys missing"} {
+		t.Run(path, func(t *testing.T) {
+			l := newLaptopSetup(t)
+			dconn, lconn := net.Pipe()
+			accept := func() (*Session, error) {
+				s, err := acceptSession(t.Context(), lconn, l.admin.identity, []DeviceID{l.identity.DeviceID()})
+				if err != nil {
+					return nil, err
+				}
+				s.listWait, s.closeWait = time.Second, 100*time.Millisecond
+				if err := s.exchangeList(t.Context(), l.admin); err != nil {
+					return nil, err
+				}
+				return s, nil
+			}
+			r := startRawOn(t, accept, l.admin.identity.DeviceID(), l.identity, l.view, dconn)
+			if f := r.read(t); f.kind != frameListState {
+				t.Fatalf("frame %v, want LIST_STATE", f.kind)
+			}
+			// From here on the raw device reads nothing.
+			if path == "keys missing" {
+				r.object(t, l.f.sealBase(t, l.f.baseOf(2, 2, l.f.admin.entry, l.laptop.entry)))
+			}
+			r.send(t, encodeFrame(frameListDone, nil))
+			switch path {
+			case "equal confirmation":
+				r.send(t, encodeFrame(frameConfirm, l.confirmation(t, nil)))
+			case "other confirmation":
+				r.send(t, encodeFrame(frameConfirm, l.confirmation(t, func(c *confirmationBody) {
+					c.baseDigest = [identifierLength]byte{0x49}
+				})))
+			}
+			out := within(t, r.accepting, networkLimit)
+			checkCode(t, out.err, CodeTimedOut)
+			if out.s != nil {
+				t.Fatal("a session after the time limit")
+			}
+		})
+	}
+}
+
+// TestExchangeOverUnbufferedPipe checks X-9: two large bases of several parts cross an unbuffered pipe
+// without a deadlock, and DATA flows in both directions after Dial and Accept have returned.
+func TestExchangeOverUnbufferedPipe(t *testing.T) {
+	_, admin, f := scenarioWith(t)
+	laptop := joiner(t, f)
+	addJoiner(t, admin, f, laptop)
+	group, _ := joinerGroup(t, admin)
+	addJoiner(t, group, f, laptop)
+
+	devices := []deviceEntry{f.admin.entry, laptop.entry}
+	for i := range uint32(30) {
+		devices = append(devices, fillerDevice(i, f.person1))
+	}
+	smaller := f.sealBase(t, f.baseOf(2, 1, devices...))
+	larger := f.sealBase(t, f.baseOf(3, 1, append(devices, fillerDevice(30, f.person1))...))
+	if len(smaller.raw) <= 2*listPartMaxLength {
+		t.Fatalf("the base has %d bytes, want several parts", len(smaller.raw))
+	}
+	mustApply(t, admin, asObject(smaller))
+	mustApply(t, group, asObject(larger))
+
+	dconn, lconn := net.Pipe()
+	// Both ends close first, because a close_notify waits for a reader on this pipe.
+	defer func() {
+		_ = dconn.Close()
+		_ = lconn.Close()
+	}()
+	accepting := async(func() listOutcome {
+		s, err := admin.Accept(t.Context(), lconn)
+		return listOutcome{s: s, err: err}
+	})
+	dialling := async(func() listOutcome {
+		s, err := group.Dial(t.Context(), dconn, admin.identity.DeviceID())
+		return listOutcome{s: s, err: err}
+	})
+	d, a := within(t, dialling, networkLimit), within(t, accepting, networkLimit)
+	if d.err != nil || a.err != nil {
+		t.Fatalf("dial %v; accept %v", d.err, a.err)
+	}
+	if !bytes.Equal(admin.SignedBase(), larger.raw) {
+		t.Fatal("the administrator did not take the larger base")
+	}
+	for _, way := range [][2]*Session{{d.s, a.s}, {a.s, d.s}} {
+		received := async(func() error {
+			got, err := way[1].Receive()
+			if err == nil && string(got) != "data" {
+				err = fmt.Errorf("received %q", got)
+			}
+			return err
+		})
+		check(t, way[0].Send([]byte("data")))
+		check(t, within(t, received, networkLimit))
+	}
 }
