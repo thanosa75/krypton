@@ -34,6 +34,9 @@ type side struct {
 // newSide starts the control server and prepares the engine of one device.
 func newSide(t *testing.T, relays []NetRelayRegion, seed byte, logs *syncBuffer) *side {
 	t.Helper()
+	if err := checkLoopbackRelays(relays); err != nil {
+		t.Fatal(err)
+	}
 	secret := make([]byte, networkSecretLength)
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal(err)
@@ -78,6 +81,7 @@ func newSide(t *testing.T, relays []NetRelayRegion, seed byte, logs *syncBuffer)
 	if err := s.policy.setRelays(relays); err != nil {
 		t.Fatal(err)
 	}
+	s.policy.dialer = loopbackDialer(s.policy.dialer)
 	eng, err := newTsnetEngine(engineConfig{
 		dir:           t.TempDir(),
 		networkSecret: secret,

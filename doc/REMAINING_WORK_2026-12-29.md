@@ -22,9 +22,9 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 20 | `LoadGroup` now reads any base under the create link and the stored changes. What remains is loading on joined devices (KR-035) and after a handover or recovery (KR-040, KR-042) | KR-035, KR-040, KR-042 |
 | 22 | Pass the one function of N-42 as the dial function of the relay list (`RelayListsConfig.Dial` in `sync/peer`). Until then the refresh uses an ordinary connection. KR-143 built the function, `netPolicy.dial`, which is not exported, and did not connect it to the relay list | none |
 | 23 | Download the built-in copy of the relay list again (`sync/peer/relaylist_default.json`) and change its date in `relaylist.go`, so that the release does not start with an old list | First release, phase 5 |
-| 24 | Run the session tests over a real `tsnet` connection. [PEER_SPEC.md](PEER_SPEC.md) and VD-54 name this as not verified | KR-043 |
+| 24 | Run the session tests over `tsnet` on macOS and Windows. KR-043 runs the relay tests of `relay_session_integration_test.go` over `tsnet` nodes through a test relay, on Linux only: transfer of 1 MiB, marker text, packet faults and four refusal cases. The other session tests of `session_test.go` have not run over `tsnet`. Nothing has run on macOS, on Windows or between a Mac and a PC ([PEER_SPEC.md](PEER_SPEC.md) A-02, VD-55) | KR-043 |
 | 25 | Check the 50 s keep-alive that `tsnet` sends to the control server, which the tests did not reach, and logout at close. Both are open in the notes of `sync/peer/engine.go` (B-03) | none |
-| 26 | Check whether a connection between two nodes goes direct or through a relay. `TestNodesConnectThroughRelay` does not record the path (B-04) | none |
+| 26 | Check which path a connection between two nodes takes when the addresses are known, direct or through a relay. Not recorded yet. With the addresses left out, KR-043 shows the relay path (`TestRelaySessionMiB`). `TestNodesConnectThroughRelay` does not record the path (B-04) | none |
 | 27 | Check that `tsnet` opens no IPv4 address. The tests show only the IPv6 address of N-03 (B-05) | none |
 | 28 | Test more than one region and relay: the order of the regions and the home region of another device are not tested (B-06) | none |
 | 29 | Confirm on macOS and Windows that DERP, WireGuard and UDP connections do not reach the network through the destination hook. The `tsnet` doc comment says they do not use it, and no UDP hook was found (B-07, not confirmed) | none |
@@ -34,7 +34,7 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 33 | Closing a `*Conn` of a device with `AccessRecovery` removes the device from the node at once, so bytes written just before `Close` may be lost. The side that answers a recovery session must wait for the peer to close first, or the node needs a grace period. This is not decided (`sync/peer/node.go`, comment on `Close`) | KR-042 |
 | 34 | Build the `old-key` session: the rules of Table 7 of [PEER_SPEC.md](PEER_SPEC.md) for a lower and a higher key number, and the second `PROOF`. `sync/peer/proof.go` refuses every other key number until then (VD-56) | KR-039 |
 | 35 | Accept `REMOVAL_NOTICE` after the first `PROOF` of the other side (P-35). Stage 1 and the clock stage refuse it as out of order until then | KR-038 |
-| 36 | Put stage 2 (member list) between the proof and the clock exchange in `open` of `sync/peer/session.go`. Until then stage 3 follows stage 1 directly (VD-57) | KR-032 |
+| 36 | Put stage 2 (member list) between the proof and the clock exchange in `open` of `sync/peer/session.go`. Until then stage 3 follows stage 1 directly (VD-58) | KR-032 |
 
 ## Dark factory
 

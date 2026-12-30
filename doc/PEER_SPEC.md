@@ -510,7 +510,7 @@ Table 11. Assumptions that have not been verified.
 | No. | Assumption | Trial | What changes if it is wrong |
 |---|---|---|---|
 | A-01 | The system key stores return 32-byte secrets while the group is locked (Q-03) | KR-002, deferred (VD-44) | The storage interface of KR-027 changes. The locked state of section 4 needs another design |
-| A-02 | This TLS profile works between a Mac and a PC over `tsnet` | KR-007, deferred (VD-44) | The profile changes. The session takes any `net.Conn`, so the carrier can change without changing the session code |
+| A-02 | This TLS profile works between a Mac and a PC over `tsnet` | KR-007, deferred (VD-44). A session through a test relay ran on one Linux computer (KR-043); no Mac and PC pair was tested | The profile changes. The session takes any `net.Conn`, so the carrier can change without changing the session code |
 | A-03 | Go selects the cipher, which may be AES-128-GCM (Q-05, GAP-16) | KR-007. The result comes from one Linux computer only | A 256-bit session cipher needs a separate record layer (section 8) |
 | A-04 | The HPKE codepoints, the seed expansion and the MLKEM768-X25519 combiner of P-50 and P-54 are as written | None | Not checked against the final IETF text. A difference changes the receiving public keys, the key delivery bytes and the vectors |
 | A-05 | The numeric limits of this document are right | None | A limit that proves too small raises the specification version |

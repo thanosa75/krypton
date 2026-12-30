@@ -17,8 +17,9 @@ package peer
 //     not seen, because the test ends sooner. Logout at close was not checked.
 //   - B-04: seen: in TestEnginesConnect each node reports its discovery key through
 //     the non-stream and stream map requests (control.go, reportLocal), and the
-//     other node is given that record. Whether the path is direct or through a
-//     relay was not checked.
+//     other node is given that record. Seen in TestRelaySessionMiB, with the
+//     addresses left out, the bytes go through the test relay. Which path a
+//     connection takes when the addresses are known was not checked.
 //   - B-05: seen: TestEnginesConnect starts each node with a tunnel address, and the
 //     exchange runs on the IPv6 /128 of N-03. The absence of IPv4 addresses was not checked.
 //   - B-06: not verified. The tests use one region with one relay, so the order of
