@@ -555,7 +555,7 @@ Checks against related stories:
 - **KR-044.** Naming, limits and waits: N-45 to N-49. The count of at most 20 attempts in an hour is set by N-46.
 - **KR-046.** Devices meet in the same region within 60 s (N-31 to N-35, N-44). The replacement regions follow N-30 and vector 24.
 - **KR-047.** Joining from another network (N-07 to N-12, N-23).
-- **KR-048.** Local discovery (section 6). `TestDiscoveryAfterAddressChange` shows, in simulated time, that a changed address is listed within 30 s, inside the 2-minute limit. The same test checks that a new announcement is sent after the change. The check with a Mac and a PC is not done.
+- **KR-048.** Local discovery (section 6). `TestDiscoveryAfterAddressChange` shows, in simulated time, that the new address is listed first within 10 s, inside the 2-minute limit. The same test checks that a new announcement is sent after the change. The check with a Mac and a PC is not done.
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
 - **KR-144.** Introduction (N-24), removed device (N-25) and contact address (N-02). A message that is not signed as required gets no answer (criterion 3), also when it names a removed device (N-25).
 
@@ -576,9 +576,9 @@ The tests of KR-143 also check these obligations, in part:
 
 The tests of KR-048 also check these obligations, in part:
 
-- N-36 and N-37 (announcement): the TXT strings and the records of a packet in `TestAnnouncementTXTExample` and `TestMDNSAnnouncementRecords`; the TXT keys of every captured packet in `TestAnnouncementHoldsOnlySpecFields`; new values for each announcement in `TestNewDeviceAnnouncement`; a new instance name after `AnnounceInterval`, and no packet with the bytes of the device identifier, in `TestAnnouncementHoldsOnlySpecFields`. That test does not search for names or for an encoded identifier.
+- N-36 and N-37 (announcement): the TXT strings and the records of a packet in `TestAnnouncementTXTExample` and `TestMDNSAnnouncementRecords`; new values for each announcement in `TestNewDeviceAnnouncement`. `TestAnnouncementHoldsOnlySpecFields` checks the record types, record names and TXT keys of the captured packets. It searches every packet for sample person, group and device names, and for the host name if that has 4 characters or more. It also searches for both device identifiers and their first 8 bytes in raw, hex and base64 form. The sample names are not inputs of discovery. The test also checks that no announcement repeats an instance name, salt or tag.
 - N-38 (tags and matching): `TestLocalDeviceTagVector`, `TestDiscoveryIgnoresOthers`, `TestDiscoveryFindsOlderKeyNumber` and `TestFalseAnnouncement`. The rules against replayed announcements are tested in the `TestFoundDevice` tests of `localdevices_test.go`.
-- N-39 (states and typed address): `TestDiscoveryStates` for the states, and for a session that opens through a typed address while multicast is blocked. `TestDialFailure` for the error codes, and for a refused port and a refused tunnel address among typed addresses.
+- N-39 (states and typed address): `TestDiscoveryStates` for the states. With each injected send or open fault, it also opens a session through a typed address. It checks that a wrong device or a tunnel address is refused there. `TestDialFailure` for the error codes, a refused connection and a typed address with port 0.
 - N-42 (two purposes): the multicast purpose in `TestSystemLocalNetworkPolicy` and `TestPolicyTable`; the local purpose in `TestPolicyTable`, `TestSetLocalReplacesAndSkips` and `TestAddTypedRefusesBadValues`.
 
 The settings of Table 13 are checked against this document by `sync/peer/settings_spec_test.go`. The integration tests named in Table 15 run real nodes. Table 15 gives the result for each assumption. Every other obligation of this document is not built or not tested in code. The vectors are computed by the generator, and their checks are listed in `doc/vectors`.
