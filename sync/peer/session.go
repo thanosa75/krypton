@@ -217,13 +217,14 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 		_ = conn.Close()
 		return nil, handshakeError(ctx, hctx, err)
 	}
-	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit}
 	exporter, err := exporterValue(tc.ConnectionState())
 	if err != nil {
-		s.release()
-		return nil, err
+		stop()
+		_ = conn.Close()
+		return nil, handshakeError(ctx, hctx, err)
 	}
 	defer clear(exporter)
+	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit}
 	proof := &groupProof{key: key, keyNumber: id.keyNumber, exporter: exporter}
 	if dialler {
 		proof.dialler, proof.listener = id.DeviceID(), peer

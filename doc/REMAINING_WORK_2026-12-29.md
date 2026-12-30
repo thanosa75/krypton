@@ -1,6 +1,6 @@
 # Remaining work: push gate and CI, 2026-12-29
 
-The push gate and CI are in place. The Go module `sync/` and the vector generator in `doc/vectors` are checked now. The package `sync/peer` has its code; the app and the package `replica` do not exist yet. Close an item by removing it here in the change that completes it.
+The push gate and CI are in place. The Go module `sync/` and the vector generator in `doc/vectors` are checked now. The package `sync/peer` has its code, with the network node of each group (KR-143); the app and the package `replica` do not exist yet. Close an item by removing it here in the change that completes it.
 
 ## For the owner
 
@@ -13,20 +13,27 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 
 | No. | Item | Story |
 |---|---|---|
-| 6 | The tests of `sync` run on Windows in the CI job `desktop`. They have not run on macOS: GitHub twice had no free `macos-15` machine within 15 minutes, so the owner had it left out for now. Add it to the job again; KR-028 asks for it. Vet, lint, the race detector, windows-11-arm and the app are still open. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
+| 6 | The CI job `desktop` is set up to run, on Windows only, the unit tests of `sync` and the integration tests of `peer` (build tag `integration`, KR-143). No run of the integration tests on Windows or macOS is recorded. Adding macOS back to the job is open, and KR-028 asks for it. GitHub twice had no free `macos-15` machine within 15 minutes, so the owner had it left out for now. Vet, lint, the race detector, windows-11-arm and the app are still open. The gate runs for the system it is started on, so on Linux it does not check files such as `*_windows.go` | KR-066 |
 | 7 | Set the version constant and its rule | KR-065 |
 | 8 | Fill `WEB_DIRS`, and add the web build to `GEN` in the Makefile if Go embeds its output | KR-065 |
-| 9 | Fill `INTEGRATION_RE` with the first integration test | First such test |
 | 14 | Reword KR-038 criterion 2 or change the specification. The criterion says a removed device is sent the signed removal first. [PEER_SPEC.md](PEER_SPEC.md) (P-27, P-32) sends the first `PROOF` before it, as KR-030 criterion 4 requires | KR-038 |
 | 16 | After all remaining devices have confirmed a new key, a removed device can no longer get the notice, so its app does not learn that it should delete its data. KR-038 criterion 2 needs this limit in its text, or the group must keep a notice address longer than Q-24 allows. [PEER_SPEC.md](PEER_SPEC.md) P-40 names the limit | KR-038 |
-| 17 | Check the list of requests to the control server, the discovery key and the use of several regions against the pinned `tsnet` version. [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md) was written without reading that source | KR-143 |
 | 18 | Change the criteria of KR-071 (4), KR-072 (1) and KR-073 (1), which name only the transport key and the session part as available while locked. The network key and receiving key 1 belong there too (VD-49). The interface `Store` is declared in `peer` and implemented by the core. Also run the tests of the store in memory of KR-027 against each implementation. The store implementations must also provide `Delete` (S-8) and `Replace` (S-9, VD-53), keep the group key, the group signing seed and the recovery secret readable only while open, and report an absent item as not found also while locked (VD-51) | KR-071, KR-072, KR-073 |
 | 20 | `LoadGroup` now reads any base under the create link and the stored changes. What remains is loading on joined devices (KR-035) and after a handover or recovery (KR-040, KR-042) | KR-035, KR-040, KR-042 |
-| 22 | Pass the one function of N-42 as the dial function of the relay list (`RelayListsConfig.Dial` in `sync/peer`). Until then the refresh uses an ordinary connection | KR-143 |
+| 22 | Pass the one function of N-42 as the dial function of the relay list (`RelayListsConfig.Dial` in `sync/peer`). Until then the refresh uses an ordinary connection. KR-143 built the function, `netPolicy.dial`, which is not exported, and did not connect it to the relay list | none |
 | 23 | Download the built-in copy of the relay list again (`sync/peer/relaylist_default.json`) and change its date in `relaylist.go`, so that the release does not start with an old list | First release, phase 5 |
-| 24 | Run the session tests over a real `tsnet` connection. [PEER_SPEC.md](PEER_SPEC.md) and VD-54 name this as not verified | KR-143 or KR-043, whichever comes first with both parts |
-| 25 | Build the `old-key` session: the rules of Table 7 of [PEER_SPEC.md](PEER_SPEC.md) for a lower and a higher key number, and the second `PROOF`. `sync/peer/proof.go` refuses every other key number until then (VD-55) | KR-039 |
-| 26 | Accept `REMOVAL_NOTICE` after the first `PROOF` of the other side (P-35). Stage 1 refuses it as out of order until then | KR-038 |
+| 24 | Run the session tests over a real `tsnet` connection. [PEER_SPEC.md](PEER_SPEC.md) and VD-54 name this as not verified | KR-043 |
+| 25 | Check the 50 s keep-alive that `tsnet` sends to the control server, which the tests did not reach, and logout at close. Both are open in the notes of `sync/peer/engine.go` (B-03) | none |
+| 26 | Check whether a connection between two nodes goes direct or through a relay. `TestNodesConnectThroughRelay` does not record the path (B-04) | none |
+| 27 | Check that `tsnet` opens no IPv4 address. The tests show only the IPv6 address of N-03 (B-05) | none |
+| 28 | Test more than one region and relay: the order of the regions and the home region of another device are not tested (B-06) | none |
+| 29 | Confirm on macOS and Windows that DERP, WireGuard and UDP connections do not reach the network through the destination hook. The `tsnet` doc comment says they do not use it, and no UDP hook was found (B-07, not confirmed) | none |
+| 30 | Check port mapping (UPnP, NAT-PMP, PCP) and proxy environment variables for `tsnet`. No setting turns port mapping off in `peer` | none |
+| 31 | Check name lookups of `tsnet` for the other addresses. The control address is a literal IP, so the control connection makes no name lookup | none |
+| 32 | Pass the relay list and the member list to the network node, or merge the types. The node takes `[]NetRelayRegion` and `[]NetDevice`, while the relay list gives `RelayList.Regions` (`[]RelayRegion`) and the member list gives `[]Device`. No code converts one into the other. `NetRelay` has no field for `STUNOnly`. `Device` has no discovery key and no access, and can name several relay regions where `NetDevice` takes one | none |
+| 33 | Closing a `*Conn` of a device with `AccessRecovery` removes the device from the node at once, so bytes written just before `Close` may be lost. The side that answers a recovery session must wait for the peer to close first, or the node needs a grace period. This is not decided (`sync/peer/node.go`, comment on `Close`) | KR-042 |
+| 34 | Build the `old-key` session: the rules of Table 7 of [PEER_SPEC.md](PEER_SPEC.md) for a lower and a higher key number, and the second `PROOF`. `sync/peer/proof.go` refuses every other key number until then (VD-56) | KR-039 |
+| 35 | Accept `REMOVAL_NOTICE` after the first `PROOF` of the other side (P-35). Stage 1 refuses it as out of order until then | KR-038 |
 
 ## Dark factory
 
@@ -38,6 +45,7 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 ## Not tested
 
 - The nightly job has not run yet.
-- The web and integration steps have not run against a real project, because none exists.
+- The web step has not run, because no npm project exists.
+- The integration tests of `sync/peer` ran on Linux (amd64) only, on the author's machine. The job `integration` has run on GitHub and failed once. No passing run of them in CI is recorded, in the job `integration` or in the job `desktop`.
 - The hooks were tested on Linux only.
 - The dark factory has not sent a nudge through a real tmux, has not yet merged on GitHub, and has run on Linux only.

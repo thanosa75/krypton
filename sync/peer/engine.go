@@ -1,0 +1,201 @@
+package peer
+
+// Inputs: an engineConfig (state directory, network secret, the control server,
+// the destination policy and a logger). Outputs: a running tsnet node of the
+// group whose control connection goes to the controlServer, tunnel connections
+// dialled through the tailnet stack, listeners on tunnel ports, and the answer
+// whether a device is loaded in the node. Calls: tailscale.com/tsnet,
+// tailscale.com/logtail (Disable), tailscale.com/ipn/ipnstate and this package's
+// newNodeState, controlServer and netPolicy. Log lines of the node go to the
+// logger at debug level; nothing is written to stdout or stderr.
+//
+// Findings for the specification (what was read in the source, or seen in a test):
+//   - B-03: read: the control client of tsnet sends its requests through
+//     tsnet.Server.SystemDial, the hook for host-network dials. Seen: in
+//     TestEnginesConnect the control server logs only the paths of Table 11
+//     (/key, /ts2021, /machine/register, /machine/map). The 50 s keep-alive was
+//     not seen, because the test ends sooner. Logout at close was not checked.
+//   - B-04: seen: in TestEnginesConnect each node reports its discovery key through
+//     the non-stream and stream map requests (control.go, reportLocal), and the
+//     other node is given that record. Whether the path is direct or through a
+//     relay was not checked.
+//   - B-05: seen: TestEnginesConnect starts each node with a tunnel address, and the
+//     exchange runs on the IPv6 /128 of N-03. The absence of IPv4 addresses was not checked.
+//   - B-06: not verified. The tests use one region with one relay, so the order of
+//     regions and the home region of another device were not tested.
+//   - B-07: not confirmed. Read: the doc comment of tsnet.Server.SystemDial says
+//     it "is not used for DERP or WireGuard traffic". Read with go doc: tailscale.com/net/netns,
+//     tailscale.com/net/tsdial and tailscale.com/tsd export no hook for UDP
+//     sockets. So DERP, WireGuard and UDP connections are not led through
+//     netPolicy.dial. Their destinations are limited only by the relay list and
+//     the peer records that the control server gives the node.
+//   - Port mapping (UPnP, NAT-PMP, PCP): not checked. No setting turns it off here.
+//   - Proxy environment variables: not checked.
+//   - Name lookups: not checked for tsnet. The control address is a literal IP, so
+//     the control connection makes no name lookup.
+//
+// Log upload: logtail.Disable is a process-wide kill switch. Its doc comment says
+// it disables uploads "for the lifetime of the process", and that it takes
+// precedence over the logger settings. The switch only turns upload off, so it
+// is acceptable for LIB-04 to set it in each newTsnetEngine call. The call stores
+// the same value each time and has no other effect.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+
+	"go4.org/mem"
+	"tailscale.com/logtail"
+	"tailscale.com/tsnet"
+	"tailscale.com/types/key"
+)
+
+// nodeHostname is the fixed host name that the node presents. It does not name the device.
+const nodeHostname = "krypton-node"
+
+// engine runs the tailnet node of one group.
+type engine interface {
+	// start connects the node and returns when it runs with its tunnel address.
+	start(ctx context.Context) error
+	// loaded reports whether the device with the given network key is in the node's peer list.
+	loaded(ctx context.Context, networkKey [32]byte) (bool, error)
+	// dial connects to an address of a tunnel. It never uses the ordinary network.
+	dial(ctx context.Context, to netip.AddrPort) (net.Conn, error)
+	// listen listens on a port of the tunnel.
+	listen(port uint16) (net.Listener, error)
+	// close stops the node. It does not close the control server.
+	close() error
+}
+
+// engineConfig holds what newTsnetEngine needs.
+type engineConfig struct {
+	dir           string
+	networkSecret []byte
+	control       *controlServer
+	policy        *netPolicy
+	logger        *slog.Logger
+}
+
+// tsnetEngine is the engine that runs a tsnet node.
+type tsnetEngine struct {
+	srv     *tsnet.Server
+	control *controlServer
+	policy  *netPolicy
+	logger  *slog.Logger
+	started atomic.Bool // set by start; dial and loaded may run in other goroutines
+}
+
+// newTsnetEngine checks the configuration and prepares the node. The node does
+// not connect until start. A secret of the wrong length is refused.
+func newTsnetEngine(cfg engineConfig) (engine, error) {
+	if cfg.dir == "" {
+		return nil, invalidControl("engine state directory is empty")
+	}
+	if cfg.control == nil || cfg.policy == nil {
+		return nil, invalidControl("engine needs a control server and a destination policy")
+	}
+	logger := cfg.logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	logtail.Disable()
+
+	logf := func(format string, args ...any) {
+		logger.Debug("tsnet", "message", strings.TrimSpace(fmt.Sprintf(format, args...)))
+	}
+	state, machine, err := newNodeState(cfg.networkSecret, cfg.control.url(), logf)
+	if err != nil {
+		return nil, err
+	}
+	cfg.control.expect(machine)
+
+	e := &tsnetEngine{control: cfg.control, policy: cfg.policy, logger: logger}
+	e.srv = &tsnet.Server{
+		Dir:        cfg.dir,
+		Store:      state,
+		ControlURL: cfg.control.url(),
+		Hostname:   nodeHostname,
+		// tsnet refuses an in-memory store unless the node is ephemeral. The
+		// state is in memory only, so the node is ephemeral in any case.
+		Ephemeral:  true,
+		Logf:       logf,
+		UserLogf:   logf,
+		SystemDial: e.systemDial,
+	}
+	return e, nil
+}
+
+// systemDial is the host-network dialer of the node. The control address goes
+// to the control server; any other address passes the destination policy for relays.
+func (e *tsnetEngine) systemDial(ctx context.Context, network, address string) (net.Conn, error) {
+	if address == controlAddress {
+		return e.control.dialControl(ctx)
+	}
+	return e.policy.dial(ctx, purposeRelay, network, address)
+}
+
+// start connects the node. It returns when the node runs and has a tunnel address.
+func (e *tsnetEngine) start(ctx context.Context) error {
+	status, err := e.srv.Up(ctx)
+	if err != nil {
+		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("start node: %w", err)}
+	}
+	if len(status.TailscaleIPs) == 0 {
+		return &Error{Code: CodeNodeFailed, Err: errors.New("node runs without a tunnel address")}
+	}
+	e.started.Store(true)
+	return nil
+}
+
+// loaded reports whether the node lists the device with the given network key as a peer.
+func (e *tsnetEngine) loaded(ctx context.Context, networkKey [32]byte) (bool, error) {
+	lc, err := e.srv.LocalClient()
+	if err != nil {
+		return false, &Error{Code: CodeNodeFailed, Err: fmt.Errorf("local client: %w", err)}
+	}
+	status, err := lc.Status(ctx)
+	if err != nil {
+		return false, &Error{Code: CodeNodeFailed, Err: fmt.Errorf("node status: %w", err)}
+	}
+	_, ok := status.Peer[key.NodePublicFromRaw32(mem.B(networkKey[:]))]
+	return ok, nil
+}
+
+// dial connects to a tunnel address through the tailnet stack. An address
+// outside the tunnel network is refused, so that no connection leaves the tunnel.
+func (e *tsnetEngine) dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	if !e.started.Load() {
+		return nil, &Error{Code: CodeNodeStopped, Err: errors.New("node is not running")}
+	}
+	if !tunnelNetwork.Contains(to.Addr()) {
+		return nil, refused(to.String(), errors.New("address is outside the tunnel"))
+	}
+	d := e.srv.Sys().Dialer.Get()
+	if d == nil || d.NetstackDialTCP == nil {
+		return nil, &Error{Code: CodeNodeFailed, Err: errors.New("tunnel stack is not ready")}
+	}
+	return d.NetstackDialTCP(ctx, to)
+}
+
+// listen listens for TCP connections on the tunnel address and the given port.
+func (e *tsnetEngine) listen(port uint16) (net.Listener, error) {
+	ln, err := e.srv.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return nil, &Error{Code: CodeNodeFailed, Err: fmt.Errorf("listen on port %d: %w", port, err)}
+	}
+	return ln, nil
+}
+
+// close stops the node. The control server stays open.
+func (e *tsnetEngine) close() error {
+	if err := e.srv.Close(); err != nil {
+		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("stop node: %w", err)}
+	}
+	return nil
+}

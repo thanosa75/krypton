@@ -4,9 +4,9 @@
 // group, creates a group with its shared secrets, holds the error type, the
 // settings, the relay list, the joining code and the invitation, decodes and
 // checks the signed objects of the member list, and keeps the signed list of
-// members and devices. It also opens sessions over a connection of the caller, and
-// a session proves the group key before it carries data. The joining protocol does
-// not exist yet.
+// members and devices. It runs a network node for each group. It also opens
+// sessions over a connection of the caller, and a session proves the group key
+// before it carries data. The joining protocol does not exist yet.
 package peer
 
 import (
@@ -74,6 +74,14 @@ const (
 	CodeInvalidArgument Code = "INVALID_ARGUMENT"
 	// CodeKeyGeneration: the random source failed.
 	CodeKeyGeneration Code = "KEY_GENERATION_FAILED"
+	// CodeDestinationRefused: the destination policy of N-42 refuses a connection to the ordinary network.
+	CodeDestinationRefused Code = "DESTINATION_REFUSED"
+	// CodeNodeStopped: the node has stopped, so the call cannot be served.
+	CodeNodeStopped Code = "NODE_STOPPED"
+	// CodeNodeFailed: the node could not start.
+	CodeNodeFailed Code = "NODE_FAILED"
+	// CodeTimeout: an operation did not finish within its time limit (Table 13).
+	CodeTimeout Code = "TIMEOUT"
 	// CodeWrongKit: the typed kit text is malformed, its check value is wrong, or it is the kit of
 	// another group or of an older kit. The code is local and is never sent.
 	CodeWrongKit Code = "WRONG_KIT"
@@ -100,7 +108,8 @@ const (
 	CodeTimedOut Code = "TIMED_OUT"
 	// CodeHandshakeFailed: any other TLS failure.
 	CodeHandshakeFailed Code = "HANDSHAKE_FAILED"
-	// CodeDeviceRemoved: the other device is in the removed set of this group.
+	// CodeDeviceRemoved: the other device is in the removed set of this group, or it was taken
+	// off the list while a call of a node was in progress (KR-143). One name serves both.
 	CodeDeviceRemoved Code = "DEVICE_REMOVED"
 )
 

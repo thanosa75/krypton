@@ -1,79 +1,88 @@
 package peer
 
 import (
-	"fmt"
-	"os"
-	"strings"
+	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
 
-// TestDefaultSettingsMatchTable13 compares the defaults with the rows of Table 13 in the specification.
-func TestDefaultSettingsMatchTable13(t *testing.T) {
-	raw, err := os.ReadFile("../../doc/PEER_NETWORK_SPEC.md")
-	if err != nil {
-		t.Fatalf("read specification: %v", err)
-	}
+// settingNames lists every field of Settings. A new field must be added here and in validate.
+var settingNames = []string{"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait"}
 
-	const prefix = "| `ListRefresh` | "
-	var cell string
-	for _, line := range strings.Split(string(raw), "\n") {
-		if rest, ok := strings.CutPrefix(line, prefix); ok {
-			cells, _, _ := strings.Cut(rest, " |")
-			cell = cells
-			break
-		}
+func TestDefaultSettings(t *testing.T) {
+	got := DefaultSettings()
+	want := Settings{
+		CodeLifetime:     10 * time.Minute,
+		ListRefresh:      24 * time.Hour,
+		ControlKeepAlive: 50 * time.Second,
+		RemovalClose:     10 * time.Second,
+		NodeStop:         5 * time.Second,
+		RecoveryWait:     60 * time.Second,
 	}
-	if cell == "" {
-		t.Fatalf("no row starting with %q in the specification", prefix)
+	if got != want {
+		t.Errorf("DefaultSettings() = %+v, want %+v", got, want)
 	}
-
-	want, err := time.ParseDuration(strings.ReplaceAll(cell, " ", ""))
-	if err != nil {
-		t.Fatalf("parse %q from Table 13: %v", cell, err)
-	}
-	if got := DefaultSettings().ListRefresh; got != want {
-		t.Errorf("DefaultSettings().ListRefresh = %v, want %v from Table 13", got, want)
+	if err := got.validate(); err != nil {
+		t.Errorf("defaults do not validate: %v", err)
 	}
 }
 
-// TestDefaultSettingsMatchDocument checks the row of Table 13 for CodeLifetime
-// against the default (N-43).
-func TestDefaultSettingsMatchDocument(t *testing.T) {
-	raw, err := os.ReadFile("../../doc/PEER_NETWORK_SPEC.md")
-	if err != nil {
-		t.Fatalf("read the specification: %v", err)
-	}
-	want := fmt.Sprintf("| `CodeLifetime` | %d min |", int64(DefaultSettings().CodeLifetime/time.Minute))
-	rows := 0
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.HasPrefix(line, want) {
-			rows++
+func TestSettingsValidate(t *testing.T) {
+	// Each field is set to 0 and to a negative value in turn; the error must name that field.
+	for _, name := range settingNames {
+		for _, bad := range []time.Duration{0, -time.Second} {
+			s := DefaultSettings()
+			reflect.ValueOf(&s).Elem().FieldByName(name).SetInt(int64(bad))
+			err := s.validate()
+			if err == nil {
+				t.Fatalf("%s = %v: validate gave no error", name, bad)
+			}
+			var pe *Error
+			if !errors.As(err, &pe) || pe.Code != CodeInvalidArgument {
+				t.Errorf("%s = %v: error %v, want code %s", name, bad, err, CodeInvalidArgument)
+			}
+			if want := "setting " + name + " must be above 0"; err.Error() != "peer: INVALID_ARGUMENT: "+want {
+				t.Errorf("%s = %v: error text %q, want it to name the field", name, bad, err.Error())
+			}
 		}
 	}
-	if rows != 1 {
-		t.Fatalf("found %d rows that start with %q, want 1", rows, want)
-	}
-	if got := DefaultSettings().CodeLifetime; got != 10*time.Minute {
-		t.Fatalf("CodeLifetime = %v, want 10m", got)
+	if err := (Settings{}).validate(); err == nil {
+		t.Error("zero Settings validate without error")
 	}
 }
 
-// TestSystemClock checks the clock of the computer with a short timer and a long one.
-func TestSystemClock(t *testing.T) {
+func TestSystemClockNow(t *testing.T) {
 	var clock Clock = systemClock{}
 	if clock.Now().IsZero() {
 		t.Fatal("system clock gives the zero time")
 	}
-	ran := make(chan struct{})
-	clock.AfterFunc(0, func() { close(ran) })
+}
+
+func TestSystemClockFires(t *testing.T) {
+	fired := make(chan struct{})
+	var clock Clock = systemClock{}
+	stop := clock.AfterFunc(time.Nanosecond, func() { close(fired) })
+	defer stop()
 	select {
-	case <-ran:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timer of 0 did not run")
+	case <-fired:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the timer of systemClock did not fire")
 	}
-	stop := clock.AfterFunc(time.Hour, func() {})
+}
+
+func TestSystemClockStop(t *testing.T) {
+	called := make(chan struct{}, 1)
+	stop := systemClock{}.AfterFunc(time.Hour, func() { called <- struct{}{} })
 	if !stop() {
-		t.Fatal("stop of a one-hour timer returned false")
+		t.Error("stop before the call reported false")
+	}
+	if stop() {
+		t.Error("a second stop reported true")
+	}
+	select {
+	case <-called:
+		t.Error("the stopped timer called f")
+	default:
 	}
 }

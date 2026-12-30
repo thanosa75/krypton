@@ -280,6 +280,32 @@ func (i *Identity) signingKey(ctx context.Context, key Key) (*mldsa.PrivateKey, 
 	return priv, nil
 }
 
+// networkKey reads the private seed of the network key of the group, checks it
+// against its public half, and returns it. The network key stays readable while
+// the group is locked, so that a node can keep running. The caller overwrites
+// the returned slice when it has passed the seed to the node. On an error the
+// seed is overwritten here.
+func (i *Identity) networkKey(ctx context.Context) ([]byte, error) {
+	if i == nil || i.store == nil {
+		return nil, &Error{Code: CodeInvalidArgument, Err: errNotCreated}
+	}
+	name := nameOf(KeyNetwork, false, i.keyNumber)
+	secret, err := readItem(ctx, i.store, name, seedLength)
+	if err != nil {
+		return nil, err
+	}
+	derived, err := publicHalf(KeyNetwork, secret)
+	if err != nil {
+		clear(secret)
+		return nil, mismatchError(name, err)
+	}
+	if !bytes.Equal(derived, i.public[KeyNetwork]) {
+		clear(secret)
+		return nil, mismatchError(name, nil)
+	}
+	return secret, nil
+}
+
 // publicHalf derives the public half of a private seed of one key kind. The
 // derivations are the ones of the specification: ML-DSA-65 (P-01), HPKE
 // MLKEM768-X25519 as in step 1 of P-54, and X25519 for the network key (N-01).

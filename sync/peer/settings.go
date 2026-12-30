@@ -1,25 +1,65 @@
 // Settings and clock of package peer (N-43, Table 13).
 //
 // Inputs: the defaults of Table 13 in PEER_NETWORK_SPEC.md, which DefaultSettings
-// holds, and the time of the computer (systemClock).
-// Outputs: Settings, the Clock interface and its system implementation.
-// Calls to other components: package time only. No network, no storage, no log.
+// holds, the values that a caller sets in a Settings value, and the time of the
+// computer (systemClock). Outputs: Settings, DefaultSettings, the validation error
+// CodeInvalidArgument, the Clock interface and its system implementation. Calls to
+// other components: package fmt and package time only. No network, no storage, no log.
 package peer
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
-// Settings holds the settings of this package (N-43, Table 13). It has a field for each setting that code uses so far.
+// Settings holds the time limits of this package (N-43, Table 13). Each field is
+// one row of Table 13; later stories add the rows that they use.
 type Settings struct {
-	CodeLifetime time.Duration // validity of a joining code (N-10)
-	ListRefresh  time.Duration // interval for refreshing the relay list (N-28)
+	// CodeLifetime is the validity of a joining code (N-10). The default is the working default Q-08.
+	CodeLifetime time.Duration
+	// ListRefresh is the interval for refreshing the relay list (N-28).
+	ListRefresh time.Duration
+	// ControlKeepAlive is the interval of the keep-alive of the long-running control request (N-41).
+	ControlKeepAlive time.Duration
+	// RemovalClose is the time within which open connections to a removed device end (KR-143 criterion 3).
+	RemovalClose time.Duration
+	// NodeStop is the time within which the sockets and goroutines of a node close after a cancel (KR-143 criterion 6).
+	NodeStop time.Duration
+	// RecoveryWait is the time after which a recovery device without a connection is removed again (N-25).
+	RecoveryWait time.Duration
 }
 
-// DefaultSettings returns the proposed defaults of Table 13. The code lifetime is the working default Q-08.
+// DefaultSettings returns the proposed defaults of Table 13. It is the only definition of these values.
 func DefaultSettings() Settings {
 	return Settings{
-		CodeLifetime: 10 * time.Minute,
-		ListRefresh:  24 * time.Hour,
+		CodeLifetime:     10 * time.Minute,
+		ListRefresh:      24 * time.Hour,
+		ControlKeepAlive: 50 * time.Second,
+		RemovalClose:     10 * time.Second,
+		NodeStop:         5 * time.Second,
+		RecoveryWait:     60 * time.Second,
 	}
+}
+
+// validate refuses a value that is not above 0. Its error names the field.
+func (s Settings) validate() error {
+	fields := []struct {
+		name  string
+		value time.Duration
+	}{
+		{"CodeLifetime", s.CodeLifetime},
+		{"ListRefresh", s.ListRefresh},
+		{"ControlKeepAlive", s.ControlKeepAlive},
+		{"RemovalClose", s.RemovalClose},
+		{"NodeStop", s.NodeStop},
+		{"RecoveryWait", s.RecoveryWait},
+	}
+	for _, f := range fields {
+		if f.value <= 0 {
+			return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting %s must be above 0", f.name)}
+		}
+	}
+	return nil
 }
 
 // Clock gives the time and starts timers. Tests use a simulated one.

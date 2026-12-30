@@ -403,8 +403,10 @@ class Rules(unittest.TestCase):
                 self.said.append(e.get("text", kind))
 
             def git(self, *a, **kw):
-                return subprocess.CompletedProcess(a, self.behind_base if a[0] == "merge-base" else 1 if a[0] == "push" else 0,
-                                                   "AGENTS.md\n" if "--diff-filter=U" in a else "", "pre-push: gate failed")
+                return subprocess.CompletedProcess(a, self.behind_base if a[0] == "merge-base" else 0, "AGENTS.md\n" if "--diff-filter=U" in a else "", "")
+
+            def long(self, *a):
+                return False, "pre-push: gate failed"
 
             def judge(self, *a):
                 pass
@@ -615,6 +617,26 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual({r["state"] for r in s["rows"].values()}, {"done"})
         nudges = self.until(lambda: "FINISHED" in (n := (self.w / "nudges.log").read_text()) and n)
         self.assertIn("PHASE COMPLETE: Phase 1: Pages, 5 tickets", nudges)
+
+    def test_stop_ends_a_push_and_its_gate(self):
+        gates = self.w / "repo/dev/gates.sh"
+        gates.write_text(f"echo $$ >{self.w}/gate.pid\npwd >{self.w}/gate.dir\n[ -e {self.w}/go ] || sleep 60\necho 'gate: passed'\n")
+        (self.w / "go").touch()
+        for args in (["commit", "-qam", "test: slow gate"], ["push", "-q", "origin", "develop"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+        (self.w / "go").unlink()
+        (self.w / "gate.dir").unlink()
+        self.assertEqual(self.cli("start", "KR-001", "--no-browser").returncode, 0)
+        self.until(lambda: (self.w / "gate.dir").exists() and (self.w / "gate.dir").read_text())
+        pid, tree = int((self.w / "gate.pid").read_text()), Path((self.w / "gate.dir").read_text().strip())
+        self.assertTrue(tree.exists())
+        self.assertIn("stopped", self.cli("stop", "KR-001").stdout)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertFalse(tree.exists(), "the hook removes its worktree")
+        (self.w / "go").touch()
+        self.assertEqual(self.cli("start", "KR-001", "--no-browser").returncode, 0)
+        self.until(lambda: self.state("KR-001")["outcome"] == "merged")
 
     def test_stop_and_resume(self):
         hook = self.w / "origin.git/hooks/pre-receive"  # the server refuses the first push for a reason of its own
