@@ -27,6 +27,14 @@ type Settings struct {
 	NodeStop time.Duration
 	// RecoveryWait is the time after which a recovery device without a connection is removed again (N-25).
 	RecoveryWait time.Duration
+	// RegionTimeout is the time after which a relay region that cannot be reached is skipped (N-31).
+	// It also limits one measurement of a region (N-53).
+	RegionTimeout time.Duration
+	// EarlierRegionRetry is the interval for trying the earlier regions of a group again (N-34).
+	EarlierRegionRetry time.Duration
+	// PathLost is the interval at which the home region is checked and other regions are contacted
+	// (Table 13). A region that gives no answer for RegionTimeout counts as lost.
+	PathLost time.Duration
 	// AnnounceInterval is the interval of the local announcement (N-37).
 	AnnounceInterval time.Duration
 }
@@ -34,13 +42,16 @@ type Settings struct {
 // DefaultSettings returns the proposed defaults of Table 13. It is the only definition of these values.
 func DefaultSettings() Settings {
 	return Settings{
-		CodeLifetime:     10 * time.Minute,
-		ListRefresh:      24 * time.Hour,
-		ControlKeepAlive: 50 * time.Second,
-		RemovalClose:     10 * time.Second,
-		NodeStop:         5 * time.Second,
-		RecoveryWait:     60 * time.Second,
-		AnnounceInterval: 60 * time.Second,
+		CodeLifetime:       10 * time.Minute,
+		ListRefresh:        24 * time.Hour,
+		ControlKeepAlive:   50 * time.Second,
+		RemovalClose:       10 * time.Second,
+		NodeStop:           5 * time.Second,
+		RecoveryWait:       60 * time.Second,
+		RegionTimeout:      10 * time.Second,
+		EarlierRegionRetry: 10 * time.Minute,
+		PathLost:           30 * time.Second,
+		AnnounceInterval:   60 * time.Second,
 	}
 }
 
@@ -56,6 +67,9 @@ func (s Settings) validate() error {
 		{"RemovalClose", s.RemovalClose},
 		{"NodeStop", s.NodeStop},
 		{"RecoveryWait", s.RecoveryWait},
+		{"RegionTimeout", s.RegionTimeout},
+		{"EarlierRegionRetry", s.EarlierRegionRetry},
+		{"PathLost", s.PathLost},
 		{"AnnounceInterval", s.AnnounceInterval},
 	}
 	for _, f := range fields {

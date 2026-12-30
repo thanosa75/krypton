@@ -6,31 +6,40 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeEngine stands in for the tunnel engine. The test sets what it loads and what it fails with.
 type fakeEngine struct {
-	mu         sync.Mutex
-	startErr   error
-	loadErr    error
-	dialErr    error
-	listenErr  error
-	closeErr   error
-	loadedKeys map[[32]byte]bool
-	dialHook   func(ctx context.Context, to netip.AddrPort) (net.Conn, error)
-	closeGate  chan struct{} // when set, close waits until it is closed
-	listener   *fakeListener
-	started    int
-	closed     int
-	dialed     []netip.AddrPort
+	mu          sync.Mutex
+	startErr    error
+	loadErr     error
+	dialErr     error
+	listenErr   error
+	closeErr    error
+	loadedKeys  map[[32]byte]bool
+	dialHook    func(ctx context.Context, to netip.AddrPort) (net.Conn, error)
+	closeGate   chan struct{} // when set, close waits until it is closed
+	contactErr  error
+	contactHook func(ctx context.Context, to netip.Addr) error // when set, replaces the answer of contact
+	listener    *fakeListener
+	started     int
+	closed      int
+	dialed      []netip.AddrPort
+	contacted   []netip.Addr
+	preferred   []uint16
 }
 
 func newFakeEngine() *fakeEngine {
@@ -75,6 +84,41 @@ func (f *fakeEngine) listen(uint16) (net.Listener, error) {
 	}
 	f.listener = newFakeListener()
 	return f.listener, nil
+}
+
+// contact records the address and answers with contactHook, or with contactErr when no hook is set.
+func (f *fakeEngine) contact(ctx context.Context, to netip.Addr) error {
+	f.mu.Lock()
+	f.contacted = append(f.contacted, to)
+	hook, err := f.contactHook, f.contactErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, to)
+	}
+	return err
+}
+
+// contactedAddrs returns the addresses that contact was given, in order.
+func (f *fakeEngine) contactedAddrs() []netip.Addr {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.contacted)
+}
+
+func (f *fakeEngine) preferRelay(region uint16) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.preferred = append(f.preferred, region)
+}
+
+// preferredRegion returns the region that the node last asked to be its home, or 0.
+func (f *fakeEngine) preferredRegion() uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.preferred) == 0 {
+		return 0
+	}
+	return f.preferred[len(f.preferred)-1]
 }
 
 func (f *fakeEngine) close() error {
@@ -1167,6 +1211,394 @@ func TestRecoveryTimerAfterCloseDoesNothing(t *testing.T) {
 func TestStartNodeRefusesMissingIdentity(t *testing.T) {
 	_, err := StartNode(t.Context(), NodeConfig{})
 	wantNodeCode(t, err, CodeInvalidArgument)
+}
+
+// relaysOf returns one region per ID, each with one relay of its own host name at 127.0.0.1.
+func relaysOf(ids ...uint16) []NetRelayRegion {
+	out := make([]NetRelayRegion, 0, len(ids))
+	for _, id := range ids {
+		host := "relay-" + strconv.Itoa(int(id)) + ".test"
+		out = append(out, NetRelayRegion{ID: id, Code: strconv.Itoa(int(id)), Relays: []NetRelay{{
+			Host:     host,
+			IPv4:     netip.MustParseAddr("127.0.0.1"),
+			DERPPort: 443,
+			STUNPort: 3478,
+			CertName: host,
+		}}})
+	}
+	return out
+}
+
+// startNodeCfg starts a node with the configuration and the fake engine, and closes it at the end of the test.
+func startNodeCfg(t *testing.T, cfg NodeConfig, eng *fakeEngine) *Node {
+	t.Helper()
+	n, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) { return eng, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	return n
+}
+
+// openNodeRegions opens the regions of the test group over the list, with the probe of the test.
+// The pause between two probes does not wait.
+func openNodeRegions(t *testing.T, list []RelayRegion, probe *regionTestProbe) *Regions {
+	t.Helper()
+	r, err := openRegions(t.Context(), RegionsConfig{
+		Identity: regionTestIdentity(t, 1),
+		Group:    regionTestGroup(),
+		List:     list,
+		Logger:   discardRegionLogger(),
+		Settings: DefaultSettings(),
+		Clock:    newRegionTestClock(),
+		pause:    func(context.Context, time.Duration) error { return nil },
+	}, probe.probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	return r
+}
+
+// nodeRelayIDs returns the identifiers of the relay regions in use.
+func nodeRelayIDs(n *Node) []uint16 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return relayIDs(n.relays)
+}
+
+// servedRegion returns the Region that the node computed for the served device.
+func servedRegion(n *Node, id DeviceID) uint16 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.effective[id].Region
+}
+
+// contactArmed reports whether the next contact with the device waits for its timer.
+func contactArmed(n *Node, id DeviceID) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	c := n.contacts[id]
+	return c != nil && !c.running && c.timer != nil
+}
+
+// contactIDs returns the devices that the node contacts in their region.
+func contactIDs(n *Node) []DeviceID {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := make([]DeviceID, 0, len(n.contacts))
+	for id := range n.contacts {
+		out = append(out, id)
+	}
+	return out
+}
+
+func TestStartNodeRefusesRelaysAndRegions(t *testing.T) {
+	list := regionTestRelays()
+	regions := openNodeRegions(t, list, newRegionTestProbe(list))
+	cfg := testNodeConfig(t, &manualClock{})
+	cfg.Regions = regions
+	_, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) { return newFakeEngine(), nil })
+	wantNodeCode(t, err, CodeInvalidArgument)
+}
+
+func TestNodeFollowsRegionsChange(t *testing.T) {
+	list := regionTestRelays()
+	probe := newRegionTestProbe(list)
+	regions := openNodeRegions(t, list, probe)
+	state, _ := regions.Current()
+	cfg := testNodeConfig(t, &manualClock{})
+	cfg.Relays = nil
+	cfg.Regions = regions
+	eng := newFakeEngine()
+	n := startNodeCfg(t, cfg, eng)
+	if got := eng.preferredRegion(); got != state.Usable[0] {
+		t.Fatalf("home region at start %d, want %d", got, state.Usable[0])
+	}
+	if !slices.Equal(nodeRelayIDs(n), state.Usable) {
+		t.Fatalf("node relays %v, want the usable regions %v", nodeRelayIDs(n), state.Usable)
+	}
+
+	// The first region stops answering: the group is updated, and the node follows.
+	probe.set(state.Usable[0], false)
+	if err := regions.Update(t.Context(), regionTestGroup(), list); err != nil {
+		t.Fatal(err)
+	}
+	want := state.Usable[1:]
+	waitFor(t, "the node follows the change of regions", func() bool {
+		return slices.Equal(nodeRelayIDs(n), want)
+	})
+	waitFor(t, "the node asks for the new home region", func() bool {
+		return eng.preferredRegion() == want[0]
+	})
+}
+
+func TestComputedRegionFromDeviceRegions(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &manualClock{})
+	if err := n.setRelays(relaysOf(10, 4, 25), []uint16{10, 4, 25}); err != nil {
+		t.Fatal(err)
+	}
+	shared := memberDevice(t, 2, AccessMember) // shares 4 and 25 with the node
+	shared.Region = 9
+	shared.Regions = []uint16{4, 25, 21}
+	none := memberDevice(t, 3, AccessMember) // shares no region
+	none.Regions = []uint16{1, 2, 3}
+	plain := memberDevice(t, 4, AccessMember) // no Regions: the given Region is kept
+	plain.Region = 25
+	if err := n.SetDevices(t.Context(), devicesOf(shared, none, plain)); err != nil {
+		t.Fatal(err)
+	}
+	if got := servedRegion(n, shared.ID); got != 4 {
+		t.Fatalf("region of the shared device %d, want 4", got)
+	}
+	if got := servedRegion(n, none.ID); got != 0 {
+		t.Fatalf("region of the device without a shared region %d, want 0", got)
+	}
+	if got := servedRegion(n, plain.ID); got != 25 {
+		t.Fatalf("region of the plain device %d, want 25", got)
+	}
+	n.mu.Lock()
+	listed := n.listed[shared.ID]
+	n.mu.Unlock()
+	if listed.Region != 9 || !slices.Equal(listed.Regions, []uint16{4, 25, 21}) {
+		t.Fatalf("listed device %d %v: the caller's values were changed", listed.Region, listed.Regions)
+	}
+}
+
+// TestSetRelaysFailedPublishRestoresOldState lets the relay list pass and the control update
+// fail, after the policy has already taken the new relays and devices.
+func TestSetRelaysFailedPublishRestoresOldState(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
+	if err := n.setRelays(relaysOf(10, 4), []uint16{10, 4}); err != nil {
+		t.Fatal(err)
+	}
+	dev := memberDevice(t, 2, AccessMember)
+	dev.Regions = []uint16{25, 4}
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	// A second device with the same network key makes the control server refuse the update.
+	twin := dev
+	twin.ID = DeviceID{3}
+	twin.Addresses = []netip.AddrPort{netip.MustParseAddrPort("198.51.100.8:41641")}
+	n.mu.Lock()
+	n.listed = map[DeviceID]NetDevice{dev.ID: n.listed[dev.ID], twin.ID: twin}
+	relays, usable, effective := n.relays, slices.Clone(n.usable), maps.Clone(n.effective)
+	n.mu.Unlock()
+	policyState := func() ([]NetRelay, map[netip.AddrPort]struct{}) {
+		n.policy.mu.Lock()
+		defer n.policy.mu.Unlock()
+		return slices.Clone(n.policy.relays), maps.Clone(n.policy.devices)
+	}
+	policyRelays, policyDevices := policyState()
+
+	wantNodeCode(t, n.setRelays(relaysOf(25, 4), []uint16{25, 4}), CodeInvalidArgument)
+
+	gotRelays, gotDevices := policyState()
+	if !reflect.DeepEqual(gotRelays, policyRelays) || !maps.Equal(gotDevices, policyDevices) {
+		t.Fatalf("policy %v %v, want %v %v", gotRelays, gotDevices, policyRelays, policyDevices)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !reflect.DeepEqual(n.relays, relays) || !slices.Equal(n.usable, usable) {
+		t.Fatalf("relays %v usable %v, want %v %v", relayIDs(n.relays), n.usable, relayIDs(relays), usable)
+	}
+	if !reflect.DeepEqual(n.effective, effective) {
+		t.Fatalf("served devices %v, want %v", n.effective, effective)
+	}
+}
+
+func TestSetRelaysRefusedKeepsOldState(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &manualClock{})
+	dev := memberDevice(t, 2, AccessMember)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+	before := nodeRelayIDs(n)
+
+	bad := relaysOf(10)
+	bad[0].Relays[0].Host = ""
+	wantNodeCode(t, n.setRelays(bad, []uint16{10}), CodeInvalidArgument)
+	if !slices.Equal(nodeRelayIDs(n), before) || !served(n, dev.ID) {
+		t.Fatal("refused relay list changed the node")
+	}
+
+	if err := n.setRelays(relaysOf(10, 4, 25), []uint16{10, 4, 25}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(nodeRelayIDs(n), []uint16{10, 4, 25}) || !served(n, dev.ID) {
+		t.Fatalf("relays %v after the change", nodeRelayIDs(n))
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantNodeCode(t, n.setRelays(relaysOf(10), []uint16{10}), CodeNodeStopped)
+}
+
+// TestSetRelaysFailedUpdateRestoresState makes the control update fail after the policy
+// has taken the new relays and devices: everything is as before.
+func TestSetRelaysFailedUpdateRestoresState(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &manualClock{})
+	if err := n.setRelays(relaysOf(10, 4, 25), []uint16{4, 25}); err != nil {
+		t.Fatal(err)
+	}
+	dev := memberDevice(t, 2, AccessMember)
+	dev.Regions = []uint16{4}
+	dev.Addresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.2:4000")}
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The control server refuses a device with the network key of the node. No caller can
+	// list such a device, so the test puts it in the list itself.
+	bad := memberDevice(t, 3, AccessMember)
+	bad.NetworkKey = n.netKey
+	bad.Addresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.3:4000")}
+	n.mu.Lock()
+	n.listed[bad.ID] = bad
+	effective := maps.Clone(n.effective)
+	n.mu.Unlock()
+	policyState := func() ([]NetRelay, map[netip.AddrPort]struct{}) {
+		n.policy.mu.Lock()
+		defer n.policy.mu.Unlock()
+		return slices.Clone(n.policy.relays), maps.Clone(n.policy.devices)
+	}
+	relays, addresses := policyState()
+
+	wantNodeCode(t, n.setRelays(relaysOf(5), []uint16{5}), CodeInvalidArgument)
+
+	if got := nodeRelayIDs(n); !slices.Equal(got, []uint16{10, 4, 25}) {
+		t.Fatalf("node relays %v after the failed change", got)
+	}
+	gotRelays, gotAddresses := policyState()
+	if !reflect.DeepEqual(gotRelays, relays) || !maps.Equal(gotAddresses, addresses) {
+		t.Fatalf("policy %v %v, want %v %v", gotRelays, gotAddresses, relays, addresses)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !slices.Equal(n.usable, []uint16{4, 25}) {
+		t.Fatalf("usable regions %v after the failed change", n.usable)
+	}
+	if !reflect.DeepEqual(n.effective, effective) {
+		t.Fatalf("served devices %v, want %v", n.effective, effective)
+	}
+}
+
+func TestContactOnlyOutsideHomeRegion(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &manualClock{}
+	n := startTestNode(t, eng, clock)
+	if err := n.setRelays(relaysOf(10, 4, 25), []uint16{10, 4, 25}); err != nil {
+		t.Fatal(err)
+	}
+	home := memberDevice(t, 2, AccessMember)
+	home.Region = 10
+	far := memberDevice(t, 3, AccessMember)
+	far.Region = 4
+	none := memberDevice(t, 4, AccessMember)
+	none.Region = 0
+	for _, d := range []NetDevice{home, far, none} {
+		eng.setLoaded(d.NetworkKey, true)
+	}
+	if err := n.SetDevices(t.Context(), devicesOf(home, far, none)); err != nil {
+		t.Fatal(err)
+	}
+	if ids := contactIDs(n); !slices.Equal(ids, []DeviceID{far.ID}) {
+		t.Fatalf("contacts %v, want only the device outside the home region", ids)
+	}
+	farAddr, err := far.TunnelAddress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first contact", func() bool { return len(eng.contactedAddrs()) == 1 })
+	if got := eng.contactedAddrs(); got[0] != farAddr {
+		t.Fatalf("contacted %v, want %v", got, farAddr)
+	}
+
+	// The next contact waits for the timer of PathLost; firing it makes the second one.
+	waitFor(t, "the next contact is armed", func() bool { return contactArmed(n, far.ID) })
+	clock.fire()
+	waitFor(t, "the second contact after PathLost", func() bool { return len(eng.contactedAddrs()) == 2 })
+
+	// A removed device gets no contact, even when its timer fires.
+	waitFor(t, "the next contact is armed again", func() bool { return contactArmed(n, far.ID) })
+	eng.setLoaded(far.NetworkKey, false)
+	if err := n.SetDevices(t.Context(), devicesOf(home, none)); err != nil {
+		t.Fatal(err)
+	}
+	clock.fire()
+	if len(contactIDs(n)) != 0 || len(eng.contactedAddrs()) != 2 {
+		t.Fatalf("contacts %v and %d pings after removal", contactIDs(n), len(eng.contactedAddrs()))
+	}
+}
+
+func TestContactEndsAtClose(t *testing.T) {
+	eng := newFakeEngine()
+	clock := &manualClock{}
+	n := startTestNode(t, eng, clock)
+	if err := n.setRelays(relaysOf(10, 4), []uint16{10, 4}); err != nil {
+		t.Fatal(err)
+	}
+	far := memberDevice(t, 2, AccessMember)
+	far.Region = 4
+	eng.setLoaded(far.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(far)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first contact", func() bool { return len(eng.contactedAddrs()) == 1 })
+	waitFor(t, "the next contact is armed", func() bool { return contactArmed(n, far.ID) })
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clock.fire()
+	if got := len(eng.contactedAddrs()); got != 1 {
+		t.Fatalf("%d contacts after Close, want 1", got)
+	}
+}
+
+func TestRegionChangeKeepsConnectionAndDial(t *testing.T) {
+	eng := newFakeEngine()
+	n := startTestNode(t, eng, &manualClock{})
+	if err := n.setRelays(relaysOf(10, 4, 25), []uint16{10, 4, 25}); err != nil {
+		t.Fatal(err)
+	}
+	dev := memberDevice(t, 2, AccessMember)
+	dev.Regions = []uint16{4, 25}
+	eng.setLoaded(dev.NetworkKey, true)
+	if err := n.SetDevices(t.Context(), devicesOf(dev)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The region changes while the dial is in progress: the dial still succeeds.
+	eng.dialHook = func(context.Context, netip.AddrPort) (net.Conn, error) {
+		if err := n.setRelays(relaysOf(10, 25), []uint16{10, 25}); err != nil {
+			return nil, err
+		}
+		return newTrackConn(), nil
+	}
+	conn, err := n.Dial(t.Context(), dev.ID, SessionPort)
+	if err != nil {
+		t.Fatalf("dial during a region change: %v", err)
+	}
+	eng.dialHook = nil
+	inner := conn.(*Conn).Conn.(*trackConn)
+
+	// Another change, which leaves the device without a region, does not close the connection.
+	if err := n.setRelays(relaysOf(10), []uint16{10}); err != nil {
+		t.Fatal(err)
+	}
+	if servedRegion(n, dev.ID) != 0 {
+		t.Fatalf("region %d after the change, want 0", servedRegion(n, dev.ID))
+	}
+	if inner.closed.Load() {
+		t.Fatal("a region change closed the open connection")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStartNodeClockDefaultsToSystem(t *testing.T) {

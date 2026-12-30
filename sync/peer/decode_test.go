@@ -323,18 +323,50 @@ func TestBaseDevicesAndPeopleRefusals(t *testing.T) {
 	})
 }
 
-// TestBaseRegionsMustAscend encodes two relay regions in order and then swaps them in the body.
-func TestBaseRegionsMustAscend(t *testing.T) {
-	body, err := fixtureSharedBase(t).encode()
+// TestBaseRegionsKeepOrder checks that the relay regions of a base keep the order of the group (N-29).
+// A descending list decodes in its order. A region given twice is refused, next to the other one or not.
+func TestBaseRegionsKeepOrder(t *testing.T) {
+	b := fixtureSharedBase(t)
+	b.relayRegions = []uint16{5, 2, 9}
+	body, err := b.encode()
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := baseHeadLength + 2 + len("Family") + 2
-	swapped := slices.Clone(body)
-	copy(swapped[first:first+2], body[first+2:first+4])
-	copy(swapped[first+2:first+4], body[first:first+2])
-	_, err = parseBase(swapped)
-	wantRefusal(t, err, MalformedObject)
+	got, err := parseBase(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.relayRegions, []uint16{5, 2, 9}) {
+		t.Fatalf("regions %v, want 5 2 9 in their order", got.relayRegions)
+	}
+
+	b.relayRegions = []uint16{9, 2, 5}
+	if body, err = b.encode(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = parseBase(body); err != nil {
+		t.Fatalf("a descending list refused: %v", err)
+	}
+	if !slices.Equal(got.relayRegions, []uint16{9, 2, 5}) {
+		t.Fatalf("regions %v, want 9 2 5 in their order", got.relayRegions)
+	}
+
+	// Change the bytes of the regions 5, 2, 9 in the body: the second and the third one repeat the first.
+	for _, dup := range []struct {
+		name  string
+		index int
+		value uint16
+	}{{"neighbouring repeat", 1, 5}, {"repeat that is not neighbouring", 2, 5}} {
+		b.relayRegions = []uint16{5, 2, 9}
+		body, err := b.encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary.BigEndian.PutUint16(body[first+2*dup.index:], dup.value)
+		_, err = parseBase(body)
+		wantRefusal(t, err, MalformedObject)
+	}
 }
 
 // TestBaseRefusals changes a base byte by byte, at the offsets of its fixed fields, its relay list

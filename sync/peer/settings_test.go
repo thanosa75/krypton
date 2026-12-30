@@ -8,18 +8,21 @@ import (
 )
 
 // settingNames lists every field of Settings. A new field must be added here and in validate.
-var settingNames = []string{"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait", "AnnounceInterval"}
+var settingNames = []string{"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait", "RegionTimeout", "EarlierRegionRetry", "PathLost", "AnnounceInterval"}
 
 func TestDefaultSettings(t *testing.T) {
 	got := DefaultSettings()
 	want := Settings{
-		CodeLifetime:     10 * time.Minute,
-		ListRefresh:      24 * time.Hour,
-		ControlKeepAlive: 50 * time.Second,
-		RemovalClose:     10 * time.Second,
-		NodeStop:         5 * time.Second,
-		RecoveryWait:     60 * time.Second,
-		AnnounceInterval: 60 * time.Second,
+		CodeLifetime:       10 * time.Minute,
+		ListRefresh:        24 * time.Hour,
+		ControlKeepAlive:   50 * time.Second,
+		RemovalClose:       10 * time.Second,
+		NodeStop:           5 * time.Second,
+		RecoveryWait:       60 * time.Second,
+		RegionTimeout:      10 * time.Second,
+		EarlierRegionRetry: 10 * time.Minute,
+		PathLost:           30 * time.Second,
+		AnnounceInterval:   60 * time.Second,
 	}
 	if got != want {
 		t.Errorf("DefaultSettings() = %+v, want %+v", got, want)

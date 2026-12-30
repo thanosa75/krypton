@@ -26,11 +26,11 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 25 | Check the 50 s keep-alive that `tsnet` sends to the control server, which the tests did not reach, and logout at close. Both are open in the notes of `sync/peer/engine.go` (B-03) | none |
 | 26 | Check which path a connection between two nodes takes when the addresses are known, direct or through a relay. Not recorded yet. With the addresses left out, KR-043 shows the relay path (`TestRelaySessionMiB`). `TestNodesConnectThroughRelay` does not record the path (B-04) | none |
 | 27 | Check that `tsnet` opens no IPv4 address. The tests show only the IPv6 address of N-03 (B-05) | none |
-| 28 | Test more than one region and relay: the order of the regions and the home region of another device are not tested (B-06) | none |
+| 28 | Test more than one region and relay further. The tests of KR-046 use loopback relays only. No integration test covers the loss of the second or third region while the home region answers; such a loss is seen only at the interval of EarlierRegionRetry (N-54). Relays of Tailscale are not tested (B-06) | none |
 | 29 | Confirm on macOS and Windows that DERP, WireGuard and UDP connections do not reach the network through the destination hook. The `tsnet` doc comment says they do not use it, and no UDP hook was found (B-07, not confirmed) | none |
 | 30 | Check port mapping (UPnP, NAT-PMP, PCP) and proxy environment variables for `tsnet`. No setting turns port mapping off in `peer` | none |
 | 31 | Check name lookups of `tsnet` for the other addresses. The control address is a literal IP, so the control connection makes no name lookup | none |
-| 32 | Pass the relay list and the member list to the network node, or merge the types. The node takes `[]NetRelayRegion` and `[]NetDevice`, while the relay list gives `RelayList.Regions` (`[]RelayRegion`) and the member list gives `[]Device`. No code converts one into the other. `NetRelay` has no field for `STUNOnly`. `Device` has no discovery key and no access, and can name several relay regions where `NetDevice` takes one | none |
+| 32 | Pass the member list to the network node, or merge the types. The node takes `[]NetDevice`, while the member list gives `[]Device`. No code converts one into the other. The relay list is converted by `netRegions`, which skips `STUNOnly` relays (KR-046). `Device` has no discovery key and no access, and can name several relay regions where `NetDevice` takes one | none |
 | 33 | Closing a `*Conn` of a device with `AccessRecovery` removes the device from the node at once, so bytes written just before `Close` may be lost. The side that answers a recovery session must wait for the peer to close first, or the node needs a grace period. This is not decided (`sync/peer/node.go`, comment on `Close`) | KR-042 |
 | 34 | Build the `old-key` session: the rules of Table 7 of [PEER_SPEC.md](PEER_SPEC.md) for a lower and a higher key number, and the second `PROOF`. `sync/peer/proof.go` refuses every other key number until then (VD-56) | KR-039 |
 | 35 | Accept `REMOVAL_NOTICE` after the first `PROOF` of the other side (P-35). Stages 1 and 2 and the clock stage refuse it as out of order until then | KR-038 |
@@ -39,6 +39,8 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 39 | Local discovery on networks with IPv6 only. Discovery uses IPv4 multicast only (`sync/peer/mdnssocket.go`) | KR-048 or later |
 | 40 | The macOS app needs `NSLocalNetworkUsageDescription`, and the service type under `NSBonjourServices`, in its `Info.plist`, or the system refuses the local network. This comes from Apple's general rules (TN3179, see [doc/README.md](README.md), sources A1 and A2). It was not tried on a Mac | KR-065 or later |
 | 41 | Until KR-144, a change of addresses reaches other devices only when the caller transports the signed record and calls `Apply` | KR-144 |
+| 42 | Nothing calls `Regions.Update` or `OpenRegions` outside the tests. The relay list refresh does not yet change the regions of a running node, and the member list is not passed to the node (item 32) | KR-044 |
+| 43 | KR-044 must put the checks of N-53 and N-54 into its limits: at most 8 probes at a time, one short TLS connection every `PathLost` to the home region of each group and device, one to each other region every `EarlierRegionRetry`, and the probe times of `RegionTimeout` (VD-62) | KR-044 |
 
 ## Dark factory
 

@@ -2040,3 +2040,15 @@ func TestRelayListAddressRules(t *testing.T) {
 		expectRefusal(t, err, refusalLimitExceeded)
 	}
 }
+
+// TestBaseRelayRegionsKeepTheirOrder checks that a base keeps its relay regions in
+// the order of the list (G-01): any order is accepted, a repeated region is refused.
+func TestBaseRelayRegionsKeepTheirOrder(t *testing.T) {
+	w := newTestWorld(t)
+	w.base.RelayRegions = []uint16{10, 4, 25}
+	w.checkedBase(w.sign(w.groupSeed, labelSignBase, w.base.encode))
+
+	w.base.RelayRegions = []uint16{10, 4, 10}
+	_, err := checkBase(w.chain, w.sign(w.groupSeed, labelSignBase, w.base.encode))
+	expectRefusal(t, err, refusalMalformedObject)
+}

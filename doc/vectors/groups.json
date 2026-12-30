@@ -1,6 +1,6 @@
 {
   "spec": "doc/PEER_GROUPS_SPEC.md",
-  "version": 2,
+  "version": 3,
   "vectors": [
     {
       "name": "recovery-signing-public-key",

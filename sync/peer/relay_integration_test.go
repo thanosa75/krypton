@@ -6,8 +6,9 @@ package peer
 // a STUN server on 127.0.0.1, in this process. Outputs: a testRelay, whose region is
 // used in NodeConfig.Relays, which records every packet that a client sends to the
 // relay, which can change, repeat or drop packets, and which counts the bytes that
-// it passes on. Calls: derpserver and derp (tailscale.com), net/http/httptest, and
-// loopbackDialer for the raw clients.
+// it passes on. startRegionRelay adds a fixed delay before the probe answers and stop
+// and restart, which keep the ports and the certificate. Calls: derpserver and derp
+// (tailscale.com), net/http/httptest, and loopbackDialer for the raw clients.
 //
 // The server is wrapped at the HTTP handler of /derp. After the TLS of the test server
 // is ended, the handler takes the connection through http.Hijacker, and the wrapper
@@ -33,12 +34,14 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"tailscale.com/derp"
 	"tailscale.com/derp/derpserver"
+	"tailscale.com/net/stun"
 	"tailscale.com/net/stun/stuntest"
 	"tailscale.com/types/key"
 )
@@ -59,7 +62,7 @@ type relayPair struct {
 }
 
 // testRelay is a DERP server of the test process that records the packets and can
-// change them. It is returned by startRecordingRelay.
+// change them. It is returned by startRecordingRelay or startRegionRelay.
 type testRelay struct {
 	region NetRelayRegion
 	addr   string         // 127.0.0.1:port of the DERP server
@@ -73,6 +76,21 @@ type testRelay struct {
 	fault    func(relayPacket) [][]byte
 	faulted  int
 	passed   map[relayPair]int
+	hijacked map[net.Conn]bool // connections taken over by the DERP handler, closed by stop
+	probes   int               // requests of /derp/probe
+
+	// Fields of startRegionRelay, which can stop and restart. lifeMu guards them.
+	lifeMu   sync.Mutex
+	tb       testing.TB
+	id       uint16
+	cert     tls.Certificate
+	delay    time.Duration
+	handler  http.Handler
+	srv      *http.Server // nil while the relay is stopped
+	tcp      net.Listener // DERP listener; nil while stopped
+	stunConn net.PacketConn
+	stunDone chan struct{}
+	stunPort int
 }
 
 // startTestRelay runs a recording relay and returns its region. The relay stops at
@@ -232,8 +250,194 @@ func (w recordingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("test relay: hijack: %w", err)
 	}
+	w.relay.trackHijacked(conn)
 	rc := &relayConn{Conn: conn, src: brw.Reader, relay: w.relay}
 	return rc, bufio.NewReadWriter(bufio.NewReader(rc), brw.Writer), nil
+}
+
+// trackHijacked records a connection that the DERP handler took over, so that stop can close it.
+func (r *testRelay) trackHijacked(conn net.Conn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hijacked == nil {
+		r.hijacked = map[net.Conn]bool{}
+	}
+	r.hijacked[conn] = true
+}
+
+// probeCount returns the number of requests of /derp/probe that the relay has answered or started.
+func (r *testRelay) probeCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.probes
+}
+
+// startRegionRelay runs a relay of region id on 127.0.0.1, with its own certificate and STUN
+// server. Its /derp/probe and /derp/latency-check answer after delay; a request that ends before that gets no answer.
+// The relay can stop and restart on the same ports (stop, restart). It stops at the end of the test.
+func startRegionRelay(t *testing.T, id uint16, delay time.Duration) *testRelay {
+	t.Helper()
+	ts := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := ts.TLS.Certificates[0]
+	leaf := ts.Certificate()
+	ts.Close()
+
+	r := &testRelay{
+		keys:     map[[32]byte]bool{},
+		passed:   map[relayPair]int{},
+		hijacked: map[net.Conn]bool{},
+		tb:       t,
+		id:       id,
+		cert:     cert,
+		delay:    delay,
+	}
+	r.pool = x509.NewCertPool()
+	r.pool.AddCert(leaf)
+	// The DERP server logs nothing: t.Logf must not be called after the test ends.
+	derpSrv := derpserver.New(key.NewNode(), func(string, ...any) {})
+	t.Cleanup(func() { _ = derpSrv.Close() })
+	mux := http.NewServeMux()
+	mux.Handle("/derp", recordingHandler(r, derpserver.Handler(derpSrv)))
+	mux.HandleFunc("/derp/probe", r.answerProbe)
+	// netcheck measures the HTTPS latency of a region at /derp/latency-check. Without this
+	// path it gets 404 for every region, and the home region of a node is then chosen arbitrarily.
+	mux.HandleFunc("/derp/latency-check", r.answerProbe)
+	r.handler = mux
+
+	if err := r.listen(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.stop)
+
+	sum := sha256.Sum256(leaf.Raw)
+	derpPort := r.tcp.Addr().(*net.TCPAddr).Port
+	r.region = NetRelayRegion{
+		ID:   id,
+		Code: fmt.Sprintf("region-%d", id),
+		Relays: []NetRelay{{
+			Host:     "127.0.0.1",
+			IPv4:     netip.MustParseAddr("127.0.0.1"),
+			DERPPort: derpPort,
+			STUNPort: r.stunPort,
+			CertName: "sha256-raw:" + hex.EncodeToString(sum[:]),
+		}},
+	}
+	return r
+}
+
+// answerProbe counts the request and answers it after the delay of the relay. The timer
+// ends with the request, so a probe that gives up does not hold the handler.
+func (r *testRelay) answerProbe(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	r.probes++
+	r.mu.Unlock()
+	timer := time.NewTimer(r.delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-req.Context().Done():
+		return
+	}
+	derpserver.ProbeHandler(w, req)
+}
+
+// listen starts the DERP and STUN servers. The first call takes new ports on 127.0.0.1; a later
+// call takes the same ports, so that the nodes and the regions still hold the right addresses.
+func (r *testRelay) listen() error {
+	derpAddr, stunAddr := "127.0.0.1:0", "127.0.0.1:0"
+	if r.addr != "" {
+		derpAddr = r.addr
+		stunAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(r.stunPort))
+	}
+	tcp, err := net.Listen("tcp", derpAddr)
+	if err != nil {
+		return fmt.Errorf("test relay %d: listen: %w", r.id, err)
+	}
+	pc, err := net.ListenPacket("udp4", stunAddr)
+	if err != nil {
+		_ = tcp.Close()
+		return fmt.Errorf("test relay %d: listen for STUN: %w", r.id, err)
+	}
+	r.addr = tcp.Addr().String()
+	r.stunPort = pc.LocalAddr().(*net.UDPAddr).Port
+	r.tcp = tcp
+	r.stunConn = pc
+	r.stunDone = make(chan struct{})
+	// A new server each time: a server that was closed does not serve again.
+	r.srv = &http.Server{
+		Handler: r.handler,
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{r.cert},
+			NextProtos:   []string{"http/1.1"},
+			MinVersion:   tls.VersionTLS12,
+		},
+	}
+	go func(srv *http.Server, ln net.Listener) { _ = srv.ServeTLS(ln, "", "") }(r.srv, tcp)
+	go serveSTUN(pc, r.stunDone)
+	return nil
+}
+
+// serveSTUN answers the STUN binding requests of pc with the address of the sender. It ends
+// when pc is closed, and closes done.
+func serveSTUN(pc net.PacketConn, done chan<- struct{}) {
+	defer close(done)
+	buf := make([]byte, 64<<10)
+	for {
+		n, src, err := pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		if !stun.Is(buf[:n]) {
+			continue
+		}
+		txid, err := stun.ParseBindingRequest(buf[:n])
+		if err != nil {
+			continue
+		}
+		ua, ok := src.(*net.UDPAddr)
+		if !ok {
+			continue
+		}
+		_, _ = pc.WriteTo(stun.Response(txid, ua.AddrPort()), src)
+	}
+}
+
+// stop closes the DERP listener, every connection of it, hijacked ones included, and the
+// STUN server. It does nothing when the relay is already stopped.
+func (r *testRelay) stop() {
+	r.lifeMu.Lock()
+	defer r.lifeMu.Unlock()
+	if r.srv == nil {
+		return
+	}
+	_ = r.srv.Close()
+	_ = r.tcp.Close()
+	r.mu.Lock()
+	conns := make([]net.Conn, 0, len(r.hijacked))
+	for c := range r.hijacked {
+		conns = append(conns, c)
+	}
+	r.hijacked = map[net.Conn]bool{}
+	r.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	_ = r.stunConn.Close()
+	<-r.stunDone
+	r.srv, r.tcp, r.stunConn = nil, nil, nil
+}
+
+// restart listens again on the ports of the relay, with the same certificate. It does nothing
+// when the relay is running.
+func (r *testRelay) restart() {
+	r.lifeMu.Lock()
+	defer r.lifeMu.Unlock()
+	if r.srv != nil {
+		return
+	}
+	if err := r.listen(); err != nil {
+		r.tb.Fatal(err)
+	}
 }
 
 // relayConn is the server side of a DERP connection, as the test relay gives it to the
