@@ -1791,7 +1791,9 @@ func TestReplacedRecoveryKeyRefused(t *testing.T) {
 
 // TestRecoveryIgnoresTheLostDevice checks criterion 2 (M-15, M-16, M-20): the objects of the lost device and of the old
 // key, in about 200 orders with random splits and one-at-a-time calls, give the list of the recovery alone. The device
-// that the old base admitted is not listed, and every refusal of an old object is one of four codes.
+// that the old base admitted is not listed, and every refusal of an old object is one of four codes. The one exception
+// is a record of the lost device that names the new key number: it is signed with a transport key, not with the
+// replaced group key, and G-32 refuses it WRONG_KEY_NUMBER while an old base is in force.
 func TestRecoveryIgnoresTheLostDevice(t *testing.T) {
 	f := fixtures(t)
 	anchor := f.anchorLink(t)
@@ -1807,6 +1809,8 @@ func TestRecoveryIgnoresTheLostDevice(t *testing.T) {
 	old10 := f.baseUnder(t, anchor, 10, []deviceEntry{f.admin.entry, f.phone.entry, late.entry}, nil)
 	oldHandover := f.baseUnder(t, handover, 12, []deviceEntry{f.phone.entry, f.admin.entry}, nil)
 	keyNumber := f.keyUnder(t, first)
+	adminRecord := f.record(t, f.admin, keyNumber, 3, pattern(0x9e, networkKeyLength), []uint16{1}, addrs)
+	lateRecord := f.record(t, late, keyNumber, 1, pattern(0x9f, networkKeyLength), []uint16{4}, addrs)
 
 	objs := []*signedObject{
 		first.object, firstBase,
@@ -1815,8 +1819,7 @@ func TestRecoveryIgnoresTheLostDevice(t *testing.T) {
 		f.addition(t, late, lateAdded.entry),
 		f.update(t, f.admin, 2, pattern(0x9c, networkKeyLength), 1),
 		f.update(t, late, 1, pattern(0x9d, networkKeyLength), 1),
-		f.record(t, f.admin, keyNumber, 3, pattern(0x9e, networkKeyLength), []uint16{1}, addrs),
-		f.record(t, late, keyNumber, 1, pattern(0x9f, networkKeyLength), []uint16{4}, addrs),
+		adminRecord, lateRecord,
 		sealConfirmation(t, f.admin, f.confirmationOf(f.admin, old10)),
 		sealConfirmation(t, late, f.confirmationOf(late, oldHandover)),
 	}
@@ -1826,7 +1829,9 @@ func TestRecoveryIgnoresTheLostDevice(t *testing.T) {
 	}
 
 	ref := mergeAll(t, f.state(), []*signedObject{first.object, firstBase})
-	allowed := []Code{StaleLink, LostFork, UnknownSigner, AdditionByRemovedDevice}
+	// OLDER_VERSION is the refusal of old9 while the anchor is in force and old10 is in the call (M-3).
+	allowed := []Code{StaleLink, LostFork, UnknownSigner, AdditionByRemovedDevice, OlderVersion}
+	numberRefused := map[[identifierLength]byte]bool{adminRecord.digest: true, lateRecord.digest: true}
 	rng := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- fixed seed, a test needs repeatable orders
 	for i := range 200 {
 		order := slices.Clone(objs)
@@ -1859,6 +1864,9 @@ func TestRecoveryIgnoresTheLostDevice(t *testing.T) {
 			t.Fatalf("order %d lists a device of the lost device or of the old key", i)
 		}
 		for _, r := range refusals {
+			if r.Code == WrongKeyNumber && numberRefused[r.Digest] {
+				continue
+			}
 			if !slices.Contains(allowed, r.Code) {
 				t.Fatalf("order %d refuses an object with %s, which is not one of %v", i, r.Code, allowed)
 			}
