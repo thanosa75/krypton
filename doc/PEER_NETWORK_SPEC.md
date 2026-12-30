@@ -410,7 +410,7 @@ Built (KR-044). Tailscale v1.106.8 has an app name in two places: the field `DER
 
 **N-46** Wait after a refusal or a rate message. The wait after the n-th refusal is:
 
-- base = min(1,000 × 2^(n − 1), 300,000) ms, for n from 1 to 16; the base is 300,000 ms for n above 16;
+- base = min(1,000 × 2^(n − 1), 300,000) ms, for every n from 1 (the base is 300,000 ms from n = 10 on);
 - wait = base + floor(base × r / 327,680), where r is a random value from 0 to 65,535.
 
 The random term adds 0% to just under 20% of the base. The wait is never less than the base. Table 14 gives the bases.
@@ -435,8 +435,8 @@ Built (KR-044, `sync/peer/relaylimit.go` and `sync/peer/relaygate.go`). A token 
 
 **N-48** How `peer` stops `tsnet` from using a relay for a time:
 
-- The one function of N-42 returns an error at once for a relay of a region that is waiting. No packet leaves the device.
-- The relay list that the control server gives to the node leaves out a waiting region, while another of the three regions is usable.
+- The relay list that the control server gives to the node leaves out a waiting region, while another region is not waiting.
+- The relay gate closes a new local connection to a waiting region before any dial, so the one function of N-42 is not called for that region.
 
 Both measures end when the wait ends. When all three regions wait, local and direct connections go on. The state of the group is then "waiting until" a time.
 
@@ -587,7 +587,7 @@ Of this document, these parts have been tested in code, in `sync/peer`:
 - the relay list of N-28 with the address rules of N-29 (KR-045);
 - a session through a relay (KR-043), in `relay_session_integration_test.go` with the build tag `integration`: `TestRelaySessionMiB`, `TestRelaySeesNoText`, `TestRelayFaults`, `TestRelayChangesEverything`, `TestRelayStranger`, `TestRelayAddresses` and `TestRelayRefusals`. The relay is the test relay of `relay_integration_test.go`, and the test dialler refuses every address but loopback (N-51, `loopback_test.go`). `TestNewNetworkKey` in `identity_test.go` checks the new network key of a device;
 - the packet size of the relay (B-09): `TestRelayPacketLimit`, with two raw clients of the library and the test relay, and no node;
-- the relay gate and its limits (N-45 to N-49, KR-044), with the test files of `sync/peer`: `relayretry_test.go` checks the waits of N-46, vector 25, the sequence from 1 s to 5 min, the variation, the restart, and at most 20 attempts in a simulated hour; `relaylimit_test.go` checks N-47 with 5 MiB in every 10 s window, two users, late timers and cancellation; `relaygate_test.go` checks the gate with a fake dialer and simulated clocks, including one connection per region, the count of dials in an hour, the reset after 1 minute, the at most 20 dials in an hour of N-46, the traffic limit of N-47, the regions that leave out a waiting region, and the states; `node_test.go`, `control_test.go` and `engine_test.go` check the node's states, the gate entries of the map, and the app name of N-45. `relaygate_integration_test.go` (build tag `integration`) runs a DERP client through the gate to a local TLS server that answers 429, and a full node through its gate;
+- the relay gate and its limits (N-45 to N-49, KR-044), with the test files of `sync/peer`: `relayretry_test.go` checks the waits of N-46, vector 25, the sequence from 1 s to 5 min, the variation, the restart, and at most 20 attempts in a simulated hour (N-46); `relaylimit_test.go` checks N-47 with 5 MiB in every 10 s window, two users, late timers and cancellation; `relaygate_test.go` checks the gate with a fake dialer and simulated clocks, including one connection per region, the reset after 1 minute, at most 20 dials in a simulated hour (N-46), the traffic limit of N-47, the regions that leave out a waiting region, and the states; `node_test.go`, `control_test.go` and `engine_test.go` check the node's states, the gate entries of the map, and the app name of N-45. `relaygate_integration_test.go` (build tag `integration`) runs a DERP client through the gate to a local TLS server that answers 429, and a full node through its gate;
 
 The tests of KR-143 also check these obligations, in part:
 
