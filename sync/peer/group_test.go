@@ -1175,7 +1175,9 @@ func TestNoPrintableSecret(t *testing.T) {
 		got = append(got, typ.Method(i).Name)
 	}
 	// Accept and Dial are the exchange of the member list (listexchange.go, KR-032).
-	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "SignedBase", "SignedLink"}
+	// RemovalUnconfirmed, RemoveDevice and RemovePerson are the removal (removal.go, KR-038); they return
+	// device ids and errors, never a key.
+	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "RemovalUnconfirmed", "RemoveDevice", "RemovePerson", "SignedBase", "SignedLink"}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods of *Group = %v, want %v", got, want)
