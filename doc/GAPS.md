@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, and the chain rules of KR-041 build part of GAP-41**, 2026-12-30. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, and the chain rules of KR-041 build part of GAP-41**, 2026-12-30. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -15,7 +15,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-09 | Rule fixed, work planned | 3 |
 | GAP-10 | Rule fixed, work planned | 2 |
 | GAP-11 | Rule fixed, part built, work planned | 2 |
-| GAP-12 | Rule fixed, built in part (KR-043) | 2 |
+| GAP-12 | Rule fixed, built in part (KR-043, KR-046) | 2 |
 | GAP-13 | Rule fixed, work planned | 3 measure, 6 decide on cleanup |
 | GAP-14 | Rule fixed, work planned | 2 |
 | GAP-15 | Rule fixed, work planned | 2 |
@@ -73,7 +73,7 @@ None remain here. They belong to esync.
 | GAP-09 | No sync among many devices exists. The esync engine copies one way, between one sender and one receiver. | New `replica` package with its own specification | L |
 | GAP-10 | Nothing gives a device a lasting identity in a group. The network keys of `tsnet` identify a node, but prove identity with X25519 only. | New `peer` package with ML-DSA-65 device keys. Specification: [PEER_SPEC.md](PEER_SPEC.md). | L |
 | GAP-11 | A device cannot be found again after its address changes. `tsnet` needs a relay or a known address for the first contact. | Built in KR-048: local discovery on the local network, and a typed or last known address that the caller gives to `Discovery.OpenAddress`. Open: storing the last known address, and giving the addresses to `tsnet` (KR-049). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |
-| GAP-12 | Devices on different networks cannot connect without help from outside. | `tsnet` with DERP relays from Tailscale's list, and direct connections where the networks allow them (README section 4). Sessions through a test relay are tested on one Linux computer (KR-043). Not yet tested between real networks. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | L |
+| GAP-12 | Devices on different networks cannot connect without help from outside. | `tsnet` with DERP relays from Tailscale's list, and direct connections where the networks allow them (README section 4). Sessions through a test relay are tested on one Linux computer (KR-043). KR-046 builds the choice of the three regions of a group: the order (N-30), the measurement (N-53), the checks and the home region (N-54, N-55), and the meeting region (N-32). These are tested with loopback relays. Not built: the contact address exchange (KR-144) and the waits of N-46 (KR-044). Not yet tested between real networks. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | L |
 | GAP-13 | An immutable record history grows without limit, and ML-DSA-65 adds 3,309 bytes to each record. | Keep the full history in the first release and measure it at the capacity target. Decide on cleanup for iPhone in phase 6 (VD-18) | S |
 | GAP-14 | Two administering devices could change membership at the same time while offline. | One administering device in v1, transferable and recoverable (VD-07). The stories assume one for each group (Q-34). Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 5 | M |
 | GAP-30 | Pairing is between two machines. Pairing every pair among 20 devices would take 190 codes. | Signed member list that spreads with the records; each device pairs once. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), sections 3.3 and 11. Built in KR-032: the member list is exchanged in every session, so each device pairs once and the others learn of it through the list. The introduction of an unknown device follows with KR-144. | M |

@@ -14,8 +14,8 @@ Both programs use the same standard library, so this program is not a fully inde
 ## Status
 
 - `PEER_SPEC.md` and `peer.json`: version 2, 19 vectors recalculated.
-- `PEER_NETWORK_SPEC.md` and `network.json`: version 3, 25 vectors recalculated.
-- `PEER_GROUPS_SPEC.md` and `groups.json`: version 2, 46 vectors recalculated and 63 invalid examples judged.
+- `PEER_NETWORK_SPEC.md` and `network.json`: version 4, 25 vectors recalculated.
+- `PEER_GROUPS_SPEC.md` and `groups.json`: version 3, 46 vectors recalculated and 63 invalid examples judged.
 
 The committed output is in `result.txt`. Its last line is `differences: 0`.
 
@@ -44,9 +44,9 @@ Corrections of my own (none of them changed a value that the vectors expected):
 - The base58 test first assumed that every 21-byte code fits in 28 characters. `PEER_NETWORK_SPEC.md` N-08 limits that to version bytes 1 to 15, so the test now checks that a larger number is refused. The program code was not changed.
 - The test that forbids a sleep call matched its own failure message. The message was reworded.
 
-## Notes on network specification version 3
+## Notes on network specification versions 3 and 4
 
-Version 3 of `PEER_NETWORK_SPEC.md` (KR-143) changed no vector. The program accepts versions 1 to 3 for this specification. The 25 vectors of `network.json` were recalculated from the text and matched on this run.
+Version 3 of `PEER_NETWORK_SPEC.md` (KR-143) and version 4 (KR-046) changed no vector. The program accepts versions 1 to 4 for this specification, and versions 1 to 3 for `PEER_GROUPS_SPEC.md`, whose version 3 (KR-046) changed the rule for relay regions: they keep the order of the group and must not repeat. This program does not check that rule. The 25 vectors of `network.json` were recalculated from the text and matched on this run.
 
 ## Notes on version 2
 

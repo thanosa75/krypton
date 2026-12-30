@@ -66,7 +66,7 @@ type GroupOptions struct {
 	GroupName    string   // at most 200 bytes of UTF-8
 	PersonName   string   // at most 200 bytes of UTF-8
 	DeviceName   string   // at most 100 bytes of UTF-8
-	RelayRegions []uint16 // at most 16, no duplicates, in any order
+	RelayRegions []uint16 // at most 16, no duplicates, no 0, in the order of the group, the nearest first (MeasureRegions gives the three fastest)
 }
 
 // Group is one group as this device knows it: its identifier, the identity of
@@ -255,7 +255,7 @@ func firstList(groupID GroupID, linkBody, signedBase []byte) (*listState, error)
 }
 
 // checkOptions checks the options of CreateGroup before any random byte is read.
-// It returns a sorted copy of the relay regions, so that the caller's slice is not changed.
+// It returns a copy of the relay regions in the given order, so that the caller's slice is not changed.
 func checkOptions(options GroupOptions) ([]uint16, error) {
 	if err := checkText("group name", options.GroupName, maxGroupName); err != nil {
 		return nil, err
@@ -266,17 +266,24 @@ func checkOptions(options GroupOptions) ([]uint16, error) {
 	if err := checkText("device name", options.DeviceName, maxDeviceName); err != nil {
 		return nil, err
 	}
-	if len(options.RelayRegions) > maxRelayRegions {
-		return nil, invalid("relay regions have %d entries, the limit is %d", len(options.RelayRegions), maxRelayRegions)
+	return checkRelayRegions(options.RelayRegions)
+}
+
+// checkRelayRegions checks relay regions of a group: at most maxRelayRegions, none of them 0, and none
+// given twice. It returns a copy in the order given, which is the order of the group (N-29).
+func checkRelayRegions(regions []uint16) ([]uint16, error) {
+	if len(regions) > maxRelayRegions {
+		return nil, invalid("relay regions have %d entries, the limit is %d", len(regions), maxRelayRegions)
 	}
-	regions := slices.Clone(options.RelayRegions)
-	slices.Sort(regions)
-	for i := 1; i < len(regions); i++ {
-		if regions[i] == regions[i-1] {
-			return nil, invalid("relay region %d is given twice", regions[i])
+	for i, r := range regions {
+		if r == 0 {
+			return nil, invalid("relay region 0 is not a region")
+		}
+		if slices.Contains(regions[:i], r) {
+			return nil, invalid("relay region %d is given twice", r)
 		}
 	}
-	return regions, nil
+	return slices.Clone(regions), nil
 }
 
 // checkText returns an error unless the text is valid UTF-8 and at most limit bytes long.

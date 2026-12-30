@@ -287,6 +287,16 @@ func (s *listState) digest() [identifierLength]byte {
 	return listDigest(ds)
 }
 
+// refusedBase returns the error for a base that the merge did not put in force: the code of its refusal.
+func refusedBase(refusals []Refusal, base *signedObject) error {
+	for _, r := range refusals {
+		if r.Digest == base.digest && r.Kind == base.kind {
+			return &Error{Code: r.Code, Err: fmt.Errorf("the new base is refused: %s", r.Code)}
+		}
+	}
+	return mismatchError(baseName, errBaseNotInForce)
+}
+
 // sameState reports whether two states hold the same base and the same kept changes, by their bytes.
 func sameState(a, b *listState) bool {
 	sameBase := (a.base == nil && b.base == nil) || (a.base != nil && b.base != nil && bytes.Equal(a.base.raw, b.base.raw))

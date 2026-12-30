@@ -2,19 +2,19 @@
 
 | | |
 |---|---|
-| Status | version 2 **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md); the changes of version 3 come from KR-143 and are not reviewed |
-| Specification version | 3 |
+| Status | version 2 **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md); the changes of version 3 come from KR-143 and the changes of version 4 from KR-046; neither is reviewed |
+| Specification version | 4 |
 | Date | 2026-12-30 |
-| Story | KR-024, reviewed under KR-025; version 3 from KR-143 |
+| Story | KR-024, reviewed under KR-025; version 3 from KR-143; version 4 from KR-046 |
 | Test vectors | `doc/vectors/network.json`, made by the generator in `doc/vectors`. Command: `cd doc/vectors && go run .`. `go test ./...` compares the generator with the file and checks this document |
 | Not included | Keys, sessions and identifiers: `PEER_SPEC.md`. Membership, the signed addition and the signed removal: KR-023, in `PEER_GROUPS_SPEC.md`. The two signed bodies are placeholders in the vectors. The methods with which `tsnet` opens direct paths |
 
 ## 0. Scope, status and conventions
 
-This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The joining code (N-07 to N-09) and its validity (N-10) are implemented there too (KR-034). The tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16) are implemented in KR-031; sending a record is not. The relay list of N-28, and the check and separate storage of its address (N-29), are implemented too (KR-045, working default VD-52). Taking the address from the signed base and the announcement are not. Since KR-143, `sync/peer` also runs the network node of each group, with its control server inside the app (N-41), its packet filter (N-05) and its destination policy (N-42). Since KR-048, `sync/peer` also announces each device on the local network and finds the devices of the group there. The local announcement of a device (N-36 to N-38) is implemented in KR-048, without the `INTRODUCTION` that KR-144 adds. Sessions over a connection that the caller provides are implemented (KR-028). Since KR-043, a session also runs over two nodes through a relay, in the test process. The rest, the joining exchange and the relay order among it, is planned behaviour. The external security review (SEC-V13) follows in phase 5.
+This document gives the rules, bytes and limits that `peer` uses to find and reach the devices of a group. The network key pair of a group (N-01) is made, stored and loaded in `sync/peer` (KR-027). The joining code (N-07 to N-09) and its validity (N-10) are implemented there too (KR-034). The tunnel address (N-03, N-04) and the reading and checking of a signed device record (N-13 to N-16) are implemented in KR-031; sending a record is not. The relay list of N-28, and the check and separate storage of its address (N-29), are implemented too (KR-045, working default VD-52). Taking the address from the signed base and the announcement are not. Since KR-143, `sync/peer` also runs the network node of each group, with its control server inside the app (N-41), its packet filter (N-05) and its destination policy (N-42). Since KR-048, `sync/peer` also announces each device on the local network and finds the devices of the group there. The local announcement of a device (N-36 to N-38) is implemented in KR-048, without the `INTRODUCTION` that KR-144 adds. Sessions over a connection that the caller provides are implemented (KR-028). Since KR-043, a session also runs over two nodes through a relay, in the test process. Since KR-046, the first device can measure the relay list and keep the three fastest regions in the signed base of the group. Every device checks its three regions and chooses its home region and its meeting region (N-30 to N-32, N-53 to N-55). The contact address exchange (KR-144) and the waits of N-46 (KR-044) are not built. The rest, the joining exchange, is planned behaviour. The external security review (SEC-V13) follows in phase 5.
 
 - Every number is a proposed value.
-- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. Table 15 gives the results of the tests of KR-143 for B-03 to B-07, of KR-043 for B-04, and of KR-048 for B-01 and B-02. The other assumptions are not verified.
+- The trials KR-006, KR-007 and KR-008 are deferred (VD-44). They have no results. No value here rests on a trial. Section 10 lists the assumptions that a trial could overturn. Table 15 gives the results of the tests of KR-143 for B-03 to B-07, of KR-043 for B-04, of KR-046 for B-06, and of KR-048 for B-01 and B-02. The other assumptions are not verified.
 - The review accepts the working answers to Q-08, Q-20, Q-24, Q-29 and Q-36 that `doc/stories/README.md` records, until the owner confirms them (B-11).
 
 Conventions:
@@ -233,27 +233,39 @@ Section 3.6 of `PEER_SPEC.md` still applies to a session that runs over another 
 
 **N-28** The default relay list is <https://controlplane.tailscale.com/derpmap/default> (VD-25). The app contains a copy of the list. It refreshes the list over HTTPS at most once in `ListRefresh`, 24 hours. A downloaded list has at most 1 MiB (1,048,576 bytes). The app stops reading a larger one at this limit and treats the refresh as failed. When a refresh fails for any reason, the last valid copy stays in use (NET-12) and the caller gets the reason (KR-045 criterion 3).
 
-**N-29** The address of the list is the field `relay list address` of the signed base of the group (Q-36, `PEER_GROUPS_SPEC.md`). The field has 0 to 200 bytes. An empty field means the default list of N-28. Only `https` addresses are accepted. A joining device whose group uses another address enters that address by hand. The first device stores the three nearest regions, in order, in the signed member list. Only the administering device changes them.
+**N-29** The address of the list is the field `relay list address` of the signed base of the group (Q-36, `PEER_GROUPS_SPEC.md`). The field has 0 to 200 bytes. An empty field means the default list of N-28. Only `https` addresses are accepted. A joining device whose group uses another address enters that address by hand. The first device stores the three nearest regions, in order, in the signed base of the group, which the group signing key signs (`PEER_GROUPS_SPEC.md`). The regions keep that order. Only the administering device changes them, with a new base version. A base that changes them without the group signing key is refused. A region that appears twice is refused.
 
 **N-30** Relay order. Every device computes the same order of regions for a group:
 
-1. The regions of the group that are in the list come first, in the order of the group.
+1. The regions of the group that are in the list come first, in the order of the group. At most the first three regions of the group count.
 2. The other regions of the list come next, in ascending order of their rank. The rank of a region is 32 bytes: `derive(session part, region-rank, region)`, with the region as 2 bytes. Region 0 has no rank.
 3. A device uses the first three regions of the order (`relaySlots`).
 
-This order also fills the places of regions that have left the list. If all three regions of a group are gone, the first three of the order give the replacement. The order uses the session part, because a locked device needs it. Two lists give the same order for the regions that they share.
+This order also fills the places of regions that have left the list. If all three regions of a group are gone, the first three of the order give the replacement. The rank uses the session part, which is derived from the group key (`PEER_SPEC.md`, P-46). A locked device has the session part, so it can compute the order, as N-02 says for the contact address. A device without the session part cannot compute the order. Two lists give the same order for the regions that they share.
 
 The rank of region 4 is `164817a83c02bc2a11ab4f6cf5cd2fa1c2ceedf2f814710ea8338deec9d25b63` (vector 22).
 
 **N-31** Each device keeps its contact address connected in each of its three regions that it can reach. The home region of its node is the first of them. A region that cannot be reached for `RegionTimeout`, 10 s, is skipped. A device that cannot reach any of its three regions reports "no relay" to its caller, and local sessions continue.
 
-**N-32** Meeting region. The meeting region of two devices is the first region of one device's record that is also in the other device's record. Both sides compute the same region, because both follow the one order of N-30. Each side tells its own node that this is the relay region of the other device. Both devices then send one packet to that region, so that both nodes are connected there.
+**N-32** Meeting region. The meeting region of two devices is the first region of one device's record that is also in the other device's record. Both sides compute the same region, because both follow the one order of N-30. Each side tells its own node that this is the relay region of the other device. Each device then contacts the other in that region: its node sends a ping to the tunnel address of the other device, once the engine has loaded, and then every `PathLost`. Each attempt lasts at most `RegionTimeout`.
 
-**N-33** To look for another device, a device tries the contact address of the other device in each of its own three regions, in order. It waits `ExchangeWait`, 5 s, for an answer in each region.
+**N-33** Not built (KR-144). The planned rule: a device tries the contact address of the other device in each of its own three regions, in order, and waits `ExchangeWait`, 5 s, for an answer in each region. The node of this version contacts the other device only in the meeting region of N-32.
 
-**N-34** A device that has moved to a later region tries the earlier ones of its three regions again every `EarlierRegionRetry`, 10 min. It returns to an earlier region when that region can be reached again.
+**N-34** A device that has moved to a later region tries the earlier ones of its three regions again every `EarlierRegionRetry`, 10 min. Each such check probes all three regions (N-54). It returns to an earlier region when that region can be reached again.
 
 **N-35** Members do not meet when none of the three regions of one device can be reached by the other. For example, a device whose list holds only region 7 cannot meet a device whose three regions are 10, 4 and 25.
+
+**N-53** Measurement. The first device measures each region of the list once; other devices take the regions from the signed base and do not measure. The device makes one `GET /derp/probe` over HTTPS to each relay of the region, in turn, until one answers. The time of a probe runs from just before the request is written on the ready TLS connection until the header of the answer is read, so the name lookup and the TLS handshake are not counted. A probe fails when the connection, the certificate or the status fails. The certificate is checked as follows: with a pin (`sha256-raw:`) it must have that hash; with another name it must be valid for that name; otherwise it must be valid for the host name. Verification is never skipped, and TLS 1.2 is the least version. The answer must have status 200; any other status, 429 included, fails. The probe reads at most 4 KiB of the body and follows no redirect. A probe ends after `RegionTimeout`. At most 8 regions are measured at the same time. An unreachable region is left out. The device keeps the three fastest regions, the fastest first. Of two equal times, the region with the lower number comes first. The result goes into the signed base (N-29). When no region answers, the measurement fails with `NO_RELAY`.
+
+**N-54** Checks after the start. The home region is the first usable region of the order of N-30. The device checks the home region every `PathLost`, 30 s, and at the request of its caller. A check passes when the region answers within `RegionTimeout`.
+
+- A failed check is repeated after a pause of 1 s. The home region counts as lost when no attempt succeeds for `RegionTimeout`. Then the device probes the other two regions and publishes the new state: the usable regions, in order. The first usable region is the new home region.
+- All three regions are probed every `EarlierRegionRetry`, 10 min, while any region answers, also while the home region is the first of the order. So a second or third region that is lost, or that comes back, is seen at that interval. When the home region is not the first region of the order, a region that answers again becomes the home region at once (N-34).
+- When no region answers, the device probes all three regions again after a wait. The wait starts at `RegionTimeout` and doubles, up to `EarlierRegionRetry`. A success resets the wait.
+- A new list or new group regions start a new choice (`Update`).
+- The node uses the usable regions in order. While none answers, it keeps the last usable regions. When it has never had one, it uses all three.
+
+**N-55** Home region. The relay map of a node holds the usable regions of the three, in order. The first of them is the home region of the node. Each later region carries the setting `NoMeasureNoHome`, which stops the network stack from measuring that region or using it as home. The network stack therefore chooses no home region itself (B-07). The node also tells the network stack to prefer the first region, through the debug call `DebugForcePreferDERP`. Without that call the stack can keep a later region as home while traffic arrives from it. Only the first region can become the home region. While no region is usable, the node keeps the last map. A device contacts another device in the meeting region of N-32 only when that region is not the home region of its node. Then the node sends a disco ping there at once and every `PathLost`, so that both nodes are connected in that region. Each check of N-54 opens a short connection to a region, which ends with its request.
 
 Worked examples. The group regions are 10, 4 and 25 in examples 1 and 2. The relay list of device A is 1, 2, 4, 5, 7, 10, 12, 15, 18, 21, 25. The values come from the vector `relay-order`.
 
@@ -378,9 +390,9 @@ Table 13. Settings of `peer`, with the proposed defaults. A test checks each row
 | `RetryVariation` | 20% | Random variation added to each wait, upwards only (N-46) |
 | `RetryReset` | 1 min | A connection that lasted this long resets the wait to `RetryFirst` |
 | `ProbeInterval` | 10 s | Interval between probes of a path |
-| `PathLost` | 30 s | No answer to the probes for this long: the connection counts as lost and a new one is opened |
-| `RegionTimeout` | 10 s | A region that cannot be reached for this long is skipped (N-31) |
-| `EarlierRegionRetry` | 10 min | Interval for trying an earlier region again (N-34) |
+| `PathLost` | 30 s | No answer to the probes for this long: the connection counts as lost and a new one is opened. Also the interval of the home region check (N-54) and the interval of the contact packet to another device's region (N-32, N-55) |
+| `RegionTimeout` | 10 s | A region that cannot be reached for this long is skipped (N-31). Also the time of one probe (N-53), of one check of N-54, of one contact attempt, and the time without an answer after which the home region counts as lost (N-54) |
+| `EarlierRegionRetry` | 10 min | Interval for trying an earlier region again (N-34), and for probing all three regions while one answers (N-54). Also the largest wait between checks while no region answers (N-54) |
 | `ExchangeWait` | 5 s | Wait for an answer in each region, and interval of the repeated `JOIN_REQUEST` |
 | `ExchangeRate` | 20 per second | Messages processed for each address (N-21) |
 | `AnnounceInterval` | 60 s | Interval of the local announcement (N-37) |
@@ -400,7 +412,7 @@ Table 13. Settings of `peer`, with the proposed defaults. A test checks each row
 - the time after which a path counts as lost: `PathLost`;
 - the time to try earlier regions again: `EarlierRegionRetry`.
 
-Check against the other values: a path that is lost after 30 s (`PathLost`), then three exchange waits of 5 s (`ExchangeWait`), takes 30 + 3 × 5 = 45 s. This is below the 60 s of KR-046 and KR-049.
+Check against the other values: a path that is lost after 30 s (`PathLost`), then three exchange waits of 5 s (`ExchangeWait`), takes 30 + 3 × 5 = 45 s. This is below the 60 s of KR-046 and KR-049. Measured against the region checks of N-54, a home region that stops answering is lost at most 40 s after its last good check: 30 s until the next check, then 10 s without an answer (`RegionTimeout`). The other two regions are known at most 10 s later, so the device has a new home region within 50 s, which is below the 60 s of KR-046. A region that refuses at once is lost after about 40 s, because its attempts are repeated after 1 s pauses until `RegionTimeout` has passed.
 
 ## 8. Use of relays
 
@@ -434,7 +446,7 @@ The vector has n = 9 and r = 0x8000. Its wait is 256,000 + 25,600 = 281,600 ms (
 
 Both measures end when the wait ends. When all three regions wait, local and direct connections go on. The state of the group is then "waiting until" a time.
 
-**N-49** A group has at most one connection to a region for its node, and one connection to a region for its contact address. This holds for each key number that the device keeps. Two key numbers are kept only during a key change (Q-24). An open invitation adds one more connection.
+**N-49** A group has at most one connection to a region for its node, and one connection to a region for its contact address. This holds for each key number that the device keeps. Two key numbers are kept only during a key change (Q-24). An open invitation adds one more connection. The probes of N-53 are short connections of their own and are not counted here. Each check of N-54 is also a short connection that ends with its request, and it is not counted here either.
 
 **N-50** If the relays refuse the app. KR-008 has no result, so this case is prepared and not established. The list to use instead is <https://tailcat.dev/derpmap.json>. It holds the four separate, rate-limited relays that Tailscale runs for its tool `tailcat` and may withdraw at any time (GAP-36; source [T2] in `README.md`). Whether Krypton may use them is not known.
 
@@ -456,21 +468,21 @@ The other choice is an own list. The administering device changes the list addre
 
 Table 15. Assumptions that have not been verified. Each choice is behind the settings of Table 13, or behind the small interface around `tsnet` (GAP-38).
 
-| No. | Assumption | Trial or test | What changes if it is wrong | Result of the tests of KR-143, KR-043 and KR-048 |
+| No. | Assumption | Trial or test | What changes if it is wrong | Result of the tests of KR-143, KR-043, KR-046 and KR-048 |
 |---|---|---|---|---|
 | B-01 | Bonjour works with this service type, with a random host name and with own TXT fields, on macOS and Windows | KR-006 | Local discovery needs another form of announcement (section 6) | Built in KR-048 with our own packets, not with Bonjour (VD-59). Tested on a simulated network. `TestDiscoveryOnRealSockets` runs two devices on the real sockets of one computer, which find each other and open a session. Not verified between two machines, nor with Bonjour of macOS or Windows |
 | B-02 | Inbound TCP on the local network passes the firewall | KR-006 | The local connection fails. Relays remain | Not verified. The manual check of KR-048 with a Mac and a PC is not done |
 | B-03 | The requests of Table 11 are all that the node makes, and the keep-alive of 50 s works | KR-007, tests of KR-143 | Joining or the control channel fails. A request that is missing from the list gets HTTP 404 | Partly verified. `TestEnginesConnect`: the node asked only for the four paths of Table 11, and each was asked at least once. Not verified: the keep-alive as `tsnet` sends it, and logout at close |
 | B-04 | The node reports a discovery key that other devices need | KR-007, tests of KR-143 and KR-043 | The devices cannot find each other's node | Partly verified. `TestEnginesConnect` and `TestNodesConnect`: the nodes report their discovery keys and connect. `TestRelaySessionMiB`: with the addresses left out, the bytes of a session pass through the test relay. Not verified: which path a connection takes when the addresses are known. `TestNodesConnectThroughRelay` does not record the path |
 | B-05 | A tunnel works with IPv6 only and with the addresses of N-03 | KR-007, tests of KR-143 | The addressing of section 1 changes | Partly verified. `TestNodesConnect` and `TestEnginesConnect` exchange data on the IPv6 address of N-03. `TestControlFirstAnswerHoldsOwnNodeDevicesAndFilter`: the control server sends no IPv4 address. Not verified: that `tsnet` adds no IPv4 address itself |
-| B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change | Not verified. `TestNodesConnectThroughRelay` and `TestEnginesConnect` use one region with one relay. The order of regions and the home region of another device are not tested |
+| B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change | Partly verified (KR-046), in `regions_integration_test.go` with the tag `integration`, with three or four loopback relays: `TestMeasuredRegionsAreStored` (measurement, N-53); `TestMeetInSecondRegion` (meeting in the second region, N-32); `TestReturnToFirstRegion` (return to the first region, N-34); `TestOneSideSeesFirstRegion`; `TestNoRelayKeepsLocalSession`. Not verified: the public relays of Tailscale. No integration test covers the loss of the second or third region while the home region answers; such a loss is seen at the interval of N-54 |
 | B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 | Some connection bypasses the limit on destinations | Not confirmed. The `SystemDial` doc comment says that DERP and WireGuard do not use it, and no other public hook was found. `TestOrdinaryNetworkDestinations` (Linux amd64 only) passed, and every recorded destination was allowed. Not verified on macOS and Windows |
 | B-08 | The relays accept the app, the 256 KiB/s limit and the waits of N-46 | KR-008, deferred | The settings change. The fallback of N-50 is used | Not run. KR-008 is deferred |
 | B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes | Partly verified. `TestRelayPacketLimit`: a packet of 65,536 bytes passes unchanged from one client of the library to another, through the library's own test server, and `Send` refuses one of 65,537 bytes. Not verified: the public relays of Tailscale |
 | B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version | Not verified |
 | B-11 | The owner answers Q-08, Q-20, Q-24, Q-29 and Q-36 as recorded in `doc/stories/README.md` | Owner decision | Sections 2, 4, 5, 7 and 8 change | Owner decision. Not made in KR-143 |
 
-The review accepts B-01 to B-11 in R-20 until the trials, the tests and the owner decisions are done. The results of the tests of KR-143, KR-043 and KR-048 are in the last column. Every other assumption is not verified.
+The review accepts B-01 to B-11 in R-20 until the trials, the tests and the owner decisions are done. The results of the tests of KR-143, KR-043, KR-046 and KR-048 are in the last column. Every other assumption is not verified.
 
 ## 11. Test vectors
 
@@ -517,10 +529,10 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 | ID | Sections and obligations |
 |---|---|
 | NET-01 | N-16 (records signed by the transport key); `PEER_SPEC.md`, P-03 and P-08 (identifier and public key) |
-| NET-02 | N-30 to N-33 (relay order, meeting region, contact address in three regions) |
+| NET-02 | N-30 to N-32, N-53 to N-55 (relay order, meeting region, measurement and checks); N-33 (not built, KR-144) |
 | NET-03 | N-16 and N-19 (sealed messages, signed records); section 9 |
 | NET-04 | N-40, Table 10 (`tsnet` chooses the paths); Table 12 (router port mapping and multicast) |
-| NET-05 | Section 7 (`PathLost`, Table 10); N-44 |
+| NET-05 | Section 7 (`PathLost`, Table 10); N-44; N-54 |
 | NET-06 | N-19, N-21 and N-24 (messages that do not open or whose sender does not fit are dropped); N-23 (open invitation); N-41 (the node knows only the devices of the group) |
 | NET-07 | N-29 (the address of the list is a setting of the group); N-31 (local sessions continue without a relay); section 6 (local discovery); N-50 |
 | NET-08 | Section 1 (Table 2); N-02 |
@@ -528,12 +540,12 @@ Table 17. Requirements and gaps, with the sections and obligations that carry th
 | NET-10 | N-23 (temporary address left within 5 s) |
 | NET-11 | N-01 and N-02 (own key and addresses for each group); N-29 (own list address for each group) |
 | NET-12 | N-28 (default list, copy, daily refresh, size limit, last valid copy) |
-| NET-13 | N-30 to N-35 (the order fills the places of missing regions) |
+| NET-13 | N-30 to N-35 (the order fills the places of missing regions); N-54 (checks and replacement of the home region) |
 | NET-14 | N-45 to N-51 (app name, limits, waits, loopback tests) |
 | NET-15 | N-42 and Table 12 (one function); section 12, check against a related requirement |
 | NET-16 | N-24 (introduction, signed addition) |
 | GAP-11 | Section 6 (N-39); N-38 |
-| GAP-12 | Section 5 (N-30 to N-32); section 8 |
+| GAP-12 | Section 5 (N-30 to N-32, N-53 to N-55); section 8 |
 | GAP-37 | N-06 (limit); N-02; N-16; N-19; N-24 |
 | GAP-40 | Section 2 (N-07 to N-12, Table 4); N-23 |
 | GAP-55 | N-41 (requests of the control server); B-03 |
@@ -553,7 +565,7 @@ Checks against related stories:
 - **KR-038 criterion 2.** The notice to a removed device holds only while the informed device keeps the old session part (N-25, N-26). Section 9 states this limit.
 - **KR-043.** Sessions through a relay are sealed (N-19). The tests use loopback relays only (N-51). The traffic limit of N-47 belongs to KR-044.
 - **KR-044.** Naming, limits and waits: N-45 to N-49. The count of at most 20 attempts in an hour is set by N-46.
-- **KR-046.** Devices meet in the same region within 60 s (N-31 to N-35, N-44). The replacement regions follow N-30 and vector 24.
+- **KR-046.** Choice and order of the regions, meeting region, measurement and checks: N-29 to N-32, N-53 to N-55, Table 13 and vectors 22 to 24. The worst case for a silent home region is 50 s (N-44), below the 60 s of the story. The waits of N-46 (KR-044) and the contact address exchange (KR-144) are not built.
 - **KR-047.** Joining from another network (N-07 to N-12, N-23).
 - **KR-048.** Local discovery (section 6). `TestDiscoveryAfterAddressChange` shows, in simulated time, that the new address is listed first within 10 s, inside the 2-minute limit. The same test checks that a new announcement is sent after the change. The check with a Mac and a PC is not done.
 - **KR-143.** The control server requests (N-41), the one function (N-42), and the assumptions of section 10.
@@ -567,6 +579,12 @@ Of this document, these parts have been tested in code, in `sync/peer`:
 - the relay list of N-28 with the address rules of N-29 (KR-045);
 - a session through a relay (KR-043), in `relay_session_integration_test.go` with the build tag `integration`: `TestRelaySessionMiB`, `TestRelaySeesNoText`, `TestRelayFaults`, `TestRelayChangesEverything`, `TestRelayStranger`, `TestRelayAddresses` and `TestRelayRefusals`. The relay is the test relay of `relay_integration_test.go`, and the test dialler refuses every address but loopback (N-51, `loopback_test.go`). `TestNewNetworkKey` in `identity_test.go` checks the new network key of a device;
 - the packet size of the relay (B-09): `TestRelayPacketLimit`, with two raw clients of the library and the test relay, and no node;
+- the order of regions and the meeting region (N-29, N-30, N-32, vectors 22 to 24): `regionorder_test.go`, with `TestRegionRankVector`, `TestRelayOrderVector`, `TestReplacementOrderVector`, `TestTable8Example1`, `TestMeetingRegion` and `TestNetRegions`;
+- the measurement and the probes (N-53): `regionprobe_test.go`, with `TestMeasureRegionsOrder`, `TestMeasureRegionsAtMostEightAtOnce`, `TestProbePinnedCertificateAccepted`, `TestProbeWrongPinRefused` and `TestProbeStatusOtherThan200Refused`;
+- the checks and the home region (N-54, N-55): `regions_test.go`, with `TestRegionsOneFailureDoesNotSwitch`, `TestRegionsReturnsOnlyAfterEarlierRegionRetry`, `TestRegionsBackoffDoublesAndResets`, `TestRegionsNoneUsableIsNoRelay`, `TestRegionsHomeLostSwitchesAfterRegionTimeout`, `TestRegionsHangingHomeDroppedInTime` and `TestRegionsLaterRegionReturns`; and `TestDERPMapFirstRegionIsHome` in `control_test.go`;
+- the order of the regions in a signed base (N-29): `TestBaseRegionsKeepOrder` in `decode_test.go`;
+- the choice of regions in a running node, with four loopback relays (N-32, N-34, N-54, N-55): `regions_integration_test.go`, with the tag `integration`: `TestMeasuredRegionsAreStored`, `TestMeetInSecondRegion`, `TestReturnToFirstRegion`, `TestOneSideSeesFirstRegion` and `TestNoRelayKeepsLocalSession`;
+- the change of the regions of a group (N-29): `groupregions_test.go`, with `TestSetRelayRegions` and `TestOnlyTheAdministeringDeviceChangesRegions`.
 
 The tests of KR-143 also check these obligations, in part:
 

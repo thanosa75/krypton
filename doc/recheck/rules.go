@@ -284,7 +284,7 @@ type base struct {
 	digest            []byte
 }
 
-// parseBase reads a base of specification version 1 or 2. Version 2 has the relay list address.
+// parseBase reads a base of specification version 1, 2 or 3. Version 2 has the relay list address.
 func parseBase(body []byte, spec int) (base, error) {
 	r := &reader{b: body}
 	r.format()

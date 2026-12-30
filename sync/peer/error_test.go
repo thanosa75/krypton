@@ -110,6 +110,7 @@ func TestCodeText(t *testing.T) {
 		{code: peer.CodeDestinationRefused, want: "DESTINATION_REFUSED"},
 		{code: peer.CodeNodeStopped, want: "NODE_STOPPED"},
 		{code: peer.CodeNodeFailed, want: "NODE_FAILED"},
+		{code: peer.CodeNoRelay, want: "NO_RELAY"},
 		{code: peer.CodeTimeout, want: "TIMEOUT"},
 		{code: peer.CodeDeviceRemoved, want: "DEVICE_REMOVED"},
 		{code: peer.CodeWrongKit, want: "WRONG_KIT"},

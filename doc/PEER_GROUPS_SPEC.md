@@ -2,14 +2,14 @@
 
 | | |
 |---|---|
-| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md). The external security review (SEC-V13) follows in phase 5 |
-| Specification version | 2 |
-| Date | 2026-12-29 |
-| Story | KR-023 |
+| Status | **reviewed in KR-025**, see [PEER_REVIEW.md](PEER_REVIEW.md). The change of version 3 comes from KR-046 and is not reviewed. The external security review (SEC-V13) follows in phase 5 |
+| Specification version | 3 |
+| Date | 2026-12-30 |
+| Story | KR-023; version 3 from KR-046 |
 | Test vectors | `doc/vectors/groups.json`, made by `cd doc/vectors && go run .` |
 | Not included | Screens; record formats (KR-050); code text format, temporary address and contact address ([PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md)); kit text (VD-51 in [DECISIONS.md](DECISIONS.md)); backup file (KR-112) |
 
-Of this specification, `sync/peer` implements the invitation of G-55 and the newcomer's proof of G-51 (KR-034). It also implements the create link, the first base, the recovery key (G-06) and the kit check (G-07) (KR-029), without the wrapping under the master password, which is phase 4. Under KR-031, it also implements the formats of section 3 that the member list needs and the order rules G-12, G-13 and G-15. Under KR-032, it also implements the exchange of the member list, G-48 to G-50, and the confirmation of G-16. Under KR-041, it also checks handover and recovery links (G-04), chooses between competing chains (G-10), refuses a replaced recovery key (G-11), and applies a recovery to the member list: a recovery link with a base under it replaces the present list whatever its version, and changes signed by the replaced group signing key are ignored. A rejected competing recovery is reported with `LOST_FORK`. A link applies only when a base under it is present. Working defaults VD-41 and Q-26, not confirmed by the owner. This works on constructed member lists only. `Group.Apply` refuses links with an error, and no link reaches a group's member list, so a group does not apply a recovery yet: the base under the recovery link is `STALE_LINK`, and the exchange ends with `LIST_DIFFERS`. Not implemented yet: removal and leave notices (KR-038), key messages (KR-039), storing and sending handover and recovery links, the new keys of a recovery and the entering of a kit (KR-039, KR-040, KR-042), the introduction of an unknown device and the transport of device records (KR-144), and loading on a device that is not the administrator (KR-035). The rest is planned. The package `peer` in `sync/` also has the device keys and the session of [PEER_SPEC.md](PEER_SPEC.md). All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
+Of this specification, `sync/peer` implements the invitation of G-55 and the newcomer's proof of G-51 (KR-034). It also implements the create link, the first base, the recovery key (G-06) and the kit check (G-07) (KR-029), without the wrapping under the master password, which is phase 4. Under KR-031, it also implements the formats of section 3 that the member list needs and the order rules G-12, G-13 and G-15. Under KR-032, it also implements the exchange of the member list, G-48 to G-50, and the confirmation of G-16. Under KR-041, it also checks handover and recovery links (G-04), chooses between competing chains (G-10), refuses a replaced recovery key (G-11), and applies a recovery to the member list: a recovery link with a base under it replaces the present list whatever its version, and changes signed by the replaced group signing key are ignored. A rejected competing recovery is reported with `LOST_FORK`. A link applies only when a base under it is present. Working defaults VD-41 and Q-26, not confirmed by the owner. This works on constructed member lists only. `Group.Apply` refuses links with an error, and no link reaches a group's member list, so a group does not apply a recovery yet: the exchange ends with `LIST_DIFFERS`, and a real recovery base, which has a new key number, ends in `KEYS_MISSING`. Not implemented yet: removal and leave notices (KR-038), key messages (KR-039), storing and sending handover and recovery links, the new keys of a recovery and the entering of a kit (KR-039, KR-040, KR-042), the introduction of an unknown device and the transport of device records (KR-144), and loading on a device that is not the administrator (KR-035). The rest is planned. The package `peer` in `sync/` also has the device keys and the session of [PEER_SPEC.md](PEER_SPEC.md). All numeric limits are proposed. The assumptions Q-02, Q-04, Q-07, Q-22 to Q-27 are not confirmed by the owner. The sections name each one where it is used.
 
 The sessions, the transport and the key derivation are those of [PEER_SPEC.md](PEER_SPEC.md). This document refers to them by their obligation numbers (P-nn) and does not repeat them.
 
@@ -40,7 +40,7 @@ Terms:
 
 ## 2 Encoding and signed objects
 
-**G-01 Encoding.** Integers are unsigned and big-endian. `text` is the length (2) followed by UTF-8 bytes. `list` is the count (2) followed by its elements. Lists are sorted ascending by their key, compared as bytes, and contain no duplicates. There are no trailing bytes. An unused field is all zero. Every object body starts with `format` (1), which is 1.
+**G-01 Encoding.** Integers are unsigned and big-endian. `text` is the length (2) followed by UTF-8 bytes. `list` is the count (2) followed by its elements. Lists are sorted ascending by their key, compared as bytes, and contain no duplicates. The exception is `relay regions` of a base, which keeps the order in which the administering device gave it, and which contains no duplicates. There are no trailing bytes. An unused field is all zero. Every object body starts with `format` (1), which is 1.
 
 **G-02 Signed objects.** A signed object is the body followed by an ML-DSA-65 signature of 3,309 bytes. The signature has an empty context. It signs the message `krypton/v1/` || label || 0x00 || body, where the label is given in G-03. The digest of an object is the SHA-256 of its signed message, without the signature, because ML-DSA signatures may be randomised. "The SHA-256 of the signed change" (Q-26) means this digest.
 
@@ -121,7 +121,7 @@ A larger number gives `LIMIT_EXCEEDED`, and the chain closes. The ceiling leaves
 | `group key number` (from 1) | 4 |
 | `key check` | 32 |
 | `group name`, a text of 0 to 200 bytes | 2 + 0 to 200 |
-| `relay regions`, a list of at most 16, each 2 bytes | 2 + 2 per region |
+| `relay regions`, a list of at most 16, each 2 bytes, in the order of the group, with no duplicate | 2 + 2 per region |
 | `relay list address`, a text of 0 to 200 bytes. Empty means the default list of N-28 of [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). Otherwise it starts with `https://`. Only an administering device changes it | 2 + 0 to 200 |
 | `people`, a list of at most 64, key = person: `person` 16, `name`, a text of 0 to 200 bytes | 16 + 2 + 0 to 200 each |
 | `device entries`, a list of 1 to 64, key = device identifier (section 3.2) | 6,386 plus name each |
@@ -131,7 +131,7 @@ A larger number gives `LIMIT_EXCEEDED`, and the chain closes. The ceiling leaves
 
 `key check` is `derive(session part, "key-check", empty)` ([PEER_SPEC.md](PEER_SPEC.md) P-42).
 
-The relay list address is a text of 0 to 200 bytes, so the field takes 2 to 202 bytes. A non-empty address must start with `https://`, else the result is `MALFORMED_OBJECT`. A length above 200 bytes gives `LIMIT_EXCEEDED` (R-06). Only an administering device changes it. The largest base has less than 2,097,152 bytes, which is the limit of G-03.
+The relay list address is a text of 0 to 200 bytes, so the field takes 2 to 202 bytes. A non-empty address must start with `https://`, else the result is `MALFORMED_OBJECT`. A length above 200 bytes gives `LIMIT_EXCEEDED` (R-06). Only an administering device changes it. The relay regions keep the order in which the administering device gave them, and a repeated region gives `MALFORMED_OBJECT`. The administering device changes the regions with a new base version under G-05. The byte layout is the same as in version 2, and a version 2 base whose regions are ascending stays valid. The largest base has less than 2,097,152 bytes, which is the limit of G-03.
 
 The `removed devices` entry keeps the record-signing key, because records that the device wrote before its removal are still checked with it. A removed person need not be in `people`. Every device entry's person and every access person must be in `people`. Vault names are not in the base. Personal vaults are not in the base. The person of a cut-off's device need not have access any more.
 

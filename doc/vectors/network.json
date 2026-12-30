@@ -1,6 +1,6 @@
 {
   "spec": "doc/PEER_NETWORK_SPEC.md",
-  "version": 3,
+  "version": 4,
   "vectors": [
     {
       "name": "join-code",

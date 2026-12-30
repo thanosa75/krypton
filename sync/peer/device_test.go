@@ -110,6 +110,11 @@ func TestDeviceValidate(t *testing.T) {
 		{"unspecified address", func(d *NetDevice) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:7410")} }, false},
 		{"multicast address", func(d *NetDevice) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("224.0.0.251:5353")} }, false},
 		{"port 0", func(d *NetDevice) { d.Addresses = []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:0")} }, false},
+		{"three regions", func(d *NetDevice) { d.Regions = []uint16{4, 25, 21} }, true},
+		{"no regions", func(d *NetDevice) { d.Regions = nil }, true},
+		{"four regions", func(d *NetDevice) { d.Regions = []uint16{1, 2, 3, 4} }, false},
+		{"region 0", func(d *NetDevice) { d.Regions = []uint16{4, 0} }, false},
+		{"region given twice", func(d *NetDevice) { d.Regions = []uint16{4, 25, 4} }, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

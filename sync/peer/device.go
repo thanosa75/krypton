@@ -9,6 +9,7 @@ package peer
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 )
 
 // Ports inside the tunnel (N-05). They are fixed for all devices.
@@ -58,9 +59,20 @@ type NetDevice struct {
 	ID           DeviceID
 	NetworkKey   [32]byte // public network key of the group (N-01)
 	DiscoveryKey [32]byte
-	Region       uint16
-	Addresses    []netip.AddrPort
-	Access       NetAccess
+	// Region is the relay region that the caller gives. It is used when Regions is empty.
+	Region uint16
+	// Regions are the relay regions of the device record, in order (N-30). When it is
+	// not empty, the node computes the region of the device from it (N-32) and ignores Region.
+	Regions   []uint16
+	Addresses []netip.AddrPort
+	Access    NetAccess
+}
+
+// clone returns a copy of d that shares no slice with it.
+func (d NetDevice) clone() NetDevice {
+	d.Regions = slices.Clone(d.Regions)
+	d.Addresses = slices.Clone(d.Addresses)
+	return d
 }
 
 // TunnelAddress returns the tunnel address of the device (N-03).
@@ -70,7 +82,8 @@ func (d NetDevice) TunnelAddress() (netip.Addr, error) {
 
 // validate refuses a device with an all-zero identifier or key, an unknown
 // Access, more than 16 addresses, or an address that is invalid, unspecified or
-// multicast, or a port 0. Its errors name the field and do not print the values.
+// multicast, or a port 0, or more than recordRegions regions, a region 0 or a
+// region given twice. Its errors name the field and do not print the values.
 func (d NetDevice) validate() error {
 	if d.ID == (DeviceID{}) {
 		return invalidDevice("device ID is all zero")
@@ -94,6 +107,17 @@ func (d NetDevice) validate() error {
 		}
 		if ap.Port() == 0 {
 			return invalidDevice(fmt.Sprintf("address %d has port 0", i))
+		}
+	}
+	if len(d.Regions) > recordRegions {
+		return invalidDevice(fmt.Sprintf("%d regions, at most %d allowed", len(d.Regions), recordRegions))
+	}
+	for i, r := range d.Regions {
+		if r == 0 {
+			return invalidDevice(fmt.Sprintf("region %d is 0", i))
+		}
+		if slices.Contains(d.Regions[:i], r) {
+			return invalidDevice(fmt.Sprintf("region %d is given twice", i))
 		}
 	}
 	return nil
