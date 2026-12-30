@@ -414,7 +414,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-09 | Rule fixed, work planned | KR-050, KR-051, KR-052, KR-053, KR-054, KR-055, KR-056, KR-058, KR-059, KR-062, KR-129 |
 | GAP-10 | Rule fixed, work planned | KR-022, KR-027, KR-028, KR-035 |
 | GAP-11 | Rule fixed, work planned | KR-024, KR-048, KR-049 |
-| GAP-12 | Rule fixed, work planned | KR-024, KR-143, KR-043, KR-046, KR-049 |
+| GAP-12 | Rule fixed, built in part (KR-043) | KR-024, KR-143, KR-043, KR-046, KR-049 |
 | GAP-13 | Rule fixed, work planned | KR-050, KR-063, later (phase 6) |
 | GAP-14 | Rule fixed, work planned | KR-023, KR-029, KR-031, KR-040, KR-042 |
 | GAP-15 | Rule fixed, work planned | KR-022, KR-028 |
@@ -439,7 +439,7 @@ No settled decision contradicts another one. The stories use these assumptions u
 | GAP-34 | Rule fixed, work planned | KR-022, KR-025, KR-030 |
 | GAP-35 | Rule fixed, work planned | KR-023, KR-034, KR-035, KR-047, KR-084, later (phase 6) |
 | GAP-36 | Needs an owner action | KR-008, KR-044, KR-045, KR-115, KR-136, KR-142 |
-| GAP-37 | Rule fixed, work planned | KR-024, KR-043, KR-144 |
+| GAP-37 | Rule fixed, built in part (KR-043) | KR-024, KR-043, KR-144 |
 | GAP-38 | Rule fixed, built in part (KR-143) | KR-007, KR-008, KR-026, KR-143, KR-043, KR-064 |
 | GAP-39 | Rule fixed, work planned | KR-049, later (phase 6) |
 | GAP-40 | Rule fixed, work planned | KR-024, KR-047 |
