@@ -3,15 +3,17 @@ package peer
 // Inputs: a net.Conn of the caller, which this package takes over; the Identity of
 // this device, with its group key number and the session part in its store; the
 // identifier that a dialler expects, or the identifiers that a listener accepts; the
-// bytes that the other device sends, as TLS records that carry frames (frame.go).
-// Outputs: a Session with Send, Receive, Close and Peer; the payload of each DATA
-// frame; the errors of error.go with their codes. Calls: crypto/tls, crypto/rand,
+// SessionOption values of the caller, such as ShowsOneTimeCodes, and the clock that
+// they may replace (clock.go); the bytes that the other device sends, as TLS records
+// that carry frames (frame.go). Outputs: a Session with Send, Receive, Close, Peer and
+// Clock, where Clock returns the ClockComparison of the clock stage; the payload of each
+// DATA frame; the errors of error.go with their codes. Calls: crypto/tls, crypto/rand,
 // context, net, time and slices; identity.go (signingKey, DeviceID); certificate.go
 // (certificateDER, checkCertificate); proof.go (sessionProofKey, exporterValue,
 // groupProof with payload and check); frame.go (encodeFrame, readFrame, encodeRefuse,
-// wireCode, refusalError). The caller owns the accept loop:
-// it limits how many connections it opens at once and recovers from a panic there
-// (AGENTS.md section 6). Nothing here writes to a log.
+// wireCode, refusalError); clock.go (compareClocks, ClockComparison, SessionOption). The
+// caller owns the accept loop: it limits how many connections it opens at once and
+// recovers from a panic there (AGENTS.md section 6). Nothing here writes to a log.
 
 import (
 	"context"
@@ -77,10 +79,12 @@ func (c *cutConn) Read(p []byte) (int, error) {
 
 // Session is an open encrypted session with one device of the group. Send and
 // Receive may run at the same time, and each may be called by several goroutines.
-// Outside Dial and Accept the session has no goroutine of its own: the writer of the
-// proof and the limit timer exist only during them, and both have ended when they
-// return. The ctx of Dial or Accept governs the whole life of the session. A session
-// carries DATA only after both sides have proved the group key (P-27 to P-31).
+// Outside Dial and Accept the session has no goroutine of its own: the writers of the
+// proof and of the clock stage and the limit timers exist only during them, and all have
+// ended when they return. The ctx of Dial or Accept governs the whole life of the session.
+// A session carries DATA only after both sides have proved the group key (P-27 to P-31)
+// and have exchanged their clocks (P-29). The clock stage (stage 3) follows stage 1
+// directly, because stage 2 (member list, KR-032) does not exist yet and will go between them.
 type Session struct {
 	tls     *tls.Conn
 	raw     net.Conn
@@ -89,10 +93,18 @@ type Session struct {
 	peer    DeviceID
 	dialler bool
 
-	// proofWait and closeWait are proofLimit and closeLimit. open sets them, and they do
-	// not change. A test sets shorter ones for a limit that needs real time.
+	// proofWait, closeWait and clockWait are proofLimit, closeLimit and clockLimit. open
+	// sets them, and they do not change. A test sets shorter ones for a limit that needs real time.
 	proofWait time.Duration
 	closeWait time.Duration
+	clockWait time.Duration
+
+	// clock gives the own time of the clock stage. open sets the system clock unless an option gives another.
+	clock Clock
+	// showsCodes is set by ShowsOneTimeCodes and changes the clock warning (P-69).
+	showsCodes bool
+	// comparison is the result of the clock stage. It is set once, before open returns.
+	comparison ClockComparison
 
 	// readMu serialises Receive.
 	readMu sync.Mutex
@@ -112,23 +124,29 @@ type Session struct {
 // the listener was checked and this device's own proof was sent. A listener that
 // refuses this device in the handshake makes Dial fail with HANDSHAKE_FAILED (P-17);
 // a listener that holds another group key gives WRONG_GROUP_KEY; a silent listener
-// gives TIMED_OUT. Stages 2 and 3 (KR-032, KR-033) do not exist yet, so DATA follows
-// stage 1 directly.
-func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID) (*Session, error) {
-	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true})
+// gives TIMED_OUT. After the proof, Dial runs the clock exchange (section 6), and it
+// returns only after that too. Stage 2 (KR-032) does not exist yet, so the clock stage
+// follows stage 1 directly. DATA is possible only after the clock response has arrived
+// and the request of the other side has been answered (P-29). opts change the session,
+// for example ShowsOneTimeCodes.
+func Dial(ctx context.Context, conn net.Conn, id *Identity, expected DeviceID, opts ...SessionOption) (*Session, error) {
+	return open(ctx, conn, id, true, map[DeviceID]bool{expected: true}, opts)
 }
 
 // Accept opens a session over conn as the TLS server (P-11). It accepts a dialler
 // whose identifier is in accepted, which holds the members and the removed devices
 // (P-15, P-16). An empty list accepts nobody. The list is copied. The rest is as for
 // Dial: Accept takes over conn, the caller must call Close or cancel ctx, and it
-// returns only after the group key proof of both sides (P-27 to P-31).
-func Accept(ctx context.Context, conn net.Conn, id *Identity, accepted []DeviceID) (*Session, error) {
+// returns only after the group key proof and the clock exchange of both sides (P-27 to P-31,
+// section 6). The clock stage follows stage 1 directly, as in Dial (KR-032 adds stage 2
+// between them), and DATA is possible only after the clock response has arrived and the
+// request of the other side has been answered (P-29). opts are as for Dial.
+func Accept(ctx context.Context, conn net.Conn, id *Identity, accepted []DeviceID, opts ...SessionOption) (*Session, error) {
 	allowed := make(map[DeviceID]bool, len(accepted))
 	for _, d := range accepted {
 		allowed[d] = true
 	}
-	return open(ctx, conn, id, false, allowed)
+	return open(ctx, conn, id, false, allowed, opts)
 }
 
 // Peer returns the identifier of the other device, which the handshake has checked (P-08).
@@ -158,8 +176,8 @@ func (s *Session) Send(data []byte) error {
 // of the other side ends the session with its reason (ErrRefused), and this side
 // sends nothing back (P-74).
 //
-// Receive is called only after the proof of the group key, which open completes.
-// From then on DATA is the only type that is accepted here.
+// Receive is called only after open has completed stage 1 and stage 3 (the clock
+// exchange, P-29). From then on DATA is the only type that is accepted here.
 func (s *Session) Receive() ([]byte, error) {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
@@ -188,10 +206,11 @@ func (s *Session) Close() error {
 }
 
 // open is the opening of both roles. It runs the handshake within handshakeLimit, then
-// the proof of the group key within proofLimit, and returns the session. On an error
-// it closes conn and returns an error with a code. A session that has been opened
-// has proved the group key on both sides.
-func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool) (*Session, error) {
+// stage 1, the proof of the group key, within proofLimit, then stage 3, the clock exchange
+// (clock.go), and returns the session. Stage 2 (KR-032) will run between the two. On an
+// error it closes conn and returns an error with a code. A session that has been opened has
+// proved the group key on both sides and has exchanged the clocks.
+func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool, opts []SessionOption) (*Session, error) {
 	if conn == nil {
 		return nil, invalidArgument(nil, errNilConn)
 	}
@@ -224,7 +243,12 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 		return nil, handshakeError(ctx, hctx, err)
 	}
 	defer clear(exporter)
-	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit}
+	s := &Session{tls: tc, raw: conn, ctx: ctx, stop: stop, peer: peer, dialler: dialler, proofWait: proofLimit, closeWait: closeLimit, clockWait: clockLimit, clock: systemClock{}}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 	proof := &groupProof{key: key, keyNumber: id.keyNumber, exporter: exporter}
 	if dialler {
 		proof.dialler, proof.listener = id.DeviceID(), peer
@@ -232,6 +256,9 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 		proof.dialler, proof.listener = peer, id.DeviceID()
 	}
 	if err := s.prove(proof); err != nil {
+		return nil, err
+	}
+	if err := s.compareClocks(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -258,13 +285,7 @@ func (s *Session) prove(p *groupProof) error {
 	out := encodeFrame(frameProof, payload)
 	clear(payload)
 
-	expired := make(chan struct{})
-	var closer *time.Timer
-	limit := time.AfterFunc(s.proofWait, func() {
-		defer close(expired)
-		_ = s.record(&Error{Code: CodeTimedOut, Err: errNoProof})
-		closer = s.sendRefusal(CodeTimedOut)
-	})
+	limit := s.startLimit(s.proofWait, errNoProof)
 	sent := make(chan error, 1)
 	go func() {
 		_, err := s.tls.Write(out)
@@ -275,15 +296,8 @@ func (s *Session) prove(p *groupProof) error {
 	// Wait for the own PROOF before anything else. This wait is bounded: a write that
 	// does not return ends when the limit closes the connection.
 	sendErr := <-sent
-	if !limit.Stop() {
-		// The limit has passed, whatever arrived. REFUSE is on its way. Wait for the
-		// other side to close, as for every REFUSE (P-41); closer closes the connection
-		// after closeLimit.
-		<-expired
-		_, _ = io.Copy(io.Discard, s.tls)
-		closer.Stop()
-		s.release()
-		return s.ended()
+	if !limit.stop() {
+		return limit.finish()
 	}
 	if rerr := s.arrived(f, err); rerr != nil {
 		return rerr
@@ -421,10 +435,62 @@ func proofOnly(t frameType) bool {
 	return t == frameProof
 }
 
-// dataOnly allows DATA after stage 1. A second PROOF, or any other type, is out of
-// order here (P-61). Stages 2 and 3 do not exist yet.
+// dataOnly allows DATA once the session is open. A second PROOF, a clock message, or any
+// other type, is out of order here (P-61). DATA is possible only after the clock response
+// has arrived and the request of the other side has been answered (P-29), so the clock
+// stage, which ends in open, comes before it. Stage 2 (KR-032) does not exist yet.
 func dataOnly(t frameType) bool {
 	return t == frameData
+}
+
+// stageLimit is a time limit of a stage (P-30, P-31). When it passes, it records CodeTimedOut,
+// sends REFUSE and closes the connection after closeWait (P-41). A limit that is stopped before
+// it passes does nothing. The caller that sees stop or restart return false ends with finish.
+type stageLimit struct {
+	s       *Session
+	timer   *time.Timer
+	closer  *time.Timer   // closes the connection after closeWait; set before expired is closed
+	expired chan struct{} // closed when the limit has passed and REFUSE has been sent
+}
+
+// startLimit starts a limit of wait for a stage. When it passes, the session ends with
+// CodeTimedOut and cause.
+func (s *Session) startLimit(wait time.Duration, cause error) *stageLimit {
+	l := &stageLimit{s: s, expired: make(chan struct{})}
+	l.timer = time.AfterFunc(wait, func() {
+		defer close(l.expired)
+		_ = s.record(&Error{Code: CodeTimedOut, Err: cause})
+		l.closer = s.sendRefusal(CodeTimedOut)
+	})
+	return l
+}
+
+// stop stops the limit. It reports true when the limit was stopped before it passed. When it
+// reports false, the limit has passed, and the caller ends the session with finish.
+func (l *stageLimit) stop() bool {
+	return l.timer.Stop()
+}
+
+// restart starts the limit again with a full wait, after a message of the other side has arrived in
+// time. It reports false when the limit has passed, and the caller ends the session with finish. The
+// timer is stopped when Reset runs, so it does not fire twice.
+func (l *stageLimit) restart(wait time.Duration) bool {
+	if !l.timer.Stop() {
+		return false
+	}
+	l.timer.Reset(wait)
+	return true
+}
+
+// finish ends the session after the limit has passed. REFUSE is on its way, so this waits for
+// the other side to close, as for every REFUSE (P-41). It is called only after stop or restart
+// has returned false, because it waits for the REFUSE of the limit.
+func (l *stageLimit) finish() error {
+	<-l.expired
+	_, _ = io.Copy(io.Discard, l.s.tls)
+	l.closer.Stop()
+	l.s.release()
+	return l.s.ended()
 }
 
 // ended returns the error that ends the session, or nil while it is open.
