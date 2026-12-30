@@ -39,7 +39,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-33 | Rule fixed, work planned | 3 |
 | GAP-34 | Rule fixed, work planned | 2 |
 | GAP-35 | Rule fixed, work planned | 2 limits, 4 display, 6 scanning |
-| GAP-36 | Needs an owner action; built in part (KR-044) | 0 trial, before 5 permission |
+| GAP-36 | Needs an owner action; built for the node's relay connections (KR-044) | 0 trial, before 5 permission |
 | GAP-37 | Rule fixed, built in part (KR-043) | 2 |
 | GAP-38 | Rule fixed, built in part (KR-143) | 0 check, 2 |
 | GAP-39 | Rule fixed, work planned | 2, 6 check on iOS |

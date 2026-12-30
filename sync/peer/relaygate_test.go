@@ -1000,6 +1000,77 @@ func TestRelayGateBoundsLocalConnections(t *testing.T) {
 	}
 }
 
+// regionIDsOf returns the identifiers of the regions that the gate gives to the control server.
+func regionIDsOf(g *relayGate) []uint16 {
+	var out []uint16
+	for _, r := range g.regions() {
+		out = append(out, uint16(r.ID))
+	}
+	return out
+}
+
+// TestRelayGateWaitEndRestoresRegion checks N-48 through the timer of the gate: a region in
+// a wait is left out of regions while another region is free, and the end of the wait calls
+// onChange and gives the region back.
+func TestRelayGateWaitEndRestoresRegion(t *testing.T) {
+	s := DefaultSettings()
+	clock := newFakeClock(gateStart)
+	relay := newFakeRelay()
+	relay.setErr(errors.New("relay refused in the test"))
+	var calls atomic.Int64
+	g, err := newRelayGate(relayGateConfig{
+		regions:  gateRegionsFor(1, 2),
+		settings: s,
+		clock:    clock,
+		dial:     relay.dial,
+		random:   func() uint16 { return 0 },
+		onChange: func() { calls.Add(1) },
+	})
+	if err != nil {
+		t.Fatalf("newRelayGate: %v", err)
+	}
+	t.Cleanup(func() { closeGateForTest(t, g) })
+
+	refuseOnce(t, g, 1, g.groups[0].ports[0])
+	// The callback of the refusal runs after the state is set, so wait for it first.
+	waitFor(t, "refusal calls onChange", func() bool { return calls.Load() >= 1 })
+	if got := regionIDsOf(g); !reflect.DeepEqual(got, []uint16{2}) {
+		t.Fatalf("regions while region 1 waits = %v, want only region 2", got)
+	}
+
+	before := calls.Load()
+	clock.Advance(s.RetryFirst)
+	waitFor(t, "end of the wait calls onChange", func() bool { return calls.Load() > before })
+	if got := regionIDsOf(g); !reflect.DeepEqual(got, []uint16{1, 2}) {
+		t.Fatalf("regions after the wait of region 1 = %v, want both", got)
+	}
+	if st := stateOf(t, g, 1); st.Status != RelayRefused || st.Reason == nil {
+		t.Fatalf("state after the wait = %+v, want refused with the cause", st)
+	}
+}
+
+// TestRelayGateDestinationRefusedStatus checks that a dial refused by the destination policy
+// shows as refused with the cause, and that errors.As still finds the code (N-42).
+func TestRelayGateDestinationRefusedStatus(t *testing.T) {
+	f := newGateFixture(t, gateRegionsFor(1), DefaultSettings())
+	port := f.gate.groups[0].ports[0]
+	f.relay.setErr(refused("relay.test:443", errNotAllowed))
+
+	expectClosed(t, dialGate(t, port))
+	waitFor(t, "refusal of the policy is counted", func() bool {
+		st := stateOf(t, f.gate, 1)
+		return st.Status == RelayRefused && st.Reason != nil
+	})
+	st := stateOf(t, f.gate, 1)
+	var pe *Error
+	if !errors.As(st.Reason, &pe) || pe.Code != CodeDestinationRefused {
+		t.Fatalf("reason = %v, want the code %s", st.Reason, CodeDestinationRefused)
+	}
+	if !errors.Is(st.Reason, errNotAllowed) {
+		t.Fatalf("reason = %v, want the cause of the policy", st.Reason)
+	}
+}
+
 // seqIDs returns the identifiers 1 to n.
 func seqIDs(n int) []uint16 {
 	out := make([]uint16, n)

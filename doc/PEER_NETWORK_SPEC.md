@@ -422,10 +422,12 @@ Built (KR-044, `sync/peer/relaylimit.go` and `sync/peer/relaygate.go`). A token 
 
 **N-48** How `peer` stops `tsnet` from using a relay for a time:
 
-- The relay gate closes a new local connection to a region that waits, at once, before it dials. No connection to that relay is opened through the gate.
-- The relay list that the control server gives to the node leaves out a waiting region, while another region is not waiting.
+- The one function of N-42 returns an error at once for a relay of a region that is waiting. No packet leaves the device.
+- The relay list that the control server gives to the node leaves out a waiting region, while another of the three regions is usable.
 
-Both measures end when the wait ends. The relay that the map gives after a refusal is the next relay of the region, in turn. When every region waits, the map keeps all of them and the gate closes each new local connection, so the same limit holds. Local and direct connections go on. The state of the group is then "waiting until" a time (`Node.RelayStates`).
+Both measures end when the wait ends. When all three regions wait, local and direct connections go on. The state of the group is then "waiting until" a time.
+
+Built (KR-044). The relay gate stands in front of the function of N-42. It closes a new local connection to a region that waits, before any dial, so the function is not called and no connection to that relay is opened. The gate knows only the waiting state of a region, so the relay list leaves out a waiting region while another region is not waiting. After each attempt that ends, the map gives the next relay of the region, in turn, so a refusal moves the region to its next relay. When every region waits, the map keeps all of them. Their STUN probes can then still leave the device. The gate closes each new local connection, so the wait of N-46 still holds. `Node.RelayStates` reports the state as "waiting until" a time.
 
 **N-49** A group has at most one connection to a region for its node, and one connection to a region for its contact address. This holds for each key number that the device keeps. Two key numbers are kept only during a key change (Q-24). An open invitation adds one more connection.
 
@@ -435,10 +437,10 @@ Limits of the relay gate (KR-044):
 
 - A rate message from a relay is inside TLS. The gate sees only a connection that ends early, and counts it as a refusal (N-46).
 - The gate listens on 127.0.0.1, with one port for each relay. Other programs on the same computer can connect to these ports. Such a connection reaches only the relays of the list, but it can take the slot of a region and use up the traffic budget (N-47).
-- Proxy environment variables, which `derphttp` reads, can send a DERP connection past the gate. This is not checked (REMAINING_WORK item 30).
+- Proxy environment variables, which `derphttp` reads, bypass the gate: a relay connection that they route goes to the proxy, not through the gate or its limits. Whether `tsnet` offers a supported way to exempt loopback is not checked (REMAINING_WORK item 30).
 - With UDP blocked, the latency probe over HTTPS to a relay may count as a short connection, and so as a refusal. This is not tested.
 - STUN has no limit. Its probes are UDP and run outside the gate (B-07).
-- Table 13 names a path that does not work as a cause of `RetryFirst`. The gate counts refusals and short connections only, so that cause is not built.
+- Table 13 says that `RetryFirst` also applies when no path works. The gate counts refusals, short connections and failed dials only, so a path failure of another kind starts no wait. That part of Table 13 is not built.
 
 **N-50** If the relays refuse the app. KR-008 has no result, so this case is prepared and not established. The list to use instead is <https://tailcat.dev/derpmap.json>. It holds the four separate, rate-limited relays that Tailscale runs for its tool `tailcat` and may withdraw at any time (GAP-36; source [T2] in `README.md`). Whether Krypton may use them is not known.
 
@@ -468,7 +470,7 @@ Table 15. Assumptions that have not been verified. Each choice is behind the set
 | B-04 | The node reports a discovery key that other devices need | KR-007, tests of KR-143 and KR-043 | The devices cannot find each other's node | Partly verified. `TestEnginesConnect` and `TestNodesConnect`: the nodes report their discovery keys and connect. `TestRelaySessionMiB`: with the addresses left out, the bytes of a session pass through the test relay. Not verified: which path a connection takes when the addresses are known. `TestNodesConnectThroughRelay` does not record the path |
 | B-05 | A tunnel works with IPv6 only and with the addresses of N-03 | KR-007, tests of KR-143 | The addressing of section 1 changes | Partly verified. `TestNodesConnect` and `TestEnginesConnect` exchange data on the IPv6 address of N-03. `TestControlFirstAnswerHoldsOwnNodeDevicesAndFilter`: the control server sends no IPv4 address. Not verified: that `tsnet` adds no IPv4 address itself |
 | B-06 | Two regions can be used as described, and the region of another device can be set | Tests of KR-143 and KR-046 | The relay order and the meeting rule change | Not verified. `TestNodesConnectThroughRelay` and `TestEnginesConnect` use one region with one relay. The order of regions and the home region of another device are not tested |
-| B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 and KR-044 | Some connection bypasses the limit on destinations | Not confirmed. Since KR-044, DERP reaches the relays through the function, by way of the relay gate. The `SystemDial` doc comment says that WireGuard does not use the hook, and no other public hook was found for WireGuard or UDP. STUN is not covered either. `TestOrdinaryNetworkDestinations` (Linux amd64 only) passed in KR-143, and every recorded destination was allowed. Not verified on macOS and Windows `TestOrdinaryNetworkDestinations` (Linux amd64 only) passed, and every recorded destination was allowed. Not verified on macOS and Windows |
+| B-07 | Every connection of `tsnet`, UDP included, can be led through the one function of N-42 | Tests of KR-143 and KR-044 | Some connection bypasses the limit on destinations | Not confirmed. Since KR-044, DERP reaches the relays through the function, by way of the relay gate. The `SystemDial` doc comment says that WireGuard does not use the hook, and no other public hook was found for WireGuard or UDP. STUN is not covered either. `TestOrdinaryNetworkDestinations` (Linux amd64 only) passed in KR-143, and every recorded destination was allowed. Not verified on macOS and Windows |
 | B-08 | The relays accept the app, the 256 KiB/s limit and the waits of N-46 | KR-008, deferred | The settings change. The fallback of N-50 is used | Not run. KR-008 is deferred |
 | B-09 | A relay packet can hold 65,536 bytes | KR-043 | The size of the exchange message changes | Partly verified. `TestRelayPacketLimit`: a packet of 65,536 bytes passes unchanged from one client of the library to another, through the library's own test server, and `Send` refuses one of 65,537 bytes. Not verified: the public relays of Tailscale |
 | B-10 | The numeric values of Table 13 are right | None | A value that proves too small or too large raises the specification version | Not verified |

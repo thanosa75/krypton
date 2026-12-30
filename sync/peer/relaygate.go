@@ -557,6 +557,10 @@ func (g *relayGate) stateLocked(r *gateRegion, now time.Time) RelayRegionState {
 	case r.up:
 		s.Status = RelayConnected
 		return s
+	case destinationRefused(r.last):
+		// The policy refused the destination, so the caller sees refused with the cause (N-42).
+		// The wait of N-46 still runs in the background.
+		return refused(r.last)
 	}
 	if until, ok := r.retry.waiting(now); ok {
 		s.Status, s.Until, s.Reason = RelayWaiting, until, reasonOf(r.id, r.last)
@@ -568,6 +572,12 @@ func (g *relayGate) stateLocked(r *gateRegion, now time.Time) RelayRegionState {
 		return s
 	}
 	return refused(r.last)
+}
+
+// destinationRefused reports whether cause is a refusal of the destination policy (N-42).
+func destinationRefused(cause error) bool {
+	var e *Error
+	return errors.As(cause, &e) && e.Code == CodeDestinationRefused
 }
 
 // reasonOf returns the cause with the region, or nil for no cause.

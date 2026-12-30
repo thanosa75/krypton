@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -271,6 +272,95 @@ func TestRelayStatesOfNode(t *testing.T) {
 	if len(states) != 1 || states[0].Status != RelayRefused || !errors.Is(states[0].Reason, errNodeStopped) {
 		t.Fatalf("states of a stopped node = %+v, want refused because the node is stopped", states)
 	}
+}
+
+// controlRelaysOf returns the relay regions that the control server of the node serves.
+func controlRelaysOf(n *Node) []NetRelayRegion {
+	n.control.mu.Lock()
+	defer n.control.mu.Unlock()
+	return append([]NetRelayRegion(nil), n.control.relays...)
+}
+
+// controlRegionIDsOf returns the identifiers of the regions that the control server serves.
+func controlRegionIDsOf(n *Node) []uint16 {
+	var out []uint16
+	for _, r := range controlRelaysOf(n) {
+		out = append(out, uint16(r.ID))
+	}
+	return out
+}
+
+// TestNodeControlServesGatedRelays checks what the running node hands to the control server
+// after SetDevices: each relay entry is STUN-only or gated on 127.0.0.1 with the port of the
+// gate, so that no relay connection of the engine goes past the gate (N-45, N-49).
+func TestNodeControlServesGatedRelays(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
+	if err := n.SetDevices(t.Context(), devicesOf(memberDevice(t, 7, AccessMember))); err != nil {
+		t.Fatalf("SetDevices: %v", err)
+	}
+	regions := controlRelaysOf(n)
+	if len(regions) != 1 || len(regions[0].Relays) != 2 {
+		t.Fatalf("control relays = %+v, want one region with a STUN entry and a gated entry", regions)
+	}
+	stun, gated := regions[0].Relays[0], regions[0].Relays[1]
+	if !stun.stunOnly || stun.gated || stun.STUNPort != 3478 {
+		t.Errorf("STUN entry = %+v, want STUN-only on port 3478", stun)
+	}
+	if !gated.gated || gated.stunOnly || gated.IPv4 != gateAddr || gated.STUNPort != -1 {
+		t.Errorf("gated entry = %+v, want the gate on 127.0.0.1 without STUN", gated)
+	}
+	if want := n.gate.groups[0].ports[0]; gated.DERPPort != want {
+		t.Errorf("gated DERP port = %d, want the listener %d", gated.DERPPort, want)
+	}
+}
+
+// TestNodeControlLeavesOutWaitingRegion checks N-48 in the node: a refusal of one region
+// takes it out of the relays of the control server while the other region is free, and the
+// end of its wait gives it back.
+func TestNodeControlLeavesOutWaitingRegion(t *testing.T) {
+	rec := &addrRecorder{}
+	clock := newFakeClock(gateStart)
+	cfg := testNodeConfig(t, clock)
+	cfg.Logger = slog.New(rec)
+	cfg.Relays = gateRegionsFor(1, 2)
+	refusal := errors.New("relay refused in the test")
+	n, err := startNode(t.Context(), cfg, func(ec engineConfig) (engine, error) {
+		ec.policy.mu.Lock()
+		ec.policy.dialer = func(context.Context, string, string) (net.Conn, error) { return nil, refusal }
+		ec.policy.mu.Unlock()
+		return newFakeEngine(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	addrs := rec.list()
+	if len(addrs) != 2 {
+		t.Fatalf("gate listeners logged = %v, want one per region", addrs)
+	}
+	if got := controlRegionIDsOf(n); len(got) != 2 {
+		t.Fatalf("control regions before any refusal = %v, want both", got)
+	}
+
+	// The listeners are logged in the order of the regions, so addrs[0] is region 1.
+	c, err := net.Dial("tcp", addrs[0])
+	if err != nil {
+		t.Fatalf("dial the gate: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	waitFor(t, "region 1 is left out", func() bool {
+		return reflect.DeepEqual(controlRegionIDsOf(n), []uint16{2})
+	})
+
+	// The node draws the jitter of N-46 at random, so the wait ends at the time that it reports.
+	states, _ := n.RelayStates()
+	if len(states) != 2 || states[0].Status != RelayWaiting || states[0].Until.IsZero() {
+		t.Fatalf("states while region 1 waits = %+v, want region 1 waiting with an end", states)
+	}
+	clock.Advance(states[0].Until.Sub(clock.Now()))
+	waitFor(t, "region 1 is back", func() bool {
+		return reflect.DeepEqual(controlRegionIDsOf(n), []uint16{1, 2})
+	})
 }
 
 // wantNodeCode fails the test unless err has the code.
