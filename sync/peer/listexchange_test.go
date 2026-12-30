@@ -153,6 +153,7 @@ func listsDevice(l *MemberList, id DeviceID) bool {
 // The phone meets the admin and learns the laptop. Then the laptop dials the phone, which accepts it, and the laptop
 // takes from the phone the addition that it lacks, so it lists itself.
 func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	// The phone is offline: its copy of the group is made before the admin lists the phone or the laptop.
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
@@ -183,6 +184,7 @@ func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 // TestDeviceLearnedThroughThirdDevice checks X-9 and X-11: the laptop holds the addition of a tablet that the admin
 // has signed, and the admin is not met again. The phone, which lists the laptop, learns the tablet from the laptop.
 func TestDeviceLearnedThroughThirdDevice(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
@@ -216,6 +218,7 @@ func TestDeviceLearnedThroughThirdDevice(t *testing.T) {
 // by the listener with CODE_WRONG_DEVICE_KEY, the dialler gets CODE_HANDSHAKE_FAILED (P-17), and the listener
 // writes nothing to its store.
 func TestUnknownDeviceRefusedBeforeData(t *testing.T) {
+	t.Parallel()
 	store, admin, _ := scenarioWith(t)
 	stranger := groupAs(t, admin, memberIdentity(t, 0x91))
 	puts, replaces := store.puts, store.replaces
@@ -234,6 +237,7 @@ func TestUnknownDeviceRefusedBeforeData(t *testing.T) {
 // TestConfirmedVersionsAfterSessions checks M-14 through the exchange: after a session each device shows the base
 // version of its confirmation on the other side, and a device that was never met shows 0.
 func TestConfirmedVersionsAfterSessions(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
@@ -259,6 +263,7 @@ func TestConfirmedVersionsAfterSessions(t *testing.T) {
 // TestEqualListsExchange checks X-9 when both lists are equal: the exchange ends with both
 // sessions open and neither list changes.
 func TestEqualListsExchange(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
@@ -280,6 +285,7 @@ func TestEqualListsExchange(t *testing.T) {
 // TestDialAndAcceptCloseConnOnError checks X-1: a nil conn has nothing to close, and a nil or zero Group, or a
 // nil context, closes the connection that was passed.
 func TestDialAndAcceptCloseConnOnError(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	var zero Group
 	var nilGroup *Group
@@ -314,6 +320,7 @@ func TestDialAndAcceptCloseConnOnError(t *testing.T) {
 // TestDialRefusesOwnAndUnlistedDevice checks X-2: Dial refuses, before the handshake and with CODE_INVALID_ARGUMENT,
 // the device itself and a device that the list does not hold, and closes the connection.
 func TestDialRefusesOwnAndUnlistedDevice(t *testing.T) {
+	t.Parallel()
 	_, admin, _ := scenarioWith(t)
 	unknown := memberIdentity(t, 0x91).DeviceID()
 	for name, expected := range map[string]DeviceID{
@@ -333,6 +340,7 @@ func TestDialRefusesOwnAndUnlistedDevice(t *testing.T) {
 // TestExchangeOutOfOrderFrame checks X-4: a DATA frame in place of LIST_STATE is CODE_MESSAGE_OUT_OF_ORDER.
 // A raw device proves the group key and then sends DATA.
 func TestExchangeOutOfOrderFrame(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	_, admin, f := scenarioWith(t)
 	laptop := joiner(t, f)
@@ -368,6 +376,7 @@ func listPartPayload(kind ObjectKind, total, offset uint32, data []byte) []byte 
 // TestListPartChecks checks X-5: each part is checked before memory is reserved for it. Every part before
 // the last one is accepted; the last one is refused with CODE_MALFORMED_MESSAGE when bad is set.
 func TestListPartChecks(t *testing.T) {
+	t.Parallel()
 	f := fixtures(t)
 	data := func(n int) []byte { return make([]byte, n) }
 	cases := []struct {
@@ -441,6 +450,7 @@ func linkObject(a *listAssembler, raw []byte) error {
 // TestListLinkChecks checks X-6 on the link: the link with the digest of the own link is ignored, a create
 // link of another digest is CODE_WRONG_GROUP, and a link that names another group is CODE_WRONG_GROUP.
 func TestListLinkChecks(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	raw := admin.SignedLink()
 
@@ -463,6 +473,7 @@ func TestListLinkChecks(t *testing.T) {
 // TestConfirmationVerified checks X-10: a CONFIRM is verified with the transport key of the device it names,
 // and it must name this group and that device.
 func TestConfirmationVerified(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	list := MemberList{Devices: []Device{{ID: f.phone.entry.id, TransportKey: f.phone.entry.transport}}}
 	sign := func(c confirmationBody, signer listDevice) []byte {
@@ -539,6 +550,7 @@ func rawListPeer(t *testing.T, listener, rawGroup *Group) (*tls.Conn, <-chan lis
 // then the frames of the clock stage, and then DATA. The listener's Accept does not return before the raw device's
 // CONFIRM and its clock response.
 func TestExchangeRecordsMessageOrder(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
@@ -620,6 +632,7 @@ func TestExchangeRecordsMessageOrder(t *testing.T) {
 // TestDataBeforeConfirmOutOfOrder checks X-4: after LIST_DONE, a DATA frame in place of CONFIRM is
 // CODE_MESSAGE_OUT_OF_ORDER, and nothing of the raw device is taken.
 func TestDataBeforeConfirmOutOfOrder(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
@@ -640,6 +653,7 @@ func TestDataBeforeConfirmOutOfOrder(t *testing.T) {
 // keeps the old list unchanged and the dialler gets the store error. When the store works again, the next
 // session takes the objects, and the list is the new one.
 func TestStoreFailureKeepsOldList(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	phone := groupAs(t, admin, memberIdentity(t, 0x81))
 	laptop := joiner(t, f)
@@ -777,7 +791,9 @@ func differingPair(t *testing.T) (admin, laptopGroup *Group) {
 
 // TestLostConnectionKeepsOldOrNewList checks X-7 and X-9: the connection is lost at every write of each
 // direction in turn. Afterwards each store holds the previous list or the complete new one, and it loads.
+// A pair whose stores a cut left unwritten serves the next cut too, because it is still the starting pair.
 func TestLostConnectionKeepsOldOrNewList(t *testing.T) {
+	t.Parallel()
 	admin, laptop := differingPair(t)
 	oldAdmin, _ := storedList(t, admin)
 	oldLaptop, _ := storedList(t, laptop)
@@ -792,9 +808,16 @@ func TestLostConnectionKeepsOldOrNewList(t *testing.T) {
 
 	for _, fromDialler := range []bool{true, false} {
 		t.Run(roleName(fromDialler), func(t *testing.T) {
+			t.Parallel()
 			cuts := 0
+			writes := func(g *Group) int { return g.store.(*memoryStore).replaces }
+			var admin, laptop *Group
+			var unwritten int
 			for at := int32(1); ; at++ {
-				admin, laptop := differingPair(t)
+				if admin == nil || writes(admin)+writes(laptop) != unwritten {
+					admin, laptop = differingPair(t)
+					unwritten = writes(admin) + writes(laptop)
+				}
 				dconn, lconn := pipeConns()
 				cut := &cutAt{at: at}
 				if fromDialler {
@@ -1014,6 +1037,7 @@ func (l *laptopSetup) tablet(t *testing.T) listDevice {
 // TestExchangeRefusesUpdateOfOtherSigner checks that a change of a device's network key and relay region is
 // not applied when another device signed it: the laptop sends an update of the tablet with its own signature.
 func TestExchangeRefusesUpdateOfOtherSigner(t *testing.T) {
+	t.Parallel()
 	l := newLaptopSetup(t)
 	tablet := l.tablet(t)
 	addJoiner(t, l.admin, l.f, tablet)
@@ -1045,6 +1069,7 @@ func TestExchangeRefusesUpdateOfOtherSigner(t *testing.T) {
 // TestExchangeAppliesUpdateOfTheDevice checks that an update that the device signed itself passes through a
 // session and is applied.
 func TestExchangeAppliesUpdateOfTheDevice(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
@@ -1064,6 +1089,7 @@ func TestExchangeAppliesUpdateOfTheDevice(t *testing.T) {
 // TestExchangeStoresNothingBeforeListDone checks X-7: the store is unchanged while the LIST_DONE of the other
 // device has not arrived, although a complete object has.
 func TestExchangeStoresNothingBeforeListDone(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		l := newLaptopSetup(t)
 		tablet := l.tablet(t)
@@ -1091,6 +1117,7 @@ func TestExchangeStoresNothingBeforeListDone(t *testing.T) {
 // sends it at once when the links differ, when neither is the administrator, and when it is the
 // administrator itself.
 func TestExchangeHoldsBackListDone(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		peer string // the raw device: admin, phone or laptop (the listener is then the administrator)
@@ -1165,6 +1192,7 @@ func TestExchangeHoldsBackListDone(t *testing.T) {
 // TestEqualListsSendNoPart checks that a listener whose list digest is that of the other device sends
 // LIST_DONE and CONFIRM without any LIST_PART.
 func TestEqualListsSendNoPart(t *testing.T) {
+	t.Parallel()
 	l := newLaptopSetup(t)
 	view, ok := l.admin.viewOfList()
 	if !ok {
@@ -1187,6 +1215,7 @@ func TestEqualListsSendNoPart(t *testing.T) {
 // TestThirdExchangeWritesNothing checks X-9: the third session between the same devices writes nothing to
 // either store.
 func TestThirdExchangeWritesNothing(t *testing.T) {
+	t.Parallel()
 	admin, laptop := differingPair(t)
 	stores := []*memoryStore{admin.store.(*memoryStore), laptop.store.(*memoryStore)}
 	var writes [2]int
@@ -1228,6 +1257,7 @@ func recoveryLinkObject(t *testing.T, f *listFixture) *signedObject {
 // TestExchangeListDiffers checks X-6 and X-10: a CONFIRM of another base, and a recovery link of another
 // digest, end the session with CODE_LIST_DIFFERS. No REFUSE is sent, and the received objects stay stored.
 func TestExchangeListDiffers(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"confirmation of another base", "recovery link"} {
 		t.Run(name, func(t *testing.T) {
 			l := newLaptopSetup(t)
@@ -1265,6 +1295,7 @@ func TestExchangeListDiffers(t *testing.T) {
 // TestExchangeKeysMissing checks X-9 with a base of a further group key (G-23): the base in force stays,
 // its CONFIRM is sent, and the session ends with KEYS_MISSING.
 func TestExchangeKeysMissing(t *testing.T) {
+	t.Parallel()
 	l := newLaptopSetup(t)
 	base := l.admin.SignedBase()
 	r := l.raw(t, l.view)
@@ -1287,6 +1318,7 @@ func TestExchangeKeysMissing(t *testing.T) {
 // place of CONFIRM, and the merged list stays stored. A removed device is still accepted at the handshake,
 // so a second session tells it the same.
 func TestExchangeRemovedDevice(t *testing.T) {
+	t.Parallel()
 	l := newLaptopSetup(t)
 	body := l.f.baseOf(2, 1, l.f.admin.entry)
 	body.removed = []removedDevice{{id: l.laptop.entry.id, person: l.laptop.entry.person, recordSigning: l.laptop.entry.recordSigning}}
@@ -1309,6 +1341,7 @@ func TestExchangeRemovedDevice(t *testing.T) {
 // TestExchangeUnlistedPeer checks X-11: a device that the merged list neither lists nor removes gets no
 // REFUSE, and Accept returns CODE_WRONG_DEVICE_KEY.
 func TestExchangeUnlistedPeer(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	mustApply(t, admin, asObject(f.sealBase(t, f.baseOf(2, 1, f.admin.entry, f.phone.entry))))
 	view, ok := admin.viewOfList()
@@ -1327,6 +1360,7 @@ func TestExchangeUnlistedPeer(t *testing.T) {
 // TestExchangeListDoneInsideObject checks X-5 through a session: LIST_DONE after a part of an object is
 // CODE_MALFORMED_MESSAGE, and the other device receives REFUSE 7.
 func TestExchangeListDoneInsideObject(t *testing.T) {
+	t.Parallel()
 	l := newLaptopSetup(t)
 	r := l.raw(t, l.view)
 	r.send(t, encodeFrame(frameListPart, listPartPayload(ObjectBase, 100, 0, make([]byte, 10))))
@@ -1338,6 +1372,7 @@ func TestExchangeListDoneInsideObject(t *testing.T) {
 // TestExchangeStoreFailureSendsNoRefuse checks X-13: when the store fails, the connection closes and the
 // other device receives no REFUSE.
 func TestExchangeStoreFailureSendsNoRefuse(t *testing.T) {
+	t.Parallel()
 	l := newLaptopSetup(t)
 	l.store.replErr = errors.New("the store cannot replace the list")
 	r := l.raw(t, l.view)
@@ -1372,14 +1407,27 @@ func TestExchangeSilence(t *testing.T) {
 // CODE_TIMED_OUT: on the success path, on LIST_DIFFERS and on KEYS_MISSING. The limits are short real ones,
 // because a simulated clock does not advance while a goroutine waits for the write lock of the TLS connection.
 func TestExchangeSilenceWhenPeerStopsReading(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"equal confirmation", "other confirmation", "keys missing"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			l := newLaptopSetup(t)
+			// What the raw device sends is made before the limit runs, so that signing does not count towards it.
+			var newBase *signedObject
+			var confirm []byte
+			switch path {
+			case "equal confirmation":
+				confirm = l.confirmation(t, nil)
+			case "other confirmation":
+				confirm = l.confirmation(t, func(c *confirmationBody) { c.baseDigest = [identifierLength]byte{0x49} })
+			case "keys missing":
+				newBase = l.f.sealBase(t, l.f.baseOf(2, 2, l.f.admin.entry, l.laptop.entry))
+			}
 			dconn, lconn := net.Pipe()
 			accept := func() (*Session, error) {
 				allowed := map[DeviceID]bool{l.identity.DeviceID(): true}
 				return open(t.Context(), lconn, l.admin.identity, false, allowed, nil, func(s *Session) error {
-					s.listWait, s.closeWait = time.Second, 100*time.Millisecond
+					s.listWait, s.closeWait = 500*time.Millisecond, 100*time.Millisecond
 					return s.exchangeList(t.Context(), l.admin)
 				})
 			}
@@ -1388,17 +1436,12 @@ func TestExchangeSilenceWhenPeerStopsReading(t *testing.T) {
 				t.Fatalf("frame %v, want LIST_STATE", f.kind)
 			}
 			// From here on the raw device reads nothing.
-			if path == "keys missing" {
-				r.object(t, l.f.sealBase(t, l.f.baseOf(2, 2, l.f.admin.entry, l.laptop.entry)))
+			if newBase != nil {
+				r.object(t, newBase)
 			}
 			r.send(t, encodeFrame(frameListDone, nil))
-			switch path {
-			case "equal confirmation":
-				r.send(t, encodeFrame(frameConfirm, l.confirmation(t, nil)))
-			case "other confirmation":
-				r.send(t, encodeFrame(frameConfirm, l.confirmation(t, func(c *confirmationBody) {
-					c.baseDigest = [identifierLength]byte{0x49}
-				})))
+			if confirm != nil {
+				r.send(t, encodeFrame(frameConfirm, confirm))
 			}
 			out := within(t, r.accepting, networkLimit)
 			checkCode(t, out.err, CodeTimedOut)
@@ -1412,6 +1455,7 @@ func TestExchangeSilenceWhenPeerStopsReading(t *testing.T) {
 // TestExchangeOverUnbufferedPipe checks X-9: two large bases of several parts cross an unbuffered pipe
 // without a deadlock, and DATA flows in both directions after Dial and Accept have returned.
 func TestExchangeOverUnbufferedPipe(t *testing.T) {
+	t.Parallel()
 	_, admin, f := scenarioWith(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
