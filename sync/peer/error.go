@@ -6,7 +6,8 @@
 // checks the signed objects of the member list, and keeps the signed list of
 // members and devices. It runs a network node for each group. It also opens
 // sessions over a connection of the caller, and a session proves the group key
-// before it carries data. The joining protocol does not exist yet.
+// before it carries data. It finds the devices of a group on the local network and opens a session to the
+// address found. The joining protocol does not exist yet.
 package peer
 
 import (
@@ -89,6 +90,12 @@ const (
 	// CodeWrongKit: the typed kit text is malformed, its check value is wrong, or it is the kit of
 	// another group or of an older kit. The code is local and is never sent.
 	CodeWrongKit Code = "WRONG_KIT"
+	// CodeLocalPermission: the system refuses this app the use of the local network.
+	CodeLocalPermission Code = "LOCAL_NETWORK_PERMISSION"
+	// CodeMulticastBlocked: multicast does not work on this device, so local discovery cannot find devices.
+	CodeMulticastBlocked Code = "MULTICAST_BLOCKED"
+	// CodeDeviceNotFound: local discovery holds no address of the device.
+	CodeDeviceNotFound Code = "DEVICE_NOT_FOUND"
 )
 
 // The codes below are the names of PEER_SPEC.md, Table 10. A code that a REFUSE

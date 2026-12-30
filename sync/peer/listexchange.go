@@ -3,9 +3,10 @@ package peer
 // Inputs: the Group of this device, with its member list in force and its Identity; the
 // net.Conn and the context of the caller; the frames of the other device after the proof
 // of the group key (LIST_STATE, LIST_PART, LIST_DONE and CONFIRM, frame.go). Outputs: a
-// Session whose two devices have exchanged their member lists (Dial and Accept), or an
+// Session whose two devices have exchanged their member lists and then their clocks (Dial and
+// Accept), or an
 // error with a code of error.go; the objects that are taken are stored by applyAndConfirm
-// and Apply. Calls: session.go (dialSession, acceptSession, arrived, receiveFailed,
+// and Apply. Calls: session.go (open, arrived, receiveFailed,
 // answerRefusal, sendRefusal, record, release, transportError), frame.go (encodeFrame,
 // readFrame), grouplist.go (applyAndConfirm, Apply), decode.go (parseObject, parseConfirmation),
 // object.go (openObject, labelSignConfirmation), memberlist.go (findEntry, isRemoved), and
@@ -41,6 +42,7 @@ package peer
 //        listSilence after the last frame counts as silence too. At the end of the limit the session sends
 //        REFUSE 8 (TIMED_OUT), closes and gives CODE_TIMED_OUT. The own merge does not count against it.
 //   X-13 A failure of the store or of the signing key is a local error: the connection closes and no REFUSE is sent.
+//   X-14 The clock stage starts only after both CONFIRM frames, and DATA only after the clock stage (P-29).
 
 import (
 	"bytes"
@@ -120,10 +122,11 @@ type peerState struct {
 }
 
 // Dial opens a session with the device that expected names, and exchanges the member lists
-// with it (stage 1 and stage 2). It closes conn on every error (X-1). It refuses an expected
-// device that is this device or is not in the member list (X-2). The session is open after
-// it returns, and the caller must Close it or cancel ctx.
-func (g *Group) Dial(ctx context.Context, conn net.Conn, expected DeviceID) (*Session, error) {
+// with it (stage 1 and stage 2), then the clocks (stage 3, X-14). It closes conn on every error
+// (X-1). It refuses an expected device that is this device or is not in the member list (X-2).
+// The session is open after it returns, and the caller must Close it or cancel ctx. opts change
+// the session, for example ShowsOneTimeCodes.
+func (g *Group) Dial(ctx context.Context, conn net.Conn, expected DeviceID, opts ...SessionOption) (*Session, error) {
 	if conn == nil {
 		return nil, invalidArgument(nil, errNilConn)
 	}
@@ -140,21 +143,16 @@ func (g *Group) Dial(ctx context.Context, conn net.Conn, expected DeviceID) (*Se
 	if !slices.Contains(v.devices, expected) {
 		return nil, invalidArgument(conn, errNotInList)
 	}
-	s, err := dialSession(ctx, conn, g.identity, expected)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.exchangeList(ctx, g); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return open(ctx, conn, g.identity, true, map[DeviceID]bool{expected: true}, opts, func(s *Session) error {
+		return s.exchangeList(ctx, g)
+	})
 }
 
 // Accept opens a session over conn with a device of the group, and exchanges the member lists
-// with it (stage 1 and stage 2). It accepts the devices of the member list and the removed
+// with it (stage 1 and stage 2), then the clocks (stage 3, X-14). It accepts the devices of the member list and the removed
 // devices, except this device (X-3). It closes conn on every error (X-1). The removed devices are
-// accepted so that the other side learns it is removed (REFUSE 10, X-11).
-func (g *Group) Accept(ctx context.Context, conn net.Conn) (*Session, error) {
+// accepted so that the other side learns it is removed (REFUSE 10, X-11). opts are as for Dial.
+func (g *Group) Accept(ctx context.Context, conn net.Conn, opts ...SessionOption) (*Session, error) {
 	if conn == nil {
 		return nil, invalidArgument(nil, errNilConn)
 	}
@@ -166,20 +164,15 @@ func (g *Group) Accept(ctx context.Context, conn net.Conn) (*Session, error) {
 		return nil, invalidArgument(conn, err)
 	}
 	own := g.identity.DeviceID()
-	accepted := make([]DeviceID, 0, len(v.devices)+len(v.removed))
+	accepted := make(map[DeviceID]bool, len(v.devices)+len(v.removed))
 	for _, id := range append(slices.Clone(v.devices), v.removed...) {
 		if id != own {
-			accepted = append(accepted, id)
+			accepted[id] = true
 		}
 	}
-	s, err := acceptSession(ctx, conn, g.identity, accepted)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.exchangeList(ctx, g); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return open(ctx, conn, g.identity, false, accepted, opts, func(s *Session) error {
+		return s.exchangeList(ctx, g)
+	})
 }
 
 // exchangeReady checks that g can take part in an exchange and returns its view.
@@ -247,7 +240,7 @@ func (g *Group) standing(id DeviceID) (listed, removed bool) {
 
 // exchangeList runs stage 2 on an open session: it sends this device's list, receives the list of the
 // other device, takes the objects in one call, and checks the confirmations (X-4 to X-13). On an error
-// it ends the session, and on success the session stays open. DATA follows; stage 3 is not built.
+// it ends the session, and on success the session stays open. The clock stage follows in open.
 func (s *Session) exchangeList(ctx context.Context, g *Group) error {
 	v, err := g.exchangeReady()
 	if err != nil {
@@ -654,15 +647,15 @@ func listMalformed(format string, args ...any) error {
 // classify ends the session for an error of the exchange. A store or signing failure is a local error
 // and sends nothing. Any other error closes the exchange with REFUSE 7 (X-13, G-49).
 func (s *Session) classify(err error) error {
-	if localFailure(err) {
+	if deviceFailure(err) {
 		return s.failWith(err)
 	}
 	return s.malformedWith(err)
 }
 
-// localFailure reports whether err is a failure of this device: the store, the key, the node or a canceled
+// deviceFailure reports whether err is a failure of this device: the store, the key, the node or a canceled
 // context. An error that is not a coded one is taken as a failure of this device too.
-func localFailure(err error) bool {
+func deviceFailure(err error) bool {
 	var pe *Error
 	if !errors.As(err, &pe) {
 		return true

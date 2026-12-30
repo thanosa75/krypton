@@ -5,7 +5,7 @@ package peer
 // "Laptop 2", seed 0x31) with its own store, raw parts of LIST_PART that the tests make, raw devices that
 // send frames one by one, and connections that are lost at a chosen write. Outputs: pass or fail of each
 // test. Calls: Group.Dial, Group.Accept, Group.Apply, Group.Members, loadList, verifyConfirmation,
-// listAssembler, localFailure, silenceTimer, and rawConn and rawProof of session_test.go. The obligations
+// listAssembler, deviceFailure, silenceTimer, and rawConn and rawProof of session_test.go. The obligations
 // X-1 to X-13 of listexchange.go are named in the comment of each test.
 // No test sleeps in real time: the silence limit is tested on a simulated clock (testing/synctest), and
 // waits end on a channel or a deadline.
@@ -139,8 +139,8 @@ func exchangeConns(t *testing.T, dialler *Group, expected DeviceID, listener *Gr
 	return ds, derr, out.err
 }
 
-// listed reports whether the member list lists the device.
-func listed(l *MemberList, id DeviceID) bool {
+// listsDevice reports whether the member list lists the device.
+func listsDevice(l *MemberList, id DeviceID) bool {
 	for _, d := range l.Devices {
 		if d.ID == id {
 			return true
@@ -159,14 +159,14 @@ func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, personalPhone(t, f))
 	addJoiner(t, admin, f, laptop)
-	if listed(phone.Members(), laptop.entry.id) {
+	if listsDevice(phone.Members(), laptop.entry.id) {
 		t.Fatal("the offline phone lists the laptop before it meets the admin")
 	}
 
 	if _, derr, aerr := exchangeOver(t, phone, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
 		t.Fatalf("phone and admin: dial %v; accept %v", derr, aerr)
 	}
-	if !listed(phone.Members(), laptop.entry.id) {
+	if !listsDevice(phone.Members(), laptop.entry.id) {
 		t.Fatal("the phone does not learn the laptop from the admin")
 	}
 
@@ -175,7 +175,7 @@ func TestPairedDeviceAcceptedByOfflineDevice(t *testing.T) {
 	if _, derr, aerr := exchangeOver(t, laptopGroup, phone.identity.DeviceID(), phone); derr != nil || aerr != nil {
 		t.Fatalf("laptop and phone: dial %v; accept %v", derr, aerr)
 	}
-	if !listed(laptopGroup.Members(), laptop.entry.id) {
+	if !listsDevice(laptopGroup.Members(), laptop.entry.id) {
 		t.Fatal("the laptop does not list itself after the exchange with the phone")
 	}
 }
@@ -197,17 +197,17 @@ func TestDeviceLearnedThroughThirdDevice(t *testing.T) {
 	laptopGroup, _ := joinerGroup(t, admin)
 	addJoiner(t, laptopGroup, f, personalPhone(t, f))
 	addJoiner(t, laptopGroup, f, tablet)
-	if listed(phone.Members(), tablet.entry.id) {
+	if listsDevice(phone.Members(), tablet.entry.id) {
 		t.Fatal("the phone lists the tablet before it meets the laptop")
 	}
 
 	if _, derr, aerr := exchangeOver(t, laptopGroup, phone.identity.DeviceID(), phone); derr != nil || aerr != nil {
 		t.Fatalf("laptop and phone: dial %v; accept %v", derr, aerr)
 	}
-	if !listed(phone.Members(), tablet.entry.id) {
+	if !listsDevice(phone.Members(), tablet.entry.id) {
 		t.Fatal("the phone does not learn the tablet through the laptop")
 	}
-	if listed(admin.Members(), tablet.entry.id) {
+	if listsDevice(admin.Members(), tablet.entry.id) {
 		t.Fatal("the admin lists the tablet, although it was not met again")
 	}
 }
@@ -495,16 +495,16 @@ func TestConfirmationVerified(t *testing.T) {
 // error of the other device is answered with REFUSE 7.
 func TestLocalFailureClassification(t *testing.T) {
 	for _, code := range []Code{CodeStoreFailed, CodeKeyMissing, CodeKeyMismatch, CodeKeyGeneration, CodeLocked, CodeNodeFailed, CodeCanceled} {
-		if !localFailure(&Error{Code: code, Err: io.EOF}) {
+		if !deviceFailure(&Error{Code: code, Err: io.EOF}) {
 			t.Errorf("%s is not local", code)
 		}
 	}
 	for _, code := range []Code{CodeMalformedMessage, WrongGroup, CodeListDiffers, BadSignature} {
-		if localFailure(&Error{Code: code, Err: io.EOF}) {
+		if deviceFailure(&Error{Code: code, Err: io.EOF}) {
 			t.Errorf("%s is treated as local", code)
 		}
 	}
-	if !localFailure(io.EOF) {
+	if !deviceFailure(io.EOF) {
 		t.Error("an error without a code is not local")
 	}
 }
@@ -534,16 +534,32 @@ func rawListPeer(t *testing.T, listener, rawGroup *Group) (*tls.Conn, <-chan lis
 	return tc, accepting
 }
 
-// TestExchangeRecordsMessageOrder checks X-4 and X-9 with a raw device in place of the laptop: the listener sends
-// LIST_STATE, the parts of the objects that the raw device lacks, LIST_DONE and CONFIRM, in this order. The listener's
-// Accept does not return before the raw device's CONFIRM, so the CONFIRM is due only after the own LIST_DONE.
+// TestExchangeRecordsMessageOrder checks X-4, X-9 and X-14 with a raw device in place of the laptop: the listener
+// sends PROOF, LIST_STATE, the parts of the objects that the raw device lacks, LIST_DONE and CONFIRM, in this order,
+// then the frames of the clock stage, and then DATA. The listener's Accept does not return before the raw device's
+// CONFIRM and its clock response.
 func TestExchangeRecordsMessageOrder(t *testing.T) {
 	_, admin, f := scenarioWith(t)
 	laptop := joiner(t, f)
 	addJoiner(t, admin, f, laptop)
-	rawGroup, _ := joinerGroup(t, admin)
-	tc, accepting := rawListPeer(t, admin, rawGroup)
-	_, err := tc.Write(encodeFrame(frameListDone, nil))
+	rawGroup, rawIdentity := joinerGroup(t, admin)
+	view, ok := rawGroup.viewOfList()
+	if !ok {
+		t.Fatal("the raw device has no list")
+	}
+	dconn, lconn := pipeConns()
+	t.Cleanup(func() { _ = dconn.Close() })
+	accepting := async(func() listOutcome {
+		s, err := admin.Accept(t.Context(), lconn)
+		return listOutcome{s: s, err: err}
+	})
+	tc, err := rawConn(t.Context(), dconn, transportCertificate(t, rawIdentity), false)
+	check(t, err)
+	proof, err := rawProof(t.Context(), rawIdentity, tc.ConnectionState(), true, admin.identity.DeviceID())
+	check(t, err)
+	_, err = tc.Write(append(proof, encodeFrame(frameListState, encodeListState(view))...))
+	check(t, err)
+	_, err = tc.Write(encodeFrame(frameListDone, nil))
 	check(t, err)
 
 	var frames []frame
@@ -555,16 +571,11 @@ func TestExchangeRecordsMessageOrder(t *testing.T) {
 			break
 		}
 	}
-	// The listener first sends its proof and the clock frames of the session; they come before LIST_STATE.
-	for len(frames) > 0 && frames[0].kind != frameListState {
-		if k := frames[0].kind; k != frameProof && k != frameClockRequest && k != frameClockResponse {
-			t.Fatalf("frame %v before LIST_STATE", k)
-		}
-		frames = frames[1:]
+	// The listener first sends its proof. No clock frame comes before its CONFIRM.
+	if len(frames) < 2 || frames[0].kind != frameProof || frames[1].kind != frameListState {
+		t.Fatal("the listener did not send PROOF and then LIST_STATE")
 	}
-	if len(frames) == 0 || frames[0].kind != frameListState {
-		t.Fatal("the listener sent no LIST_STATE")
-	}
+	frames = frames[1:]
 	if len(frames) < 4 || frames[len(frames)-2].kind != frameListDone {
 		t.Fatalf("the listener sent %d frames from LIST_STATE, want parts, then LIST_DONE, then CONFIRM", len(frames))
 	}
@@ -588,11 +599,22 @@ func TestExchangeRecordsMessageOrder(t *testing.T) {
 	check(t, err)
 	_, err = tc.Write(encodeFrame(frameConfirm, signed))
 	check(t, err)
+	select {
+	case out := <-accepting:
+		t.Fatalf("Accept returned before the clock stage: %v", out.err)
+	default:
+	}
+	check(t, answerClock(tc))
 	out := within(t, accepting, networkLimit)
 	if out.err != nil {
-		t.Fatalf("accept after the CONFIRM of the raw device: %v", out.err)
+		t.Fatalf("accept after the clock stage of the raw device: %v", out.err)
 	}
-	_ = out.s.Close()
+	defer func() { _ = out.s.Close() }()
+	check(t, out.s.Send([]byte("data")))
+	check(t, exchangeData(tc))
+	if _, err := out.s.Receive(); err != nil {
+		t.Fatalf("receive: %v", err)
+	}
 }
 
 // TestDataBeforeConfirmOutOfOrder checks X-4: after LIST_DONE, a DATA frame in place of CONFIRM is
@@ -632,7 +654,7 @@ func TestStoreFailureKeepsOldList(t *testing.T) {
 	if !sameSnapshot(before, groupSnapshot(store)) {
 		t.Fatal("the store of the phone changed although its merge failed")
 	}
-	if listed(phone.Members(), laptop.entry.id) {
+	if listsDevice(phone.Members(), laptop.entry.id) {
 		t.Fatal("the phone lists the laptop although its merge failed")
 	}
 
@@ -640,7 +662,7 @@ func TestStoreFailureKeepsOldList(t *testing.T) {
 	if _, derr, aerr := exchangeOver(t, phone, admin.identity.DeviceID(), admin); derr != nil || aerr != nil {
 		t.Fatalf("second session: dial %v; accept %v", derr, aerr)
 	}
-	if !listed(phone.Members(), laptop.entry.id) {
+	if !listsDevice(phone.Members(), laptop.entry.id) {
 		t.Fatal("the phone does not list the laptop after the second session")
 	}
 }
@@ -1049,12 +1071,12 @@ func TestExchangeStoresNothingBeforeListDone(t *testing.T) {
 		r := l.raw(t, l.view)
 		r.object(t, l.f.addition(t, l.f.admin, tablet.entry))
 		synctest.Wait()
-		if !sameSnapshot(before, groupSnapshot(l.store)) || listed(l.admin.Members(), tablet.entry.id) {
+		if !sameSnapshot(before, groupSnapshot(l.store)) || listsDevice(l.admin.Members(), tablet.entry.id) {
 			t.Fatal("an object was taken before LIST_DONE")
 		}
 		r.send(t, encodeFrame(frameListDone, nil))
 		r.until(t, frameConfirm)
-		if !listed(l.admin.Members(), tablet.entry.id) {
+		if !listsDevice(l.admin.Members(), tablet.entry.id) {
 			t.Fatal("the object is not taken after LIST_DONE")
 		}
 		_ = r.tc.Close()
@@ -1156,6 +1178,7 @@ func TestEqualListsSendNoPart(t *testing.T) {
 		}
 	}
 	r.send(t, encodeFrame(frameConfirm, l.confirmation(t, nil)))
+	check(t, answerClock(r.tc))
 	if err := r.outcome(t); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
@@ -1229,7 +1252,7 @@ func TestExchangeListDiffers(t *testing.T) {
 			r.send(t, encodeFrame(frameConfirm, l.confirmation(t, change)))
 			r.closedWithoutRefuse(t)
 			checkCode(t, r.outcome(t), CodeListDiffers)
-			if !listed(l.admin.Members(), tablet.entry.id) {
+			if !listsDevice(l.admin.Members(), tablet.entry.id) {
 				t.Fatal("the received addition is not kept")
 			}
 			if !bytes.Equal(l.admin.SignedLink(), ownLink) {
@@ -1278,7 +1301,7 @@ func TestExchangeRemovedDevice(t *testing.T) {
 		r.refused(t, CodeDeviceRemoved)
 		checkCode(t, r.outcome(t), CodeDeviceRemoved)
 	}
-	if !bytes.Equal(l.admin.SignedBase(), base.raw) || listed(l.admin.Members(), l.laptop.entry.id) {
+	if !bytes.Equal(l.admin.SignedBase(), base.raw) || listsDevice(l.admin.Members(), l.laptop.entry.id) {
 		t.Fatal("the merged list is not stored")
 	}
 }
@@ -1354,15 +1377,11 @@ func TestExchangeSilenceWhenPeerStopsReading(t *testing.T) {
 			l := newLaptopSetup(t)
 			dconn, lconn := net.Pipe()
 			accept := func() (*Session, error) {
-				s, err := acceptSession(t.Context(), lconn, l.admin.identity, []DeviceID{l.identity.DeviceID()})
-				if err != nil {
-					return nil, err
-				}
-				s.listWait, s.closeWait = time.Second, 100*time.Millisecond
-				if err := s.exchangeList(t.Context(), l.admin); err != nil {
-					return nil, err
-				}
-				return s, nil
+				allowed := map[DeviceID]bool{l.identity.DeviceID(): true}
+				return open(t.Context(), lconn, l.admin.identity, false, allowed, nil, func(s *Session) error {
+					s.listWait, s.closeWait = time.Second, 100*time.Millisecond
+					return s.exchangeList(t.Context(), l.admin)
+				})
 			}
 			r := startRawOn(t, accept, l.admin.identity.DeviceID(), l.identity, l.view, dconn)
 			if f := r.read(t); f.kind != frameListState {

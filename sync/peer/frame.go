@@ -23,6 +23,11 @@ const (
 	MaxDataLength = 65536
 	// proofLength is the exact payload of a PROOF: the key number (4 bytes) and the MAC (32 bytes) (Table 2).
 	proofLength = 36
+	// clockRequestLength is the exact payload of a CLOCK_REQUEST: the echo (8 bytes) (Table 2, P-65).
+	clockRequestLength = 8
+	// clockResponseLength is the exact payload of a CLOCK_RESPONSE: the echo (8 bytes) and the own
+	// time in milliseconds (8 bytes, big-endian) (Table 2, P-65, P-67).
+	clockResponseLength = 16
 )
 
 // frameType is the type byte of a frame (Table 2).
@@ -79,9 +84,9 @@ func limits(t frameType) (minimum, maximum uint32, known bool) {
 	case frameProof:
 		return proofLength, proofLength, true
 	case frameClockRequest:
-		return 8, 8, true
+		return clockRequestLength, clockRequestLength, true
 	case frameClockResponse:
-		return 16, 16, true
+		return clockResponseLength, clockResponseLength, true
 	case frameRefuse:
 		return 2, 2, true
 	case frameData, frameRemovalNotice:

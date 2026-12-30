@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for owner review.** This describes the proposed design. Only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031) and the exchange of that list in each session (KR-032) are implemented. Joining through a session, the clock and the records are not built yet. |
+| Status | **Draft for owner review.** This describes the proposed design. Only the device keys (KR-027), the joining code, the invitation (KR-034), the creation of a group (KR-029), the signed list of members and devices (KR-031) and the exchange of that list in each session (KR-032) and the clock comparison (KR-033) are implemented. Joining through a session and the records are not built yet. |
 | Version | 0.15, 2026-12-28 |
 | Audience | Project owner |
 | Companions | [README.md](README.md) · [REQUIREMENTS.md](REQUIREMENTS.md) · [GAPS.md](GAPS.md) · [DECISIONS.md](DECISIONS.md) · [SCREENS.md](SCREENS.md) · [stories](stories/README.md) |
