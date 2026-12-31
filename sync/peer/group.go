@@ -18,10 +18,12 @@ package peer
 // by this package.
 //
 // A group is complete or absent: CreateGroup stores its 16 items in one Put (S-2).
-// LoadGroup accepts a group that this device created, with one create link, the
-// base in force and the stored changes of its member list. The exchange of the
-// member list between devices is in listexchange.go. Joining a group comes with
-// KR-035, and handover and recovery links with KR-040 to KR-042; they are not built.
+// LoadGroup accepts a group that this device created or joined, with one create link, the
+// base in force and the stored changes of its member list. The exchange of the member list
+// between devices is in listexchange.go. A device that joined a group (joingroup.go, storeJoined)
+// is loaded the same way: it holds no group signing key and no recovery secret, and it must be
+// listed in the member list in force. Handover and recovery links come with KR-040 to KR-042;
+// they are not built.
 
 import (
 	"bytes"
@@ -45,6 +47,7 @@ const linkSignedLength = linkBodyLength + signatureLength
 var (
 	errGroupNotCreated = errors.New("group was not created or loaded")
 	errNotAdmin        = errors.New("this device is not the admin of the group")
+	errNotListed       = errors.New("this device is not listed in the member list in force")
 	errBaseOtherGroup  = errors.New("base names another group")
 	errKeyCheck        = errors.New("key check of the base differs from the session part")
 	errSessionPart     = errors.New("group key does not give the stored session part")
@@ -66,13 +69,13 @@ type GroupOptions struct {
 	GroupName    string   // at most 200 bytes of UTF-8
 	PersonName   string   // at most 200 bytes of UTF-8
 	DeviceName   string   // at most 100 bytes of UTF-8
-	RelayRegions []uint16 // at most 16, no duplicates, in any order
+	RelayRegions []uint16 // at most 16, no duplicates, no 0, in the order of the group, the nearest first (MeasureRegions gives the three fastest)
 }
 
 // Group is one group as this device knows it: its identifier, the identity of
 // this device, the signed create link and the member list in force. A Group holds
-// no secret. The member list changes only through Apply, and the methods are safe
-// for concurrent use. The methods read the store again, so that locking takes effect at once.
+// no secret. The member list changes only through Apply, RemoveDevice and RemovePerson,
+// and the methods are safe for concurrent use. The methods read the store again, so that locking takes effect at once.
 //
 // The group key, the group signing seed and the entry part are never returned.
 // The recovery text (KitText) is the only printable secret, and only until the kit is checked.
@@ -255,7 +258,7 @@ func firstList(groupID GroupID, linkBody, signedBase []byte) (*listState, error)
 }
 
 // checkOptions checks the options of CreateGroup before any random byte is read.
-// It returns a sorted copy of the relay regions, so that the caller's slice is not changed.
+// It returns a copy of the relay regions in the given order, so that the caller's slice is not changed.
 func checkOptions(options GroupOptions) ([]uint16, error) {
 	if err := checkText("group name", options.GroupName, maxGroupName); err != nil {
 		return nil, err
@@ -266,17 +269,24 @@ func checkOptions(options GroupOptions) ([]uint16, error) {
 	if err := checkText("device name", options.DeviceName, maxDeviceName); err != nil {
 		return nil, err
 	}
-	if len(options.RelayRegions) > maxRelayRegions {
-		return nil, invalid("relay regions have %d entries, the limit is %d", len(options.RelayRegions), maxRelayRegions)
+	return checkRelayRegions(options.RelayRegions)
+}
+
+// checkRelayRegions checks relay regions of a group: at most maxRelayRegions, none of them 0, and none
+// given twice. It returns a copy in the order given, which is the order of the group (N-29).
+func checkRelayRegions(regions []uint16) ([]uint16, error) {
+	if len(regions) > maxRelayRegions {
+		return nil, invalid("relay regions have %d entries, the limit is %d", len(regions), maxRelayRegions)
 	}
-	regions := slices.Clone(options.RelayRegions)
-	slices.Sort(regions)
-	for i := 1; i < len(regions); i++ {
-		if regions[i] == regions[i-1] {
-			return nil, invalid("relay region %d is given twice", regions[i])
+	for i, r := range regions {
+		if r == 0 {
+			return nil, invalid("relay region 0 is not a region")
+		}
+		if slices.Contains(regions[:i], r) {
+			return nil, invalid("relay region %d is given twice", r)
 		}
 	}
-	return regions, nil
+	return slices.Clone(regions), nil
 }
 
 // checkText returns an error unless the text is valid UTF-8 and at most limit bytes long.
@@ -338,19 +348,20 @@ func LoadGroup(ctx context.Context, store Store) (*Group, error) {
 		return nil, mismatchError(baseName, err)
 	}
 
-	// The identity is checked by Load. Only the admin of the link may be loaded here:
-	// a device that joins a group comes with KR-035, which is not built yet.
+	// The identity is checked by Load. The admin of the link holds the group signing seed;
+	// a device that joined holds none, but it must be listed in the member list in force (JG-8).
 	identity, err := Load(ctx, store, head.keyNumber)
 	if err != nil {
 		return nil, err
 	}
-	if identity.DeviceID() != link.admin {
-		return nil, mismatchError(linkName, errNotAdmin)
-	}
+	isAdmin := identity.DeviceID() == link.admin
 
 	list, err := loadList(ctx, store, groupID, *groupLink, base)
 	if err != nil {
 		return nil, err
+	}
+	if _, listed := findDevice(list.list, identity.DeviceID()); !isAdmin && !listed {
+		return nil, mismatchError(baseName, errNotListed)
 	}
 
 	session, err := readItem(ctx, store, nameOf(KeySessionPart, false, head.keyNumber), sessionPartLength)
@@ -366,7 +377,7 @@ func LoadGroup(ctx context.Context, store Store) (*Group, error) {
 		return nil, mismatchError(nameOf(KeySessionPart, false, head.keyNumber), errKeyCheck)
 	}
 
-	if err := loadOpenSecrets(ctx, store, head.keyNumber, link, session); err != nil {
+	if err := loadOpenSecrets(ctx, store, head.keyNumber, link, session, isAdmin); err != nil {
 		return nil, err
 	}
 	return &Group{
@@ -416,7 +427,9 @@ func loadList(ctx context.Context, store Store, groupID GroupID, link groupLink,
 // loadOpenSecrets checks the group key, the group signing seed and the recovery
 // secret against the session part and the link. A secret that is locked is skipped.
 // A recovery secret that is absent is skipped too, because the kit was checked.
-func loadOpenSecrets(ctx context.Context, store Store, keyNumber uint32, link createLink, session []byte) error {
+// The group signing seed is absent on a device that joined the group, so it is
+// skipped there; the admin must hold it, and its absence is an error (JG-9).
+func loadOpenSecrets(ctx context.Context, store Store, keyNumber uint32, link createLink, session []byte, isAdmin bool) error {
 	groupKeyName := nameOf(KeyGroup, false, keyNumber)
 	groupKey, err := readItem(ctx, store, groupKeyName, secretLength)
 	if err != nil && codeOf(err) != CodeLocked {
@@ -436,7 +449,7 @@ func loadOpenSecrets(ctx context.Context, store Store, keyNumber uint32, link cr
 
 	signingName := nameOf(KeyGroupSigning, false, 0)
 	seed, err := readItem(ctx, store, signingName, seedLength)
-	if err != nil && codeOf(err) != CodeLocked {
+	if err != nil && codeOf(err) != CodeLocked && (isAdmin || codeOf(err) != CodeKeyMissing) {
 		return err
 	}
 	if err == nil {
@@ -577,7 +590,7 @@ func (g *Group) CheckKit(ctx context.Context, typed []byte) error {
 
 // KitChecked reports whether the kit is checked, that is, whether the store has no
 // recovery secret. A group whose secret is kept but locked is not checked, and no
-// error is given for it (S-6).
+// error is given for it (S-6). A joined device holds no recovery secret and gets true.
 func (g *Group) KitChecked(ctx context.Context) (bool, error) {
 	if err := g.usable(); err != nil {
 		return false, err

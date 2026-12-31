@@ -232,6 +232,7 @@ func (s partialStore) Delete(context.Context, Name) error { return nil }
 
 // TestNameString pins the text of the names, which the tests and the errors use.
 func TestNameString(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name Name
 		want string
@@ -250,6 +251,8 @@ func TestNameString(t *testing.T) {
 		{name: Name{Key: KeyLink, Public: true}, want: "link/public"},
 		{name: Name{Key: KeyBase, Public: true}, want: "base/public"},
 		{name: Name{Key: KeyChanges, Public: true}, want: "changes/public"},
+		{name: Name{Key: KeyVault, KeyNumber: 5, Vault: [vaultLength]byte{0xab, 0x01}}, want: "vault-key/secret/ab010000000000000000000000000000/5"},
+		{name: Name{Key: KeyMessages, Public: true}, want: "key-messages/public"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
@@ -257,6 +260,25 @@ func TestNameString(t *testing.T) {
 				t.Errorf("String() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestVaultKeyNames checks that a vault key is readable only while open, and that its name tells the vaults
+// and the key numbers apart, so that two vault keys never share one item. The name stays a map key.
+func TestVaultKeyNames(t *testing.T) {
+	t.Parallel()
+	if got := secretAvailability(KeyVault); got != OnlyOpen {
+		t.Errorf("availability of a vault key = %v, want %v", got, OnlyOpen)
+	}
+	first := Name{Key: KeyVault, KeyNumber: 1, Vault: [vaultLength]byte{1}}
+	otherVault := Name{Key: KeyVault, KeyNumber: 1, Vault: [vaultLength]byte{2}}
+	otherNumber := Name{Key: KeyVault, KeyNumber: 2, Vault: [vaultLength]byte{1}}
+	items := map[Name]bool{first: true}
+	if items[otherVault] || items[otherNumber] {
+		t.Error("names of other vaults or key numbers are equal to the first name")
+	}
+	if first.String() == otherVault.String() || first.String() == otherNumber.String() {
+		t.Error("names of other vaults or key numbers print the same")
 	}
 }
 

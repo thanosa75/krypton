@@ -9,6 +9,9 @@
 // server gives to the node (regions), the state of each region with a channel that closes
 // at the next change (states), and the bytes that pass between a local connection and its
 // relay, at the rate of the limiter. The gate copies bytes and never reads them as TLS.
+// A change of the relay list (setRegions) opens listeners for new relays and closes those of
+// removed ones. A region with the same relays keeps its listeners and its connection, and a
+// region keeps its retry state also while the list leaves it out.
 // Calls: relayRetry (relayretry.go), relayLimiter (relaylimit.go), validateRegions and
 // NetRelay (netpolicy.go), the Clock, the callback, and package net. Log lines hold the
 // region and the cause, never a key or a token.
@@ -130,6 +133,7 @@ type relayGateConfig struct {
 }
 
 // gateRegion is the state of one region: its relays, the relay that the map gives, and its retry.
+// The gate keeps it while the relay list leaves the region out, so that the retry state stays.
 type gateRegion struct {
 	id     uint16
 	code   string
@@ -142,6 +146,21 @@ type gateRegion struct {
 	reach  bool        // the last attempt that ended had reached the relay
 	last   error       // the last refusal; nil before the first and after an end that is none
 	stop   func() bool // stops the timer that ends the current wait; nil when none runs
+
+	listeners []net.Listener     // the listener of each relay, in the order of relays
+	ctx       context.Context    // ends the attempts for these relays; nil while the list leaves the region out
+	cancel    context.CancelFunc // cancels ctx
+	gen       int                // counts the removals of relays; an attempt of an older one is dropped
+}
+
+// gateAttempt is what one local connection keeps from the time it was accepted: its region,
+// and the relay, the generation and the context of the listener.
+type gateAttempt struct {
+	r     *gateRegion
+	gen   int
+	idx   int
+	relay NetRelay
+	ctx   context.Context
 }
 
 // relayGate is the loopback stand-in for the relays of one node. It is safe for concurrent use.
@@ -156,29 +175,27 @@ type relayGate struct {
 	limiter  *relayLimiter
 	started  time.Time
 	maxHold  time.Duration // the longest wait for which a local connection is held
-	groups   []*gateRegion
-	// listeners holds the listener of each relay, in the order of the regions.
-	listeners []net.Listener
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup // accept loops and connection handlers
-	calls     sync.WaitGroup // calls of onChange that are in progress
-	drained   chan struct{}  // closed when every goroutine and call has ended
+	listen   func(network, address string) (net.Listener, error)
+	newRetry func() *relayRetry
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup // accept loops and connection handlers
+	calls    sync.WaitGroup // calls of onChange that are in progress
+	drained  chan struct{}  // closed when every goroutine and call has ended
 
 	mu      sync.Mutex
 	closed  bool
-	changed chan struct{}         // closed at the next change of a state or of the map
-	served  int                   // local connections that the gate serves
-	conns   map[net.Conn]struct{} // local and upstream connections, closed by close
+	changed chan struct{}            // closed at the next change of a state or of the map
+	groups  []*gateRegion            // the regions of the relay list, in its order
+	known   map[uint16]*gateRegion   // every region that a relay list held, by identifier
+	served  int                      // local connections that the gate serves
+	conns   map[net.Conn]*gateRegion // local and upstream connections, closed by close
 }
 
 // newRelayGate checks the configuration, opens one listener on 127.0.0.1 for each relay,
 // and starts to accept. On an error it closes the listeners it has opened.
 func newRelayGate(cfg relayGateConfig) (*relayGate, error) {
 	if err := cfg.settings.validate(); err != nil {
-		return nil, err
-	}
-	if err := validateRegions(cfg.regions); err != nil {
 		return nil, err
 	}
 	if cfg.dial == nil {
@@ -213,96 +230,172 @@ func newRelayGate(cfg relayGateConfig) (*relayGate, error) {
 		limiter:  newRelayLimiter(clock, cfg.settings),
 		started:  clock.Now(),
 		maxHold:  relayWait(1, math.MaxUint16, cfg.settings),
+		listen:   listen,
+		newRetry: func() *relayRetry { return newRelayRetry(cfg.settings, random) },
 		ctx:      ctx,
 		cancel:   cancel,
 		drained:  make(chan struct{}),
 		changed:  make(chan struct{}),
-		conns:    map[net.Conn]struct{}{},
+		known:    map[uint16]*gateRegion{},
+		conns:    map[net.Conn]*gateRegion{},
 	}
-	type opened struct {
-		r   *gateRegion
-		idx int
-		ln  net.Listener
-	}
-	var lns []opened
-	fail := func(err error) (*relayGate, error) {
-		for _, o := range lns {
-			_ = o.ln.Close()
-		}
+	if err := g.setRegions(cfg.regions); err != nil {
 		cancel()
-		return nil, &Error{Code: CodeNodeFailed, Err: fmt.Errorf("relay gate: %w", err)}
-	}
-	for _, reg := range cfg.regions {
-		r := &gateRegion{
-			id:     reg.ID,
-			code:   reg.Code,
-			relays: slices.Clone(reg.Relays),
-			retry:  newRelayRetry(cfg.settings, random),
-		}
-		r.ports = make([]int, len(r.relays))
-		g.groups = append(g.groups, r)
-		for j := range r.relays {
-			ln, err := listen("tcp", net.JoinHostPort(gateHost, "0"))
-			if err != nil {
-				return fail(err)
-			}
-			lns = append(lns, opened{r, j, ln})
-			addr, ok := ln.Addr().(*net.TCPAddr)
-			if !ok {
-				return fail(errors.New("listener has no TCP address"))
-			}
-			r.ports[j] = addr.Port
-		}
-	}
-	for _, o := range lns {
-		g.listeners = append(g.listeners, o.ln)
-		g.logger.Debug(relayGateListenMsg, relayGateAddressAttr, o.ln.Addr().String())
-		g.wg.Add(1)
-		go g.acceptLoop(o.r, o.idx, o.ln)
+		return nil, err
 	}
 	return g, nil
 }
 
-// acceptLoop accepts the local connections of one listener until the gate closes.
-func (g *relayGate) acceptLoop(r *gateRegion, idx int, ln net.Listener) {
+// setRegions replaces the relay list of the gate. It opens a listener for each relay of a
+// region that is new or whose relays changed, and closes the listeners and connections that
+// such a region, or a region that the list leaves out, had before. An attempt that ends that
+// way is not a refusal. A region whose relays are the same keeps them. Every region keeps its
+// retry state (N-46). On an error nothing changes. It does not call onChange.
+func (g *relayGate) setRegions(regions []NetRelayRegion) error {
+	if err := validateRegions(regions); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return errNodeStopped
+	}
+	// Every new listener is opened before anything changes, so that a failure leaves the gate as it was.
+	opened := map[uint16][]net.Listener{}
+	fail := func(err error) error {
+		for _, lns := range opened {
+			closeListeners(lns)
+		}
+		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("relay gate: %w", err)}
+	}
+	listed := make(map[uint16]bool, len(regions))
+	for _, reg := range regions {
+		listed[reg.ID] = true
+		if r := g.known[reg.ID]; r != nil && r.ctx != nil && slices.Equal(r.relays, reg.Relays) {
+			continue
+		}
+		opened[reg.ID] = nil
+		for range reg.Relays {
+			ln, err := g.listen("tcp", net.JoinHostPort(gateHost, "0"))
+			if err != nil {
+				return fail(err)
+			}
+			opened[reg.ID] = append(opened[reg.ID], ln)
+			if _, ok := ln.Addr().(*net.TCPAddr); !ok {
+				return fail(errors.New("listener has no TCP address"))
+			}
+		}
+	}
+	for _, r := range g.groups {
+		if !listed[r.id] {
+			g.retireLocked(r)
+		}
+	}
+	g.groups = make([]*gateRegion, 0, len(regions))
+	for _, reg := range regions {
+		r := g.known[reg.ID]
+		if r == nil {
+			r = &gateRegion{id: reg.ID, retry: g.newRetry()}
+			g.known[reg.ID] = r
+		}
+		r.code = reg.Code
+		g.groups = append(g.groups, r)
+		if lns, changed := opened[reg.ID]; changed {
+			g.retireLocked(r)
+			g.openLocked(r, reg.Relays, lns)
+		}
+	}
+	g.changedLocked()
+	return nil
+}
+
+// openLocked gives the region its relays and their listeners, and starts to accept.
+// The caller holds g.mu.
+func (g *relayGate) openLocked(r *gateRegion, relays []NetRelay, lns []net.Listener) {
+	r.relays = slices.Clone(relays)
+	r.listeners = lns
+	r.ports = make([]int, len(lns))
+	r.cur = 0
+	r.ctx, r.cancel = context.WithCancel(g.ctx)
+	for i, ln := range lns {
+		if addr, ok := ln.Addr().(*net.TCPAddr); ok { // setRegions has checked the type
+			r.ports[i] = addr.Port
+		}
+		g.logger.Debug(relayGateListenMsg, relayGateAddressAttr, ln.Addr().String())
+		g.wg.Add(1)
+		go g.acceptLoop(gateAttempt{r: r, gen: r.gen, idx: i, relay: r.relays[i], ctx: r.ctx}, ln)
+	}
+}
+
+// retireLocked closes the listeners and connections of the region and drops its open attempt
+// without counting it. The count of refusals and the wait stay. The caller holds g.mu.
+func (g *relayGate) retireLocked(r *gateRegion) {
+	if r.ctx == nil {
+		return
+	}
+	r.cancel()
+	r.ctx, r.cancel = nil, nil
+	closeListeners(r.listeners)
+	r.listeners = nil
+	for c, of := range g.conns {
+		if of == r {
+			_ = c.Close()
+		}
+	}
+	r.gen++
+	r.retry.open = false
+	r.up, r.held = false, false
+}
+
+// closeListeners closes each listener.
+func closeListeners(lns []net.Listener) {
+	for _, ln := range lns {
+		_ = ln.Close()
+	}
+}
+
+// acceptLoop accepts the local connections of one listener until the gate closes or the
+// relays of the region change. from holds what each of these connections keeps.
+func (g *relayGate) acceptLoop(from gateAttempt, ln net.Listener) {
 	defer g.wg.Done()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
-			if g.ctx.Err() != nil {
+			if from.ctx.Err() != nil {
 				return
 			}
 			// An accept error that is not a close waits a little. The wait ends at once on close.
 			t := time.NewTimer(gateAcceptWait)
 			select {
-			case <-g.ctx.Done():
+			case <-from.ctx.Done():
 				t.Stop()
 				return
 			case <-t.C:
 			}
 			continue
 		}
-		g.accepted(r, idx, c)
+		g.accepted(from, c)
 	}
 }
 
 // accepted decides whether a new local connection is served. It is closed at once when
-// the gate is closed, when the listener is not the relay that the map gives, when the
-// bound is reached, when the region has an open attempt or a held connection (N-49), or
+// the gate is closed, when the relays of the region have changed since, when the listener
+// is not the relay that the map gives, when the bound is reached, when the region has an open attempt or a held connection (N-49), or
 // when it waits, unless the last attempt reached the relay and the wait is at most maxHold.
 // Such a connection sends nothing out and is not counted. In the excepted case the
 // connection is held, and nothing is dialled for it before the wait is over (N-46).
-func (g *relayGate) accepted(r *gateRegion, idx int, local net.Conn) {
+func (g *relayGate) accepted(a gateAttempt, local net.Conn) {
+	r := a.r
 	g.mu.Lock()
 	now := g.clock.Now()
 	var waited chan struct{} // closed when the wait of a held connection is over
-	ok := !g.closed && r.cur == idx && g.served < maxGateConnections && !r.held
+	ok := !g.closed && r.gen == a.gen && r.cur == a.idx && g.served < maxGateConnections && !r.held
 	if ok && !r.retry.begin(now) {
 		until, waiting := r.retry.waiting(now)
 		if ok = waiting && r.reach && until.Sub(now) <= g.maxHold; ok {
 			r.held = true
 			waited = make(chan struct{})
-			// The timer is not stopped on close: the handler then ends through g.ctx, and the
+			// The timer is not stopped on close: the handler then ends through a.ctx, and the
 			// timer only closes a channel that nothing reads.
 			g.clock.AfterFunc(until.Sub(now), func() { close(waited) })
 		}
@@ -313,34 +406,35 @@ func (g *relayGate) accepted(r *gateRegion, idx int, local net.Conn) {
 		return
 	}
 	g.served++
-	g.conns[local] = struct{}{}
+	g.conns[local] = r
 	g.wg.Add(1)
 	g.mu.Unlock()
-	go g.serve(r, idx, local, waited)
+	go g.serve(a, local, waited)
 }
 
 // serve runs one attempt: the wait of a held connection, the dial, then the copy of both
 // directions. The attempt ends with finish, which counts it as a refusal (N-46).
-func (g *relayGate) serve(r *gateRegion, idx int, local net.Conn, waited <-chan struct{}) {
+func (g *relayGate) serve(a gateAttempt, local net.Conn, waited <-chan struct{}) {
 	defer g.wg.Done()
 	src := local
 	if waited != nil {
-		early, ok := g.awaitAttempt(r, local, waited)
+		early, ok := g.awaitAttempt(a, local, waited)
 		if !ok {
 			return
 		}
 		src = &earlyConn{Conn: local, early: early}
 	}
 	var up net.Conn
-	byNode, cause := g.carry(r, idx, src, &up)
-	g.finish(r, local, up, byNode, cause)
+	byNode, cause := g.carry(a, src, &up)
+	g.finish(a, local, up, byNode, cause)
 }
 
 // awaitAttempt waits for the end of the wait of a held connection and opens its attempt. It
 // returns the bytes that the node sent during the wait. It reports false, with the connection
 // closed and nothing counted, when the node or the gate has closed, or the attempt cannot be
 // opened. The node closes a held connection when the map leaves the region out (N-48).
-func (g *relayGate) awaitAttempt(r *gateRegion, local net.Conn, waited <-chan struct{}) ([]byte, bool) {
+func (g *relayGate) awaitAttempt(a gateAttempt, local net.Conn, waited <-chan struct{}) ([]byte, bool) {
+	r := a.r
 	early := make(chan earlyBytes, 1)
 	go func() { early <- readEarly(local, g.limiter.chunk()) }()
 	var got earlyBytes
@@ -349,23 +443,25 @@ func (g *relayGate) awaitAttempt(r *gateRegion, local net.Conn, waited <-chan st
 		if got.err == nil { // the buffer is full, so the end of the connection cannot be seen
 			select {
 			case <-waited:
-			case <-g.ctx.Done():
+			case <-a.ctx.Done():
 			}
 		}
 	case <-waited:
 		_ = local.SetReadDeadline(time.Unix(1, 0)) // ends the read
 		got = <-early
 		_ = local.SetReadDeadline(time.Time{})
-	case <-g.ctx.Done():
+	case <-a.ctx.Done():
 		_ = local.Close()
 		got = <-early
 	}
 	open := got.err == nil || errors.Is(got.err, os.ErrDeadlineExceeded)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	r.held = false
-	if open && !g.closed && r.retry.begin(g.clock.Now()) {
-		return got.data, true
+	if r.gen == a.gen {
+		r.held = false
+		if open && !g.closed && r.retry.begin(g.clock.Now()) {
+			return got.data, true
+		}
 	}
 	delete(g.conns, local)
 	g.served--
@@ -406,36 +502,37 @@ func (c *earlyConn) Read(p []byte) (int, error) {
 // carry dials the relay of the listener and copies the bytes until one side ends. It
 // reports whether the side of the node ended first, and returns the cause of the end.
 // A panic becomes errRelayPanic, so that finish always runs.
-func (g *relayGate) carry(r *gateRegion, idx int, local net.Conn, up *net.Conn) (byNode bool, cause error) {
+func (g *relayGate) carry(a gateAttempt, local net.Conn, up *net.Conn) (byNode bool, cause error) {
 	defer func() {
 		if p := recover(); p != nil {
-			g.logger.Error("relay gate connection failed", "region", r.id)
+			g.logger.Error("relay gate connection failed", "region", a.r.id)
 			byNode, cause = false, errRelayPanic
 		}
 	}()
-	relay := r.relays[idx]
-	address := net.JoinHostPort(relay.Host, strconv.Itoa(relay.derpPort()))
-	dctx, cancel := context.WithTimeout(g.ctx, relayDialTimeout)
+	address := net.JoinHostPort(a.relay.Host, strconv.Itoa(a.relay.derpPort()))
+	dctx, cancel := context.WithTimeout(a.ctx, relayDialTimeout)
 	conn, err := g.dial(dctx, "tcp", address)
 	cancel()
 	if err != nil {
 		return false, err
 	}
 	*up = conn
-	if err := g.established(r, conn); err != nil {
+	if err := g.established(a, conn); err != nil {
 		return false, err
 	}
-	return g.copyBoth(local, conn)
+	return g.copyBoth(a.ctx, local, conn)
 }
 
-// established records that the upstream connection exists. It fails when the gate has closed.
-func (g *relayGate) established(r *gateRegion, up net.Conn) error {
+// established records that the upstream connection exists. It fails when the gate has closed
+// or the relays of the region have changed.
+func (g *relayGate) established(a gateAttempt, up net.Conn) error {
+	r := a.r
 	g.mu.Lock()
-	if g.closed {
+	if g.closed || r.gen != a.gen {
 		g.mu.Unlock()
 		return errNodeStopped
 	}
-	g.conns[up] = struct{}{}
+	g.conns[up] = r
 	r.retry.established(g.clock.Now())
 	r.up = true
 	g.changedLocked()
@@ -457,8 +554,8 @@ type pumpEnd struct {
 // copyBoth copies both directions. When one direction ends, both connections close, and
 // the function returns after the other direction has ended too. The direction that ends
 // first says which side ended the connection: it reports true for the side of the node.
-func (g *relayGate) copyBoth(local, up net.Conn) (bool, error) {
-	ctx, cancel := context.WithCancel(g.ctx)
+func (g *relayGate) copyBoth(parent context.Context, local, up net.Conn) (bool, error) {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	ends := make(chan pumpEnd, 2)
 	go func() { ends <- g.pump(ctx, up, local) }()
@@ -503,8 +600,10 @@ func (g *relayGate) pump(ctx context.Context, dst, src net.Conn) (end pumpEnd) {
 
 // finish closes the connections of an attempt and ends it (N-46). A refusal moves the
 // region to its next relay, which the map then gives. An end by the node that is no
-// refusal keeps the relay. In both cases a wait follows.
-func (g *relayGate) finish(r *gateRegion, local, up net.Conn, byNode bool, cause error) {
+// refusal keeps the relay. In both cases a wait follows. An attempt for relays that the
+// region no longer has is only closed.
+func (g *relayGate) finish(a gateAttempt, local, up net.Conn, byNode bool, cause error) {
+	r := a.r
 	_ = local.Close()
 	if up != nil {
 		_ = up.Close()
@@ -518,6 +617,10 @@ func (g *relayGate) finish(r *gateRegion, local, up net.Conn, byNode bool, cause
 		delete(g.conns, up)
 	}
 	g.served--
+	if r.gen != a.gen {
+		g.mu.Unlock()
+		return
+	}
 	var until time.Time
 	refusal := true
 	if byNode {
@@ -611,7 +714,8 @@ func (g *relayGate) inRefusalWait(r *gateRegion, now time.Time) bool {
 }
 
 // regions returns the relay regions for the control server. Each region gives one STUN-only
-// entry for each relay with a STUN port, and one gated entry for its current relay. A region
+// entry for each relay with a STUN port, and one gated entry for its current relay. Every
+// region but the first of the relay list is marked as later, also when it is given first. A region
 // in a wait after a refusal is left out while another region is not in one (N-48); when all
 // are, all stay.
 // The result is the same for the same state, so that the control server sees no change.
@@ -626,11 +730,13 @@ func (g *relayGate) regions() []NetRelayRegion {
 		}
 	}
 	out := make([]NetRelayRegion, 0, len(g.groups))
-	for _, r := range g.groups {
+	for i, r := range g.groups {
 		if free > 0 && g.inRefusalWait(r, now) {
 			continue
 		}
-		out = append(out, mapRegion(r))
+		m := mapRegion(r)
+		m.later = i > 0
+		out = append(out, m)
 	}
 	return out
 }
@@ -730,14 +836,12 @@ func (g *relayGate) close(ctx context.Context) error {
 	if !g.closed {
 		g.closed = true
 		g.cancel()
-		for _, r := range g.groups {
+		for _, r := range g.known {
 			if r.stop != nil {
 				r.stop()
 				r.stop = nil
 			}
-		}
-		for _, ln := range g.listeners {
-			_ = ln.Close()
+			closeListeners(r.listeners)
 		}
 		for c := range g.conns {
 			_ = c.Close()

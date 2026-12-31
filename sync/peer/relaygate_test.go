@@ -1121,8 +1121,137 @@ func TestRelayGateBoundsLocalConnections(t *testing.T) {
 	}
 }
 
-// regionIDsOf returns the identifiers of the regions that the gate gives to the control server.
-func regionIDsOf(g *relayGate) []uint16 {
+// TestRelayGateSetRegionsKeepsRetryState checks that a region that leaves the relay list
+// loses its listener, and that its wait after a refusal still holds when it returns (N-46).
+func TestRelayGateSetRegionsKeepsRetryState(t *testing.T) {
+	f := newGateFixture(t, gateRegionsFor(1, 2), DefaultSettings())
+	port := f.gate.groups[0].ports[0]
+	f.relay.setErr(errors.New("relay refused in the test"))
+	before := refuseOnce(t, f.gate, 1, port)
+	f.relay.setErr(nil)
+
+	setGateRegions(t, f.gate, gateRegionsFor(2))
+	if states, _ := f.gate.states(); len(states) != 1 || states[0].Region != 2 {
+		t.Fatalf("states = %+v, want region 2 only", states)
+	}
+	if c, err := net.DialTCP("tcp", nil, &net.TCPAddr{IP: gateAddr.AsSlice(), Port: port}); err == nil {
+		_ = c.Close()
+		t.Fatal("the listener of the removed region still accepts connections")
+	}
+
+	setGateRegions(t, f.gate, gateRegionsFor(1, 2))
+	st := stateOf(t, f.gate, 1)
+	if st.Status != RelayWaiting || !st.Until.Equal(before.Until) {
+		t.Fatalf("state of the returned region = %+v, want waiting until %v", st, before.Until)
+	}
+	expectClosed(t, dialGate(t, f.gate.groups[0].ports[0]))
+	if got := f.relay.dials(); got != 1 {
+		t.Fatalf("dials = %d, want 1: the wait holds for the new listener", got)
+	}
+}
+
+// TestRelayGateSetRegionsKeepsUnchangedRegion checks that a region with the same relays keeps
+// its listener and its open connection, and that a new region gets a listener.
+func TestRelayGateSetRegionsKeepsUnchangedRegion(t *testing.T) {
+	f := newGateFixture(t, gateRegionsFor(1), DefaultSettings())
+	port := f.gate.groups[0].ports[0]
+	c := dialGate(t, port)
+	relay := f.relay.next(t)
+	defer func() { _ = relay.Close() }()
+
+	setGateRegions(t, f.gate, gateRegionsFor(2, 1))
+	if got := f.gate.groups[1].ports[0]; got != port {
+		t.Fatalf("port of region 1 = %d, want %d as before", got, port)
+	}
+	if got := f.gate.regions(); got[0].later || !got[1].later {
+		t.Fatalf("regions = %+v, want only the second marked as later", got)
+	}
+	go func() { _, _ = c.Write([]byte("hello")) }()
+	buf := make([]byte, 5)
+	if _, err := io.ReadFull(relay, buf); err != nil || string(buf) != "hello" {
+		t.Fatalf("relay read %q, %v; want hello", buf, err)
+	}
+
+	_ = dialGate(t, f.gate.groups[0].ports[0])
+	other := f.relay.next(t)
+	defer func() { _ = other.Close() }()
+}
+
+// TestRelayGateSetRegionsReplacesRelay checks that a changed relay closes the connection to
+// the old one without counting a refusal, and that a new connection dials at once.
+func TestRelayGateSetRegionsReplacesRelay(t *testing.T) {
+	f := newGateFixture(t, gateRegionsFor(1), DefaultSettings())
+	c := dialGate(t, f.gate.groups[0].ports[0])
+	relay := f.relay.next(t)
+	defer func() { _ = relay.Close() }()
+	waitFor(t, "the region is connected", func() bool { return stateOf(t, f.gate, 1).Status == RelayConnected })
+
+	changed := gateRegionsFor(1)
+	changed[0].Relays[0].Host = "other.test"
+	setGateRegions(t, f.gate, changed)
+	expectClosed(t, c)
+	if st := stateOf(t, f.gate, 1); st.Status == RelayConnected || st.Reason != nil || st.Until.After(f.clock.Now()) {
+		t.Fatalf("state after the change = %+v, want no connection, no refusal and no wait", st)
+	}
+
+	_ = dialGate(t, f.gate.groups[0].ports[0])
+	next := f.relay.next(t)
+	defer func() { _ = next.Close() }()
+}
+
+// TestRelayGateSetRegionsRefusesAndKeeps checks that a list that is not valid, a listener
+// that does not open and a closed gate give an error, and that the gate keeps its regions.
+func TestRelayGateSetRegionsRefusesAndKeeps(t *testing.T) {
+	var fail atomic.Bool
+	relay := newFakeRelay()
+	g, err := newRelayGate(relayGateConfig{
+		regions:  gateRegionsFor(1),
+		settings: DefaultSettings(),
+		dial:     relay.dial,
+		listen: func(network, address string) (net.Listener, error) {
+			if fail.Load() {
+				return nil, errors.New("no more ports in the test")
+			}
+			return net.Listen(network, address)
+		},
+	})
+	if err != nil {
+		t.Fatalf("newRelayGate: %v", err)
+	}
+	t.Cleanup(func() { closeGateForTest(t, g) })
+	port := g.groups[0].ports[0]
+
+	if err := g.setRegions(gateRegionsFor(0)); err == nil {
+		t.Fatal("setRegions with region 0 returned no error")
+	}
+	fail.Store(true)
+	var pe *Error
+	if err := g.setRegions(gateRegionsFor(2)); !errors.As(err, &pe) || pe.Code != CodeNodeFailed {
+		t.Fatalf("setRegions with a failing listener = %v, want the code %s", err, CodeNodeFailed)
+	}
+	if got := gateRegionIDs(g); !reflect.DeepEqual(got, []uint16{1}) {
+		t.Fatalf("regions after the errors = %v, want region 1", got)
+	}
+	_ = dialGate(t, port)
+	end := relay.next(t)
+	defer func() { _ = end.Close() }()
+
+	closeGateForTest(t, g)
+	if err := g.setRegions(gateRegionsFor(2)); !errors.Is(err, errNodeStopped) {
+		t.Fatalf("setRegions after close = %v, want node stopped", err)
+	}
+}
+
+// setGateRegions changes the relay list of g and fails the test on an error.
+func setGateRegions(t *testing.T, g *relayGate, regions []NetRelayRegion) {
+	t.Helper()
+	if err := g.setRegions(regions); err != nil {
+		t.Fatalf("setRegions: %v", err)
+	}
+}
+
+// gateRegionIDs returns the identifiers of the regions that the gate gives to the control server.
+func gateRegionIDs(g *relayGate) []uint16 {
 	var out []uint16
 	for _, r := range g.regions() {
 		out = append(out, uint16(r.ID))
@@ -1155,14 +1284,14 @@ func TestRelayGateWaitEndRestoresRegion(t *testing.T) {
 	refuseOnce(t, g, 1, g.groups[0].ports[0])
 	// The callback of the refusal runs after the state is set, so wait for it first.
 	waitFor(t, "refusal calls onChange", func() bool { return calls.Load() >= 1 })
-	if got := regionIDsOf(g); !reflect.DeepEqual(got, []uint16{2}) {
+	if got := gateRegionIDs(g); !reflect.DeepEqual(got, []uint16{2}) {
 		t.Fatalf("regions while region 1 waits = %v, want only region 2", got)
 	}
 
 	before := calls.Load()
 	clock.Advance(s.RetryFirst)
 	waitFor(t, "end of the wait calls onChange", func() bool { return calls.Load() > before })
-	if got := regionIDsOf(g); !reflect.DeepEqual(got, []uint16{1, 2}) {
+	if got := gateRegionIDs(g); !reflect.DeepEqual(got, []uint16{1, 2}) {
 		t.Fatalf("regions after the wait of region 1 = %v, want both", got)
 	}
 	if st := stateOf(t, g, 1); st.Status != RelayRefused || st.Reason == nil {

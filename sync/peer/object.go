@@ -10,8 +10,9 @@ package peer
 // writes to a log, and nothing here holds a secret.
 //
 // The byte layout is PEER_GROUPS_SPEC.md, sections 2 and 3. All integers are big-endian.
-// This file builds the create link and the base, with all their fields, and it reads
-// the create link and the head of a base. decode.go reads every object of the member list.
+// This file builds the create link, the base, the confirmation and the removal notice, with all
+// their fields, and it reads the create link and the head of a base. decode.go reads every object
+// of the member list.
 
 import (
 	"bytes"
@@ -58,6 +59,10 @@ const (
 	confirmationBodyLength = 141
 	// signedConfirmationLength is the length of a signed confirmation: the body and the signature (section 3.5).
 	signedConfirmationLength = confirmationBodyLength + signatureLength
+	// removalBodyLength is the length of the body of a removal notice (section 3.5).
+	removalBodyLength = 113
+	// signedRemovalLength is the length of a signed removal notice: the body and the signature (section 3.5).
+	signedRemovalLength = removalBodyLength + signatureLength
 	// Limits of section 21.
 	maxPeople           = 64
 	maxDevices          = 64
@@ -92,8 +97,12 @@ const (
 	labelTunnelAddress = "tunnel-address"
 	// labelSignConfirmation is the label of a confirmation, signed by the transport key of its device (section 2).
 	labelSignConfirmation = "sign-confirmation"
+	// labelSignRemoval is the label of a removal notice, signed by the group signing key of its link (section 2).
+	labelSignRemoval = "sign-removal"
 	// labelListDigest is the label of the digest of the member list (G-48).
 	labelListDigest = "list-digest"
+	// labelSignKey is the label of a key message, signed by the group signing key or the record-signing key (section 3.5, P-50).
+	labelSignKey = "sign-key"
 )
 
 // Role is the role of a person in a shared vault (section 3.3).
@@ -150,6 +159,31 @@ func checkLength(field string, value []byte, want int) error {
 	return nil
 }
 
+// byteCount returns n as a 1-byte count. A value outside 0 to 255 is refused, so that the conversion never
+// truncates (gosec G115 sees the check in this function).
+func byteCount(field string, n int) (byte, error) {
+	if n < 0 || n > math.MaxUint8 {
+		return 0, invalid("%s is %d, want at most %d", field, n, math.MaxUint8)
+	}
+	return byte(n), nil
+}
+
+// uint16Count returns n as a 2-byte count. A value outside 0 to 65535 is refused.
+func uint16Count(field string, n int) (uint16, error) {
+	if n < 0 || n > math.MaxUint16 {
+		return 0, invalid("%s is %d, want at most %d", field, n, math.MaxUint16)
+	}
+	return uint16(n), nil
+}
+
+// uint32Count returns n as a 4-byte length. A value outside 0 to 2^32-1 is refused.
+func uint32Count(field string, n int) (uint32, error) {
+	if n < 0 || uint64(n) > math.MaxUint32 {
+		return 0, invalid("%s is %d, want at most %d", field, n, uint64(math.MaxUint32))
+	}
+	return uint32(n), nil
+}
+
 // objectDigest returns the SHA-256 digest of the signed message of an object: the
 // labelled body, without the signature (G-04). The group identifier is the digest of the create link.
 func objectDigest(label string, body []byte) [identifierLength]byte {
@@ -167,6 +201,18 @@ func encodeConfirmation(c confirmationBody) []byte {
 	out = binary.BigEndian.AppendUint64(out, c.baseVersion)
 	out = append(out, c.baseDigest[:]...)
 	return binary.BigEndian.AppendUint32(out, c.keyNumber)
+}
+
+// encodeRemoval returns the body of a removal notice in the layout of section 3.5, which is
+// removalBodyLength bytes. The fields are fixed in size, so the encoder cannot fail.
+func encodeRemoval(b removalBody) []byte {
+	out := make([]byte, 0, removalBodyLength)
+	out = append(out, objectFormat)
+	out = append(out, b.group[:]...)
+	out = append(out, b.link[:]...)
+	out = binary.BigEndian.AppendUint64(out, b.baseVersion)
+	out = append(out, b.device[:]...)
+	return binary.BigEndian.AppendUint64(out, b.lastRecord)
 }
 
 // listDigest returns the digest of a member list (G-48): SHA-256 of the labelled
@@ -387,9 +433,9 @@ type baseBody struct {
 
 // encode returns the body of the base. Each violation gives CodeInvalidArgument,
 // and its text names the field and the limit. The version, the key number and the
-// number of devices are at least 1. The relay regions, the people, the devices,
-// the vaults, the removed devices and the cut-offs are strictly ascending by their
-// keys, and every text is valid UTF-8 within its limit. A relay list address is
+// number of devices are at least 1. The relay regions keep the order of the group
+// and have no duplicate; the people, the devices, the vaults, the removed devices and
+// the cut-offs are strictly ascending by their keys, and every text is valid UTF-8 within its limit. A relay list address is
 // empty or starts with https://. A vault key number is at least 1, its role is
 // reader or editor, and a cut-off resumes above its last record or does not resume.
 func (b baseBody) encode() ([]byte, error) {
@@ -423,8 +469,8 @@ func (b baseBody) encode() ([]byte, error) {
 		return nil, err
 	}
 	for i, r := range b.relayRegions {
-		if i > 0 && r <= b.relayRegions[i-1] {
-			return nil, invalid("relay regions are not strictly ascending at position %d", i)
+		if slices.Contains(b.relayRegions[:i], r) {
+			return nil, invalid("relay region %d is given twice", r)
 		}
 		out = binary.BigEndian.AppendUint16(out, r)
 	}
@@ -578,6 +624,56 @@ func appendDevice(dst []byte, d deviceEntry) ([]byte, error) {
 	dst = append(dst, d.receiving1...)
 	dst = append(dst, d.receiving2...)
 	return dst, nil
+}
+
+// encode returns the bytes of the device record (N-13). The tunnel address is the one that
+// follows from the network key and the device, the used relay regions come first with zeros
+// after them, and each address is 16 bytes and a port. The record is not checked for its
+// key number, so that the join record and the other records can both be encoded.
+func (r recordBody) encode() ([]byte, error) {
+	if err := checkLength("network key", r.networkKey, networkKeyLength); err != nil {
+		return nil, err
+	}
+	if err := checkLength("discovery key", r.discoveryKey, networkKeyLength); err != nil {
+		return nil, err
+	}
+	if len(r.regions) > recordRegions {
+		return nil, invalid("device record has %d regions, the limit is %d", len(r.regions), recordRegions)
+	}
+	if len(r.addresses) > maxRecordAddresses {
+		return nil, invalid("device record has %d addresses, the limit is %d", len(r.addresses), maxRecordAddresses)
+	}
+	tunnel, err := tunnelAddress(r.networkKey, r.device)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, recordHeadLength+len(r.addresses)*recordAddressLength)
+	out = append(out, recordVersion)
+	out = append(out, r.device[:]...)
+	out = binary.BigEndian.AppendUint32(out, r.keyNumber)
+	out = binary.BigEndian.AppendUint64(out, r.sequence)
+	out = append(out, r.networkKey...)
+	out = append(out, r.discoveryKey...)
+	tunnel16 := tunnel.As16()
+	out = append(out, tunnel16[:]...)
+	for i := range recordRegions {
+		var slot uint16
+		if i < len(r.regions) {
+			slot = r.regions[i]
+		}
+		out = binary.BigEndian.AppendUint16(out, slot)
+	}
+	count, err := byteCount("device record addresses", len(r.addresses))
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, count)
+	for _, a := range r.addresses {
+		addr16 := a.Addr().As16()
+		out = append(out, addr16[:]...)
+		out = binary.BigEndian.AppendUint16(out, a.Port())
+	}
+	return out, nil
 }
 
 // appendText appends a text as a u16 length and its bytes. The text must be valid UTF-8 and at most limit bytes.

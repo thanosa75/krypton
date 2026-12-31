@@ -646,7 +646,8 @@ func (s *controlServer) fullResponseLocked() tailcfg.MapResponse {
 
 // update replaces the relay regions and the member devices of the group. Every
 // open stream gets the changes. Devices with the own network key, a duplicate
-// network key or a duplicate identifier are refused.
+// network key or a duplicate identifier are refused. The first of relays is the
+// home region (see derpMap); a new order of the regions is sent to every stream.
 func (s *controlServer) update(relays []NetRelayRegion, devices []NetDevice) error {
 	if err := validateRegions(relays); err != nil {
 		return err
@@ -792,11 +793,17 @@ func (s *controlServer) filterFor(devices []NetDevice) map[string][]tailcfg.Filt
 }
 
 // derpMap returns the relay list as a DERP map with no default regions (N-42, Table 12).
+// The first region is the home region of this node: the engine measures it and
+// chooses it as home. Every later region gets NoMeasureNoHome, so the engine does
+// not measure it or choose it as home, but still connects to it for a peer whose
+// home is that region. A region that the relay gate marks as later keeps NoMeasureNoHome
+// also when the gate has left out the regions before it (N-48), so that its definition
+// does not change and the engine does not close its connection.
 func derpMap(regions []NetRelayRegion) *tailcfg.DERPMap {
 	m := &tailcfg.DERPMap{OmitDefaultRegions: true, Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{}}
-	for _, region := range regions {
+	for i, region := range regions {
 		id := tailcfg.DERPRegionID(region.ID)
-		r := &tailcfg.DERPRegion{RegionID: id, RegionCode: region.Code, RegionName: region.Code}
+		r := &tailcfg.DERPRegion{RegionID: id, RegionCode: region.Code, RegionName: region.Code, NoMeasureNoHome: i > 0 || region.later}
 		for j, relay := range region.Relays {
 			node := &tailcfg.DERPNode{
 				Name:     fmt.Sprintf("%d%s", region.ID, relay.Host),

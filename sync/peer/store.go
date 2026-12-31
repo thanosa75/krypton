@@ -35,25 +35,34 @@ const (
 	KeyBase Key = "base"
 	// KeyChanges names the signed changes of the member list besides the base, one public item, not numbered.
 	KeyChanges Key = "changes"
+	// KeyVault is the key of one shared vault, a secret that is readable only while the group is open. It is numbered
+	// by the key number of the group key, and the name also gives the vault (Name.Vault).
+	KeyVault Key = "vault-key"
+	// KeyMessages names the signed key messages that a device keeps for the other devices, one public item, not numbered.
+	KeyMessages Key = "key-messages"
 )
 
 // numbered reports whether the name of a key carries a group key number.
 func numbered(key Key) bool {
-	return key == KeyNetwork || key == KeySessionPart || key == KeyGroup
+	return key == KeyNetwork || key == KeySessionPart || key == KeyGroup || key == KeyVault
 }
 
 // Name names one item in the store of one group.
 type Name struct {
 	Key       Key
-	Public    bool   // public half; false for a secret
-	KeyNumber uint32 // group key number for KeyNetwork, KeySessionPart and KeyGroup, 0 for the others
+	Public    bool              // public half; false for a secret
+	KeyNumber uint32            // group key number for KeyNetwork, KeySessionPart, KeyGroup and KeyVault, 0 for the others
+	Vault     [vaultLength]byte // vault identifier for KeyVault, zero for the others
 }
 
-// String returns a stable text such as transport/secret, or network/secret/5.
+// String returns a stable text such as transport/secret, network/secret/5, or vault-key/secret/<vault hex>/5.
 func (n Name) String() string {
 	kind := "secret"
 	if n.Public {
 		kind = "public"
+	}
+	if n.Key == KeyVault {
+		return fmt.Sprintf("%s/%s/%x/%d", string(n.Key), kind, n.Vault[:], n.KeyNumber)
 	}
 	if numbered(n.Key) {
 		return fmt.Sprintf("%s/%s/%d", string(n.Key), kind, n.KeyNumber)
@@ -141,7 +150,7 @@ var (
 //   - S-9 Replace stores all items or none, also when the process ends in between. It replaces an item that
 //     exists and adds one that does not. It accepts only items marked Public; for any other item it returns an
 //     error and changes nothing. It copies the values, and it works while the group is locked. peer uses it
-//     only for the base and the changes of the member list.
+//     only for the base, the changes and the key messages of the member list.
 type Store interface {
 	Put(ctx context.Context, items []Item) error
 	Replace(ctx context.Context, items []Item) error

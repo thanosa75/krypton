@@ -40,12 +40,13 @@ type ObjectKind uint8
 
 // The kinds of the signed objects of the member list.
 const (
-	ObjectLink         ObjectKind = 1
-	ObjectBase         ObjectKind = 2
-	ObjectAddition     ObjectKind = 3
-	ObjectUpdate       ObjectKind = 4
-	ObjectConfirmation ObjectKind = 5
-	ObjectDeviceRecord ObjectKind = 128
+	ObjectLink          ObjectKind = 1
+	ObjectBase          ObjectKind = 2
+	ObjectAddition      ObjectKind = 3
+	ObjectUpdate        ObjectKind = 4
+	ObjectConfirmation  ObjectKind = 5
+	ObjectRemovalNotice ObjectKind = 6
+	ObjectDeviceRecord  ObjectKind = 128
 )
 
 // String returns the name of the kind, or "invalid" for a kind that is not known.
@@ -61,6 +62,8 @@ func (k ObjectKind) String() string {
 		return "update"
 	case ObjectConfirmation:
 		return "confirmation"
+	case ObjectRemovalNotice:
+		return "removal notice"
 	case ObjectDeviceRecord:
 		return "device record"
 	default:
@@ -81,6 +84,8 @@ func kindLabel(kind ObjectKind) string {
 		return labelSignUpdate
 	case ObjectConfirmation:
 		return labelSignConfirmation
+	case ObjectRemovalNotice:
+		return labelSignRemoval
 	case ObjectDeviceRecord:
 		return labelDeviceRecord
 	default:
@@ -99,6 +104,8 @@ func kindLimit(kind ObjectKind) int {
 		return maxUpdateSigned
 	case ObjectConfirmation:
 		return signedConfirmationLength
+	case ObjectRemovalNotice:
+		return signedRemovalLength
 	case ObjectDeviceRecord:
 		return maxRecordSigned
 	default:
@@ -329,9 +336,7 @@ func parseBase(body []byte) (*baseBody, error) {
 	n := r.count("relay regions", maxRelayRegions)
 	for i := 0; i < n && r.err == nil; i++ {
 		v := r.u16("relay region")
-		if i > 0 {
-			r.require(v > b.relayRegions[i-1], "relay regions are not strictly ascending")
-		}
+		r.require(!slices.Contains(b.relayRegions, v), "relay regions contain a duplicate")
 		b.relayRegions = append(b.relayRegions, v)
 	}
 
@@ -534,12 +539,54 @@ func parseConfirmation(body []byte) (*confirmationBody, error) {
 	return &c, nil
 }
 
+// removalBody is the removal notice of a device (section 3.5): the group signing key
+// of the link names the device that is removed, after the base version in which it
+// was removed. The last record number tells which of the device's records it cuts off.
+type removalBody struct {
+	group       [identifierLength]byte
+	link        [identifierLength]byte
+	baseVersion uint64
+	device      DeviceID
+	lastRecord  uint64
+}
+
+// parseRemoval decodes the body of a removal notice. The body has exactly
+// removalBodyLength bytes. A base version of 0 is MALFORMED_OBJECT, because the
+// versions start from 1.
+func parseRemoval(body []byte) (*removalBody, error) {
+	r := &reader{b: body}
+	r.format()
+	var n removalBody
+	copy(n.group[:], r.take("group identifier", identifierLength))
+	copy(n.link[:], r.take("link digest", identifierLength))
+	n.baseVersion = r.u64("base version")
+	copy(n.device[:], r.take("device identifier", identifierLength))
+	n.lastRecord = r.u64("last record number")
+	r.require(n.baseVersion >= 1, "base version starts from 1")
+	if err := r.finish(); err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
 // parseRecord decodes the body of a device record. The length must be exactly the
 // fixed part and the addresses that the count gives. A count above maxRecordAddresses
 // is LIMIT_EXCEEDED. The key number and the sequence number start from 1. The three
 // region slots hold the used regions first, with no repeat, and unused slots (0)
 // after them. The tunnel address must follow from the network key and the device.
 func parseRecord(body []byte) (*recordBody, error) {
+	return parseRecordAs(body, false)
+}
+
+// parseJoinRecord decodes the device record of the join exchange (N-15). It is parseRecord
+// with the key number 0 that the exchange requires, in place of the key number from 1.
+func parseJoinRecord(body []byte) (*recordBody, error) {
+	return parseRecordAs(body, true)
+}
+
+// parseRecordAs is the shared decoder of a device record. The join flag sets the key number
+// that is accepted: 0 for the join exchange, and from 1 otherwise. Every other check is the same.
+func parseRecordAs(body []byte, join bool) (*recordBody, error) {
 	if len(body) < recordHeadLength {
 		return nil, malformed("device record has %d bytes, want at least %d", len(body), recordHeadLength)
 	}
@@ -565,7 +612,11 @@ func parseRecord(body []byte) (*recordBody, error) {
 	tunnel := r.take("tunnel address", tunnelAddressLength)
 	slots := r.take("relay regions", recordRegions*2)
 	r.u8("number of addresses")
-	r.require(rec.keyNumber >= 1, "record key number starts from 1")
+	if join {
+		r.require(rec.keyNumber == 0, "record key number of the join is 0")
+	} else {
+		r.require(rec.keyNumber >= 1, "record key number starts from 1")
+	}
 	r.require(rec.sequence >= 1, "record sequence number starts from 1")
 
 	if r.err == nil {
@@ -630,6 +681,7 @@ type signedObject struct {
 	addition     *additionBody
 	update       *updateBody
 	confirmation *confirmationBody
+	removal      *removalBody
 	record       *recordBody
 
 	checked map[string]error
@@ -643,7 +695,7 @@ type signedObject struct {
 // share memory with raw.
 func parseObject(kind ObjectKind, raw []byte) (*signedObject, error) {
 	switch kind {
-	case ObjectLink, ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectDeviceRecord:
+	case ObjectLink, ObjectBase, ObjectAddition, ObjectUpdate, ObjectConfirmation, ObjectRemovalNotice, ObjectDeviceRecord:
 	default:
 		return nil, invalid("object kind %d is not known", kind)
 	}
@@ -673,6 +725,8 @@ func parseObject(kind ObjectKind, raw []byte) (*signedObject, error) {
 		o.update, err = parseUpdate(o.body)
 	case ObjectConfirmation:
 		o.confirmation, err = parseConfirmation(o.body)
+	case ObjectRemovalNotice:
+		o.removal, err = parseRemoval(o.body)
 	case ObjectDeviceRecord:
 		o.record, err = parseRecord(o.body)
 	}

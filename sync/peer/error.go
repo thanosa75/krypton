@@ -4,10 +4,16 @@
 // group, creates a group with its shared secrets, holds the error type, the
 // settings, the relay list, the joining code and the invitation, decodes and
 // checks the signed objects of the member list, and keeps the signed list of
-// members and devices. It runs a network node for each group. It also opens
+// members and devices, and it removes devices and people from a group with a signed
+// removal notice. It runs a network node for each group. It also opens
 // sessions over a connection of the caller, and a session proves the group key
 // before it carries data. It finds the devices of a group on the local network and opens a session to the
-// address found. The joining protocol does not exist yet.
+// address found. The joining protocol is split over joinmessage.go (the proofs,
+// the opening and its commitment, the decision and the sealed keys), keymessage.go
+// (the signed key messages sealed to a newcomer), recordexchange.go (the encrypted
+// exchange of device records), joingroup.go (the steps that add a person and store
+// a joined group) and joinsession.go (the join session, with the frames of
+// frame.go).
 package peer
 
 import (
@@ -42,6 +48,11 @@ const (
 	LimitExceeded           Code = "LIMIT_EXCEEDED"
 	WrongGroup              Code = "WRONG_GROUP"
 	BadSignature            Code = "BAD_SIGNATURE"
+	BrokenChain             Code = "BROKEN_CHAIN"
+	RecoveryKeyChanged      Code = "RECOVERY_KEY_CHANGED"
+	RecoveryKeyReused       Code = "RECOVERY_KEY_REUSED"
+	ReplacedRecoveryKey     Code = "REPLACED_RECOVERY_KEY"
+	LostFork                Code = "LOST_FORK"
 	StaleLink               Code = "STALE_LINK"
 	OlderVersion            Code = "OLDER_VERSION"
 	SameVersionLost         Code = "SAME_VERSION_LOST"
@@ -55,6 +66,19 @@ const (
 	OldCounter              Code = "OLD_COUNTER"
 	WrongKeyNumber          Code = "WRONG_KEY_NUMBER"
 	KeysMissing             Code = "KEYS_MISSING"
+)
+
+// The refusals of section 14 of PEER_GROUPS_SPEC.md for the joining protocol and the key messages.
+// Each value is the name of the refusal in that table.
+const (
+	NotAdmin           Code = "NOT_ADMIN"
+	CommitmentMismatch Code = "COMMITMENT_MISMATCH"
+	IdentityMismatch   Code = "IDENTITY_MISMATCH"
+	NumbersDiffer      Code = "NUMBERS_DIFFER"
+	WrongRecipient     Code = "WRONG_RECIPIENT"
+	NoAccess           Code = "NO_ACCESS"
+	KeyNotOpened       Code = "KEY_NOT_OPENED"
+	KeyCheckFailed     Code = "KEY_CHECK_FAILED"
 )
 
 // CodeListDiffers is the end of the list exchange with differing confirmations (G-49). The
@@ -85,6 +109,9 @@ const (
 	CodeNodeStopped Code = "NODE_STOPPED"
 	// CodeNodeFailed: the node could not start.
 	CodeNodeFailed Code = "NODE_FAILED"
+	// CodeNoRelay: none of the three relay regions of the group can be reached. Local sessions
+	// continue (N-31). The code is never sent to another device.
+	CodeNoRelay Code = "NO_RELAY"
 	// CodeTimeout: an operation did not finish within its time limit (Table 13).
 	CodeTimeout Code = "TIMEOUT"
 	// CodeWrongKit: the typed kit text is malformed, its check value is wrong, or it is the kit of
@@ -96,6 +123,9 @@ const (
 	CodeMulticastBlocked Code = "MULTICAST_BLOCKED"
 	// CodeDeviceNotFound: local discovery holds no address of the device.
 	CodeDeviceNotFound Code = "DEVICE_NOT_FOUND"
+	// CodeRemoveSelf: the administering device was asked to remove itself or its own person. The
+	// text names the two ways out, a handover to another device and a recovery.
+	CodeRemoveSelf Code = "ADMIN_CANNOT_REMOVE_ITSELF"
 )
 
 // The codes below are the names of PEER_SPEC.md, Table 10. A code that a REFUSE
@@ -136,8 +166,26 @@ const (
 	CodeRefused Code = "REFUSED"
 )
 
+// The codes below end a join on this device. They are local to this package and are never sent as REFUSE;
+// they are not in section 14 of PEER_GROUPS_SPEC.md.
+const (
+	// JoinRejected: the person at the inviting device rejected the newcomer (JOIN_DECISION 3).
+	JoinRejected Code = "JOIN_REJECTED"
+	// InvitationEnded: the invitation ended before the approval (JOIN_DECISION 4).
+	InvitationEnded Code = "INVITATION_ENDED"
+	// JoinNotCompleted: the administrator's Approve stored the new device, but the join did not end with JOIN_DONE.
+	// The new device may or may not be a complete member: it is complete when it has the package and its first
+	// normal session brings the confirmation. Until then the administrator lists it as not completed (G-56).
+	JoinNotCompleted Code = "JOIN_NOT_COMPLETED"
+)
+
 // ErrRefused is in the chain of an error that the other device reported with REFUSE.
 var ErrRefused = errors.New("refused by the other device")
+
+// ErrRemoved is in the chain of CodeDeviceRemoved when the other device sent a signed removal notice
+// that this device checked. It is set only after a signed removal notice was checked; a bare REFUSE 10
+// does not set it (P-37).
+var ErrRemoved = errors.New("this device was removed from the group")
 
 // VersionError is the cause of CodeUnknownVersion and names both versions (P-21).
 type VersionError struct {

@@ -457,6 +457,102 @@ func byteListForms(b []byte) []string {
 	return []string{"[" + strings.Join(parts, " ") + "]", strings.Join(parts, ",")}
 }
 
+// TestInviterProofVector checks the inviter's MAC of G-51 against its vector.
+func TestInviterProofVector(t *testing.T) {
+	t.Parallel()
+	vectors := joinTestReadVectors(t, false)
+	proofVector, ok := vectors["join-proof-inviter"]
+	if !ok {
+		t.Fatal("groups.json has no vector join-proof-inviter")
+	}
+	c := joinTestCode(t, 0, joinTestInputHex(t, vectors["join-proof-key"], "code_secret"))
+	binding := JoinBinding{
+		Exporter: [32]byte(joinTestInputHex(t, proofVector, "exporter")),
+		Newcomer: [32]byte(joinTestInputHex(t, proofVector, "newcomer_id")),
+		Inviter:  [32]byte(joinTestInputHex(t, proofVector, "inviter_id")),
+	}
+	mac, err := c.InviterProof(binding)
+	if err != nil {
+		t.Fatalf("InviterProof: %v", err)
+	}
+	if got, want := hex.EncodeToString(mac), proofVector.Output; got != want {
+		t.Errorf("InviterProof = %s, want %s", got, want)
+	}
+	// The two roles use different labels, so the newcomer's MAC of the same binding differs.
+	newcomer, err := c.NewcomerProof(binding)
+	if err != nil {
+		t.Fatalf("NewcomerProof: %v", err)
+	}
+	if bytes.Equal(mac, newcomer) {
+		t.Error("InviterProof equals NewcomerProof for the same binding")
+	}
+}
+
+// TestDeliveryKeysVector checks the key and nonce of JOIN_PACKAGE (G-54) against their vectors.
+func TestDeliveryKeysVector(t *testing.T) {
+	t.Parallel()
+	vectors := joinTestReadVectors(t, false)
+	keyVector, ok := vectors["join-delivery-key"]
+	if !ok {
+		t.Fatal("groups.json has no vector join-delivery-key")
+	}
+	nonceVector, ok := vectors["join-delivery-nonce"]
+	if !ok {
+		t.Fatal("groups.json has no vector join-delivery-nonce")
+	}
+	secret := joinTestInputHex(t, keyVector, "code_secret")
+	exporter := [32]byte(joinTestInputHex(t, keyVector, "exporter"))
+	key, nonce, err := joinTestCode(t, 0, secret).deliveryKeys(exporter)
+	if err != nil {
+		t.Fatalf("deliveryKeys: %v", err)
+	}
+	if got, want := hex.EncodeToString(key), keyVector.Output; got != want {
+		t.Errorf("delivery key = %s, want %s", got, want)
+	}
+	if got, want := hex.EncodeToString(nonce), nonceVector.Output; got != want {
+		t.Errorf("delivery nonce = %s, want %s", got, want)
+	}
+	if len(nonce) != joinNonceLength {
+		t.Errorf("nonce has %d bytes, want %d", len(nonce), joinNonceLength)
+	}
+}
+
+// TestExchangeKeyVectors checks the keys of JOIN_REQUEST and JOIN_ANSWER (N-15) against their vectors.
+func TestExchangeKeyVectors(t *testing.T) {
+	t.Parallel()
+	vectors := joinTestReadVectors(t, true)
+	for _, name := range []string{"join-request-key", "join-answer-key"} {
+		v, ok := vectors[name]
+		if !ok {
+			t.Fatalf("network.json has no vector %s", name)
+		}
+		c := joinTestCode(t, 0, joinTestInputHex(t, v, "secret"))
+		key, err := c.exchangeKey(name)
+		if err != nil {
+			t.Fatalf("%s: exchangeKey: %v", name, err)
+		}
+		if got, want := hex.EncodeToString(key), v.Output; got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+}
+
+// TestZeroJoinCodeDerivesNothing checks that the keys and proofs of a zero JoinCode give CODE_MALFORMED.
+func TestZeroJoinCodeDerivesNothing(t *testing.T) {
+	t.Parallel()
+	var zero JoinCode
+	var exporter [32]byte
+	if _, err := zero.InviterProof(JoinBinding{}); codeOf(err) != JoinCodeMalformed {
+		t.Errorf("InviterProof of the zero value: %v, want JOIN_CODE_MALFORMED", err)
+	}
+	if _, _, err := zero.deliveryKeys(exporter); codeOf(err) != JoinCodeMalformed {
+		t.Errorf("deliveryKeys of the zero value: %v, want JOIN_CODE_MALFORMED", err)
+	}
+	if _, err := zero.exchangeKey(labelJoinProofKey); codeOf(err) != JoinCodeMalformed {
+		t.Errorf("exchangeKey of the zero value: %v, want JOIN_CODE_MALFORMED", err)
+	}
+}
+
 func TestJoinCodeHidesSecret(t *testing.T) {
 	c := joinTestCode(t, 10, joinTestSecret)
 	forbidden := append(joinTestSecretForms(joinTestSecret), c.Text())

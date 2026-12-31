@@ -11,7 +11,8 @@ package peer
 // context, net, time and slices; identity.go (signingKey, DeviceID); certificate.go
 // (certificateDER, checkCertificate); proof.go (sessionProofKey, exporterValue,
 // groupProof with payload and check); frame.go (encodeFrame, readFrame, encodeRefuse,
-// wireCode, refusalError); clock.go (compareClocks, ClockComparison, SessionOption). The
+// wireCode, refusalError); clock.go (compareClocks, ClockComparison, SessionOption);
+// removalsession.go (markRemoved, endRemoved, finishRemoval, noticeArrived, Group.watch). The
 // caller owns the accept loop: it limits how many connections it opens at once and
 // recovers from a panic there (AGENTS.md section 6). Nothing here writes to a log.
 
@@ -39,6 +40,8 @@ const (
 	listSilence = 60 * time.Second
 	// alpn is the application protocol of a session (P-12).
 	alpn = "krypton-peer"
+	// joinALPN is the application protocol of a join (PEER_GROUPS_SPEC section 12).
+	joinALPN = "krypton-join"
 )
 
 var (
@@ -83,10 +86,12 @@ func (c *cutConn) Read(p []byte) (int, error) {
 // Receive may run at the same time, and each may be called by several goroutines.
 // Outside the opening calls (Group.Dial and Group.Accept) the session has no goroutine of its
 // own: the writers of the proof, of the member list and of the clock stage and the limit timers
-// exist only during them, and all have ended when they return. The ctx of the opening call
-// governs the whole life of the session. A session of a group carries DATA only after both
-// sides have proved the group key (stage 1, P-27 to P-31), exchanged their member lists
-// (stage 2, listexchange.go) and exchanged their clocks (stage 3, P-29, clock.go).
+// exist only during them, and all have ended when they return. The one exception is the
+// goroutine that ends a session for a removal (removalsession.go), which runs after the
+// session is open. The ctx of the opening call governs the whole life of the session. A session
+// of a group carries DATA only after both sides have proved the group key (stage 1, P-27 to P-31),
+// exchanged their member lists (stage 2, listexchange.go) and exchanged their clocks (stage 3,
+// P-29, clock.go).
 type Session struct {
 	tls     *tls.Conn
 	raw     net.Conn
@@ -94,6 +99,12 @@ type Session struct {
 	stop    func() bool
 	peer    DeviceID
 	dialler bool
+	// group is the Group of Dial or Accept, set by withGroup. Only a session of a group accepts
+	// REMOVAL_NOTICE (P-35). It is nil for dialSession and acceptSession.
+	group *Group
+	// sendMu serialises the writes of Send, of the removal and of a REFUSE, so that frames of
+	// several callers do not mix.
+	sendMu sync.Mutex
 
 	// proofWait, closeWait and clockWait are proofLimit, closeLimit and clockLimit. open
 	// sets them, and they do not change. A test sets shorter ones for a limit that needs real time.
@@ -115,10 +126,14 @@ type Session struct {
 	readMu sync.Mutex
 
 	// mu guards the fields below. It is never held during a network call.
-	mu     sync.Mutex
-	final  error // the error that ends the session; nil while it is open
-	closed bool  // Close was called
-	valid  bool  // a valid frame has arrived from the other device
+	mu       sync.Mutex
+	final    error // the error that ends the session; nil while it is open
+	closed   bool  // Close was called
+	valid    bool  // a valid frame has arrived from the other device
+	removing bool  // the session ends because the other device is removed; set by markRemoved
+	// unwatch removes the session from the watchers of its group. It is set by Group.watch
+	// and called once by closeConns.
+	unwatch func()
 }
 
 // dialSession opens a session over conn with the device that expected names, as the TLS
@@ -158,10 +173,19 @@ func (s *Session) Send(data []byte) error {
 	if len(data) == 0 || len(data) > MaxDataLength {
 		return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("message has %d bytes, want 1 to %d", len(data), MaxDataLength)}
 	}
+	// A Send after a removal returns at once, without waiting for sendMu, which a removal that writes to a
+	// peer that does not read may hold (Y-2).
 	if err := s.ended(); err != nil {
 		return err
 	}
-	// One Write for the whole frame, so that frames of several callers do not mix.
+	// The check of the end comes under sendMu, so that a removal that marks the session first is seen
+	// here, and no DATA follows its REMOVAL_NOTICE (Y-8). One Write for the whole frame keeps frames of
+	// several callers apart.
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if err := s.ended(); err != nil {
+		return err
+	}
 	if _, err := s.tls.Write(encodeFrame(frameData, data)); err != nil {
 		return s.transportError(err)
 	}
@@ -176,20 +200,30 @@ func (s *Session) Send(data []byte) error {
 // Receive is called only after open has completed the stages, the last of which is the
 // clock exchange (P-29). From then on DATA is the only type that is accepted here.
 func (s *Session) Receive() ([]byte, error) {
+	// The first check returns at once when a removal has ended the session, without waiting for the
+	// reading lock, which the removal drain may hold (Y-2).
+	if err := s.ended(); err != nil {
+		return nil, err
+	}
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 	if err := s.ended(); err != nil {
 		return nil, err
 	}
-	f, err := readFrame(s.tls, dataOnly)
+	f, err := readFrame(s.tls, s.accepts(dataOnly))
 	if rerr := s.arrived(f, err); rerr != nil {
 		return nil, rerr
+	}
+	// A frame that arrived after the removal was marked is not delivered (Y-8).
+	if s.isRemoving() {
+		return nil, s.ended()
 	}
 	return f.payload, nil
 }
 
 // Close ends the session: it sends close_notify and closes the connection. It is
-// idempotent and returns nil. A Send or Receive that is blocked returns at once.
+// idempotent and returns nil. A Send or Receive that is blocked returns at once. While the
+// session ends for a removal, Close returns at once too, and the removal finishes the close.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -252,6 +286,14 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 	} else {
 		proof.dialler, proof.listener = peer, id.DeviceID()
 	}
+	// A device that the group has removed is refused after its PROOF, with its notice when one
+	// is held (P-38, P-37, table row 6). Its PROOF comes first, because the notice comes after the
+	// first PROOF of the informed side (P-35).
+	if s.group != nil {
+		if payload, removed := s.group.removalOf(peer); removed {
+			return nil, s.endRemoved(s.proofFrame(proof), payload)
+		}
+	}
 	if err := s.prove(proof); err != nil {
 		return nil, err
 	}
@@ -262,6 +304,13 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 	}
 	if err := s.compareClocks(); err != nil {
 		return nil, err
+	}
+	// The watch starts after the clock stage. A removal that was committed before it is found by
+	// the check that watch makes (removalsession.go).
+	if s.group != nil {
+		if err := s.group.watch(s); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -279,13 +328,11 @@ func open(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowe
 // write that does not return. A failed write is reported last, after the reason of
 // the other side.
 func (s *Session) prove(p *groupProof) error {
-	own, other := labelProofListener, labelProofDialler
+	other := labelProofDialler
 	if s.dialler {
-		own, other = labelProofDialler, labelProofListener
+		other = labelProofListener
 	}
-	payload := p.payload(own)
-	out := encodeFrame(frameProof, payload)
-	clear(payload)
+	out := s.proofFrame(p)
 
 	limit := s.startLimit(s.proofWait, errNoProof)
 	sent := make(chan error, 1)
@@ -313,27 +360,78 @@ func (s *Session) prove(p *groupProof) error {
 	return nil
 }
 
+// proofFrame returns the PROOF frame of this side for p (P-27). The payload it builds is cleared.
+func (s *Session) proofFrame(p *groupProof) []byte {
+	own := labelProofListener
+	if s.dialler {
+		own = labelProofDialler
+	}
+	payload := p.payload(own)
+	out := encodeFrame(frameProof, payload)
+	clear(payload)
+	return out
+}
+
 // arrived handles the result of one read on an open session. A failed read ends the
 // session as receiveFailed says. A valid frame marks the session as valid. A REFUSE
-// ends it with its reason, and this side sends nothing back (P-74). For any other
-// valid frame it returns nil, and the caller handles the frame.
+// ends it with its reason, and this side sends nothing back (P-74). A REMOVAL_NOTICE
+// ends it as noticeArrived says. For any other valid frame it returns nil, and the
+// caller handles the frame.
 func (s *Session) arrived(f frame, err error) error {
 	if err != nil {
 		return s.receiveFailed(f, err)
 	}
 	s.setValid()
-	if f.kind == frameRefuse {
+	switch f.kind {
+	case frameRefuse:
 		final := s.record(refusalError(f))
 		s.release()
 		return final
+	case frameRemovalNotice:
+		return s.noticeArrived(f)
 	}
 	return nil
+}
+
+// accepts returns the frame types that a read accepts: those of allowed, and REMOVAL_NOTICE when the
+// session belongs to a group (P-35). Stage 1 uses proofOnly directly, so the notice is refused there.
+func (s *Session) accepts(allowed func(frameType) bool) func(frameType) bool {
+	return func(t frameType) bool {
+		return allowed(t) || (s.group != nil && t == frameRemovalNotice)
+	}
 }
 
 // negotiate runs the TLS handshake of the role over conn (P-11, P-12), with the
 // certificate of the transport key (P-06). It returns the connection and the
 // identifier of the other device (P-08).
 func negotiate(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool) (*tls.Conn, DeviceID, error) {
+	return negotiateWith(ctx, conn, id, dialler, sessionProfile(allowed))
+}
+
+// tlsProfile is what one kind of connection accepts in its handshake: the protocol name
+// (ALPN), and the devices whose certificate it takes. A join accepts any device, because the
+// newcomer does not know the key of the inviter before the handshake (PEER_GROUPS_SPEC
+// section 12); the join proof then binds the two sides instead. A session accepts only the
+// devices in allowed.
+type tlsProfile struct {
+	alpn      string
+	allowed   map[DeviceID]bool
+	anyDevice bool
+}
+
+// sessionProfile is the profile of a session between devices of one group.
+func sessionProfile(allowed map[DeviceID]bool) tlsProfile {
+	return tlsProfile{alpn: alpn, allowed: allowed}
+}
+
+// joinProfile is the profile of a join (ALPN krypton-join). Its connections never carry a
+// session, and a session never carries a join, because the ALPN differs (checkProfile).
+func joinProfile() tlsProfile {
+	return tlsProfile{alpn: joinALPN, anyDevice: true}
+}
+
+// negotiateWith is negotiate for a given profile.
+func negotiateWith(ctx context.Context, conn net.Conn, id *Identity, dialler bool, prof tlsProfile) (*tls.Conn, DeviceID, error) {
 	key, err := id.signingKey(ctx, KeyTransport)
 	if err != nil {
 		return nil, DeviceID{}, err
@@ -347,10 +445,10 @@ func negotiate(ctx context.Context, conn net.Conn, id *Identity, dialler bool, a
 		MinVersion:             tls.VersionTLS13,
 		MaxVersion:             tls.VersionTLS13,
 		CurvePreferences:       []tls.CurveID{tls.X25519MLKEM768},
-		NextProtos:             []string{alpn},
+		NextProtos:             []string{prof.alpn},
 		SessionTicketsDisabled: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			return checkPeer(cs, allowed)
+			return checkProfile(cs, prof)
 		},
 	}
 	wrapped := &cutConn{Conn: conn}
@@ -378,14 +476,20 @@ func negotiate(ctx context.Context, conn net.Conn, id *Identity, dialler bool, a
 // It runs before the other side proves possession of its key (CertificateVerify), so
 // it only refuses and does not accept.
 func checkPeer(cs tls.ConnectionState, allowed map[DeviceID]bool) error {
+	return checkProfile(cs, sessionProfile(allowed))
+}
+
+// checkProfile is checkPeer for a given profile. A profile with anyDevice takes the
+// certificate of any device, and the proof of the join checks the device later.
+func checkProfile(cs tls.ConnectionState, prof tlsProfile) error {
 	peer, err := checkCertificate(cs.PeerCertificates)
 	if err != nil {
 		return err
 	}
-	if !allowed[peer] {
+	if !prof.anyDevice && !prof.allowed[peer] {
 		return &Error{Code: CodeWrongDeviceKey, Err: errUnexpectedDevice}
 	}
-	if cs.NegotiatedProtocol != alpn {
+	if cs.NegotiatedProtocol != prof.alpn {
 		return &Error{Code: CodeHandshakeFailed, Err: errNoALPN}
 	}
 	if cs.Version != tls.VersionTLS13 || cs.CurveID != tls.X25519MLKEM768 {
@@ -432,7 +536,7 @@ func invalidArgument(conn net.Conn, cause error) error {
 }
 
 // proofOnly allows PROOF in stage 1, which comes first (P-27). REMOVAL_NOTICE is
-// refused here as out of order until KR-038 (P-35).
+// refused here as out of order: the notice comes only after the first PROOF (P-35).
 func proofOnly(t frameType) bool {
 	return t == frameProof
 }
@@ -579,8 +683,12 @@ func (s *Session) receiveFailed(f frame, err error) error {
 // answerRefusal sends REFUSE with the number of code, ends the sending direction with
 // close_notify, and reads and discards data until the other side closes (P-41). A timer
 // of closeLimit closes the connection if the other side does not close first. A
-// cancelled context closes it earlier.
+// cancelled context closes it earlier. While the session ends for a removal, the removal
+// sends the REFUSE and drains, so this does nothing.
 func (s *Session) answerRefusal(code Code) {
+	if s.isRemoving() {
+		return
+	}
 	timer := s.sendRefusal(code)
 	_, _ = io.Copy(io.Discard, s.tls)
 	timer.Stop()
@@ -588,9 +696,15 @@ func (s *Session) answerRefusal(code Code) {
 
 // sendRefusal sends REFUSE with the number of code and ends the sending direction with
 // close_notify. It starts the timer of closeLimit that closes the connection, and
-// returns the timer: the caller stops it once the other side has closed (P-41).
+// returns the timer: the caller stops it once the other side has closed (P-41). It writes
+// nothing when a removal ends the session, which sends its own REFUSE.
 func (s *Session) sendRefusal(code Code) *time.Timer {
 	timer := time.AfterFunc(s.closeWait, func() { _ = s.raw.Close() })
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if s.isRemoving() {
+		return timer
+	}
 	if number, ok := wireCode(code); ok {
 		_, _ = s.tls.Write(encodeRefuse(number))
 	}
@@ -600,8 +714,32 @@ func (s *Session) sendRefusal(code Code) *time.Timer {
 
 // release closes the session. tls.Close sends close_notify first. The context
 // watcher (stop) stays active until then, so that a cancelled context cuts the wait short.
+// While the session ends for a removal, endRemoved closes it, so release does nothing.
 func (s *Session) release() {
+	if s.isRemoving() {
+		return
+	}
+	s.closeConns()
+}
+
+// closeConns closes the TLS connection, the connection and the context watcher, and removes the
+// session from the watchers of its group. It is called once the session has ended.
+func (s *Session) closeConns() {
 	_ = s.tls.Close()
 	_ = s.raw.Close()
 	s.stop()
+	s.mu.Lock()
+	unwatch := s.unwatch
+	s.unwatch = nil
+	s.mu.Unlock()
+	if unwatch != nil {
+		unwatch()
+	}
+}
+
+// isRemoving reports whether a removal ends the session (removalsession.go).
+func (s *Session) isRemoving() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.removing
 }

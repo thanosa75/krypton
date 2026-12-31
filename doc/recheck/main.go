@@ -31,6 +31,8 @@ type suite struct {
 	names   []string
 	calc    func(name string, version int) calculator
 	invalid func(w io.Writer, file string, vf *vectorFile) (int, error)
+	// most is the highest specification version that this program knows.
+	most int
 }
 
 // anyVersion adapts the calculators that do not depend on the version.
@@ -41,9 +43,9 @@ func anyVersion(f func(name string) calculator) func(string, int) calculator {
 // suites lists the three specifications in the order of the output.
 func suites() []suite {
 	return []suite{
-		{spec: "PEER_SPEC.md", json: "peer.json", names: peerNames, calc: anyVersion(peerCalculator)},
-		{spec: "PEER_NETWORK_SPEC.md", json: "network.json", names: networkNames, calc: anyVersion(networkCalculator)},
-		{spec: "PEER_GROUPS_SPEC.md", json: "groups.json", names: groupNames, calc: groupCalculator, invalid: checkInvalid},
+		{spec: "PEER_SPEC.md", json: "peer.json", names: peerNames, calc: anyVersion(peerCalculator), most: 2},
+		{spec: "PEER_NETWORK_SPEC.md", json: "network.json", names: networkNames, calc: anyVersion(networkCalculator), most: 4},
+		{spec: "PEER_GROUPS_SPEC.md", json: "groups.json", names: groupNames, calc: groupCalculator, invalid: checkInvalid, most: 3},
 	}
 }
 
@@ -74,14 +76,16 @@ func specVersion(path string) (int, error) {
 	return 0, fmt.Errorf("no specification version in %s", filepath.Base(path))
 }
 
-// checkVersion requires the same version in the specification and the JSON file, and 1 to 3.
-// Version 3 of the network specification changed no vector; its calculators are the same.
-func checkVersion(specVer, jsonVer int) error {
+// checkVersion requires the same version in the specification and the JSON file, and a
+// version from 1 to most, the highest version that this program knows for the specification.
+// Versions 3 and 4 of the network specification and version 3 of the group specification
+// changed no calculation that this program makes.
+func checkVersion(specVer, jsonVer, most int) error {
 	if specVer != jsonVer {
 		return fmt.Errorf("specification version %d differs from vector version %d", specVer, jsonVer)
 	}
-	if specVer < 1 || specVer > 3 {
-		return fmt.Errorf("version %d is not supported; the recheck knows versions 1 to 3", specVer)
+	if specVer < 1 || specVer > most {
+		return fmt.Errorf("version %d is not supported; the recheck knows versions 1 to %d", specVer, most)
 	}
 	return nil
 }
@@ -113,7 +117,7 @@ func run(out io.Writer, dir string) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		if err := checkVersion(specVer, vf.Version); err != nil {
+		if err := checkVersion(specVer, vf.Version, s.most); err != nil {
 			return total, fmt.Errorf("%s: %w", s.json, err)
 		}
 		emit(w, "%s version %d matches %s version %d\n", s.spec, specVer, s.json, vf.Version)

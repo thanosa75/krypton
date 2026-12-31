@@ -351,6 +351,34 @@ func (i *Identity) networkKey(ctx context.Context) ([]byte, error) {
 	return secret, nil
 }
 
+// receivingSeed reads the seed of a receiving key (KeyReceiving1 or KeyReceiving2), checks it
+// against the public half of the identity, and returns it. Receiving pair 1 is readable while
+// the group is locked, and pair 2 only while it is open, as secretAvailability gives. The caller
+// overwrites the returned slice when it has used it. On an error the seed is overwritten here.
+func (i *Identity) receivingSeed(ctx context.Context, key Key) ([]byte, error) {
+	if i == nil || i.store == nil {
+		return nil, &Error{Code: CodeInvalidArgument, Err: errNotCreated}
+	}
+	if key != KeyReceiving1 && key != KeyReceiving2 {
+		return nil, &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("key %s is not a receiving key", string(key))}
+	}
+	name := nameOf(key, false, i.keyNumber)
+	secret, err := readItem(ctx, i.store, name, seedLength)
+	if err != nil {
+		return nil, err
+	}
+	derived, err := publicHalf(key, secret)
+	if err != nil {
+		clear(secret)
+		return nil, mismatchError(name, err)
+	}
+	if !bytes.Equal(derived, i.public[key]) {
+		clear(secret)
+		return nil, mismatchError(name, nil)
+	}
+	return secret, nil
+}
+
 // publicHalf derives the public half of a private seed of one key kind. The
 // derivations are the ones of the specification: ML-DSA-65 (P-01), HPKE
 // MLKEM768-X25519 as in step 1 of P-54, and X25519 for the network key (N-01).
@@ -396,7 +424,7 @@ func publicLength(key Key) int {
 // readable while locked. The record signing key and receiving pair 2 only while open.
 func secretAvailability(key Key) Availability {
 	switch key {
-	case KeyRecordSigning, KeyReceiving2, KeyGroup, KeyGroupSigning, KeyRecovery:
+	case KeyRecordSigning, KeyReceiving2, KeyGroup, KeyGroupSigning, KeyRecovery, KeyVault:
 		return OnlyOpen
 	default:
 		return WhileLocked

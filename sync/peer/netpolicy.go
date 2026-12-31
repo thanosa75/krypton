@@ -104,6 +104,9 @@ type NetRelayRegion struct {
 	ID     uint16 // 0 is not valid; each ID is used once
 	Code   string
 	Relays []NetRelay
+	// later is set by the relay gate on every region but the first of the relay list. It
+	// keeps NoMeasureNoHome when the gate leaves out the regions before it (N-48).
+	later bool
 }
 
 // validateRegions refuses a region with ID 0, a repeated ID, a relay without a

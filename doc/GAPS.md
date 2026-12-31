@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, the relay gate of KR-044 builds part of GAP-36 and GAP-57, local discovery of KR-048 builds part of GAP-11, and the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31**, 2026-12-30. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), the relay gate of KR-044 builds part of GAP-12, GAP-36 and GAP-57, local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, the chain rules of KR-041 build part of GAP-41, the signed removal of KR-038 builds part of GAP-31 (new keys are KR-039), the join of KR-035 builds part of GAP-10, GAP-30 and GAP-35, the number of KR-036 builds part of GAP-35, and the further device of KR-037 builds part of GAP-30**, 2026-12-30. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -13,9 +13,9 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | Gap | State | Phase |
 |---|---|---|
 | GAP-09 | Rule fixed, work planned | 3 |
-| GAP-10 | Rule fixed, work planned | 2 |
+| GAP-10 | Rule fixed, built in part (KR-035) | 2 |
 | GAP-11 | Rule fixed, part built, work planned | 2 |
-| GAP-12 | Rule fixed, built in part (KR-043) | 2 |
+| GAP-12 | Rule fixed, built in part (KR-043, KR-046) | 2 |
 | GAP-13 | Rule fixed, work planned | 3 measure, 6 decide on cleanup |
 | GAP-14 | Rule fixed, work planned | 2 |
 | GAP-15 | Rule fixed, work planned | 2 |
@@ -33,18 +33,18 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-27 | Rule fixed, work planned | 6 |
 | GAP-28 | Rule fixed, work planned | 0 trial, 4 desktop, 6 iOS |
 | GAP-29 | Rule fixed, work planned | 4 |
-| GAP-30 | Rule fixed, built in part (KR-032) | 2 |
-| GAP-31 | Rule fixed, built in part (KR-032) | 2 rule, 4 display |
+| GAP-30 | Rule fixed, built in part (KR-032, KR-035, KR-037): one join is enough for sessions with the devices that have learned the new list; a member can add a further device of its own (KR-037). The introduction of an unknown device follows with KR-144 | 2 |
+| GAP-31 | Rule fixed, built in part (KR-032, KR-038) | 2 rule, 4 display |
 | GAP-32 | Rule fixed, work planned | 3 |
 | GAP-33 | Rule fixed, work planned | 3 |
 | GAP-34 | Rule fixed, work planned | 2 |
-| GAP-35 | Rule fixed, work planned | 2 limits, 4 display, 6 scanning |
+| GAP-35 | Rule fixed, built in part (KR-034, KR-035, KR-036): single use, expiry, approval and the six-digit number; not the QR display or scanning | 2 limits, 4 display, 6 scanning |
 | GAP-36 | Needs an owner action; built for the node's relay connections (KR-044) | 0 trial, before 5 permission |
 | GAP-37 | Rule fixed, built in part (KR-043) | 2 |
 | GAP-38 | Rule fixed, built in part (KR-143) | 0 check, 2 |
 | GAP-39 | Rule fixed, work planned | 2, 6 check on iOS |
 | GAP-40 | Rule fixed, work planned | 2 |
-| GAP-41 | Rule fixed, work planned | 2 |
+| GAP-41 | Rule fixed, built in part (KR-041) | 2 |
 | GAP-42 | Rule fixed, work planned | 0 trial, 4 |
 | GAP-43 | Rule fixed, work planned | 4 pasted key, 6 camera |
 | GAP-44 | Accepted limit | 4 states it |
@@ -71,16 +71,16 @@ None remain here. They belong to esync.
 | ID | Finding | Needed | Size |
 |---|---|---|---|
 | GAP-09 | No sync among many devices exists. The esync engine copies one way, between one sender and one receiver. | New `replica` package with its own specification | L |
-| GAP-10 | Nothing gives a device a lasting identity in a group. The network keys of `tsnet` identify a node, but prove identity with X25519 only. | New `peer` package with ML-DSA-65 device keys. Specification: [PEER_SPEC.md](PEER_SPEC.md). | L |
+| GAP-10 | Nothing gives a device a lasting identity in a group. The network keys of `tsnet` identify a node, but prove identity with X25519 only. | New `peer` package with ML-DSA-65 device keys. Specification: [PEER_SPEC.md](PEER_SPEC.md). Built in part (KR-035): the device keys identify a device in the join. | L |
 | GAP-11 | A device cannot be found again after its address changes. `tsnet` needs a relay or a known address for the first contact. | Built in KR-048: local discovery on the local network, and a typed or last known address that the caller gives to `Discovery.OpenAddress`. Open: storing the last known address, and giving the addresses to `tsnet` (KR-049). Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | M |
-| GAP-12 | Devices on different networks cannot connect without help from outside. | `tsnet` with DERP relays from Tailscale's list, and direct connections where the networks allow them (README section 4). Sessions through a test relay are tested on one Linux computer (KR-043). Not yet tested between real networks. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | L |
+| GAP-12 | Devices on different networks cannot connect without help from outside. | `tsnet` with DERP relays from Tailscale's list, and direct connections where the networks allow them (README section 4). Sessions through a test relay are tested on one Linux computer (KR-043). KR-046 builds the choice of the three regions of a group: the order (N-30), the measurement (N-53), the checks and the home region (N-54, N-55), and the meeting region (N-32). These are tested with loopback relays. KR-044 builds the waits after a refusal (N-46) for the node's relay connections. Not built: the contact address exchange (KR-144). Not yet tested between real networks. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | L |
 | GAP-13 | An immutable record history grows without limit, and ML-DSA-65 adds 3,309 bytes to each record. | Keep the full history in the first release and measure it at the capacity target. Decide on cleanup for iPhone in phase 6 (VD-18) | S |
 | GAP-14 | Two administering devices could change membership at the same time while offline. | One administering device in v1, transferable and recoverable (VD-07). The stories assume one for each group (Q-34). Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 5 | M |
-| GAP-30 | Pairing is between two machines. Pairing every pair among 20 devices would take 190 codes. | Signed member list that spreads with the records; each device pairs once. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), sections 3.3 and 11. Built in KR-032: the member list is exchanged in every session, so each device pairs once and the others learn of it through the list. The introduction of an unknown device follows with KR-144. | M |
-| GAP-31 | With many devices, a removal reaches some of them late. Until then they still accept the removed device. | Exchange the member list before records in every session; show which devices have not yet confirmed a removal. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 6. Built in KR-032: the list is exchanged before any other data in every session, and `Members()` shows the list version that each device last confirmed. Showing it in the app is phase 4. | M |
+| GAP-30 | Pairing is between two machines. Pairing every pair among 20 devices would take 190 codes. | Signed member list that spreads with the records; each device pairs once. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), sections 3.3 and 11. Built in KR-032: the member list is exchanged in every session, so each device pairs once and the others learn of it through the list. Built in part (KR-035): a new person's device joins once, and it can then open sessions with the devices that have learned the new list. Built in part (KR-037): a member can add a further device of its own person without the administrator. The introduction of an unknown device follows with KR-144. | M |
+| GAP-31 | With many devices, a removal reaches some of them late. Until then they still accept the removed device. | Exchange the member list before records in every session; show which devices have not yet confirmed a removal. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 6. Built in KR-032: the list is exchanged before any other data in every session, and `Members()` shows the list version that each device last confirmed. Showing it in the app is phase 4. Built in KR-038: an informed device sends the removed device the signed removal and ends the session with it, and `RemovalUnconfirmed` lists the devices that have not confirmed a removal. New keys (KR-039) are not built, so a removed device still holds the old keys. | M |
 | GAP-32 | Many phones and PCs could all connect to each other at once. | Limit concurrent sessions and prefer devices that are switched on; measure with 25 simulated devices | S |
 | GAP-33 | Records need trustworthy times, but devices work offline and their clocks can be wrong. | Timestamps plus links to replaced versions; clock comparison at each sync | S |
-| GAP-36 | The relays belong to Tailscale. Its documentation describes them for Tailscale clients and does not say whether other apps may use them. Its terms forbid commercial exploitation of the services; whether they bind a user without an account is NOT VERIFIED. For people without an account, Tailscale runs four separate, rate-limited relays for its tool `tailcat`, which it may withdraw at any time [T2]. | Trial in phase 0; written permission before the first release; list address configurable, so that the `tailcat` list or own relays can replace it. The relay protocol lets a client send an app name, but `tsnet` v1.106.8 has no setting for it, so the request to Tailscale should ask how the app is to identify itself. Built in part (KR-044): the node's relay connections carry no app name, are limited to 256 KiB/s on average over any 10 s window, wait after a refusal, and hold one connection per region (N-45 to N-49). The permission of Tailscale is still open | M |
+| GAP-36 | The relays belong to Tailscale. Its documentation describes them for Tailscale clients and does not say whether other apps may use them. Its terms forbid commercial exploitation of the services; whether they bind a user without an account is NOT VERIFIED. For people without an account, Tailscale runs four separate, rate-limited relays for its tool `tailcat`, which it may withdraw at any time [T2]. | Trial in phase 0; written permission before the first release; list address configurable, so that the `tailcat` list or own relays can replace it. The relay protocol lets a client send an app name, but `tsnet` v1.106.8 has no setting for it, so the request to Tailscale should ask how the app is to identify itself. Built in part (KR-044): the node's relay connections carry no app name, are limited to 256 KiB/s on average over any 10 s window, wait after a refusal, and hold one connection per region (N-45 to N-49). The short connections that measure and check the regions (N-53, N-54) are outside these limits. The permission of Tailscale is still open | M |
 | GAP-37 | A public relay cannot be told which devices to admit. With default settings a DERP server accepts any client [T1], so a stranger who learns a relay address can send packets to it. | `tsnet` ignores unknown network keys, and the contact address accepts only messages sealed with a key of the group or an open invitation (NET-06). Addresses are known only to the group and the relay operator, and change with the group key (NET-08). Built in part: through a test relay, packets from a stranger's key open no connection and give no data (KR-043). The contact address belongs to KR-144. Specification: [PEER_NETWORK_SPEC.md](PEER_NETWORK_SPEC.md). | S |
 | GAP-38 | `tsnet` brings about 350 packages outside the standard library. The module `sync/` counts 352 for `peer` (`go list -deps`, KR-143); the earlier figure of 366 is not reproduced. The size added to a program is NOT VERIFIED. v1.106.8 needs Go 1.27.4. API stability for outside users is NOT VERIFIED. | Module `sync/` for `peer`, with `tsnet` only inside `peer`. The version is pinned at v1.106.8 in `sync/go.mod`. In `peer`, `tailscale.com` is imported by `control.go`, `nodestate.go` and `engine.go` (KR-143); the node sits behind the small interface `engine` in `engine.go`. Built in part; the size and the API stability are still open | M |
 | GAP-39 | A router port can be opened by UPnP, NAT-PMP or PCP. UPnP discovery uses multicast, which needs an Apple entitlement on iOS [A2]. It also has no use on mobile data. | Use what `tsnet` does on Mac and PC. In phase 6, check its behaviour on iOS and switch UPnP off there if needed. One reachable side is sufficient for a direct connection | S |
@@ -112,7 +112,7 @@ None remain here. They belong to esync.
 | GAP-54 | A member who forgets the master password on their only device loses their personal vault. The administrator can let them join again, but cannot open that vault and must not be able to. | Offer members a recovery kit of their own, which opens the backup of their personal vault (VLT-19). After a device is removed, another device of the same person replaces the key of a personal vault; if there is none, the key is not replaced (Q-40, not confirmed by the owner) | S |
 | GAP-20 | Nobody independent has reviewed the design. | External review before real use | L |
 | GAP-34 | There is no shared group key. Go's TLS and HPKE packages expose no mode for adding an external shared key. | Mix it in above them with HMAC and HKDF from the standard library; include this in the external review. Specification: [PEER_SPEC.md](PEER_SPEC.md), version 2, reviewed in KR-025. | M |
-| GAP-35 | A joining code that is seen by others or stays valid could admit a stranger. | QR display and scanning; single use, expiry and approval in `peer`. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 12 | M |
+| GAP-35 | A joining code that is seen by others or stays valid could admit a stranger. | QR display and scanning; single use, expiry and approval in `peer`. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 12. Built in part (KR-034, KR-035, KR-036): single use, expiry, approval and the six-digit number. Open: QR display and scanning. | M |
 
 ## 4. Platform gaps
 

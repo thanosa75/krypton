@@ -345,6 +345,26 @@ func TestBaseSignatureRoundTrip(t *testing.T) {
 	}
 }
 
+// TestBaseRegionsEncodeInOrder checks that the relay regions of a base keep the order of the group
+// when it is encoded and decoded (N-29): 2, 1 stays 2, 1, and 3, 1, 2 stays 3, 1, 2.
+func TestBaseRegionsEncodeInOrder(t *testing.T) {
+	for _, regions := range [][]uint16{{2, 1}, {3, 1, 2}} {
+		b := fixtureSharedBase(t)
+		b.relayRegions = slices.Clone(regions)
+		body, err := b.encode()
+		if err != nil {
+			t.Fatalf("encode %v: %v", regions, err)
+		}
+		got, err := parseBase(body)
+		if err != nil {
+			t.Fatalf("decode %v: %v", regions, err)
+		}
+		if !slices.Equal(got.relayRegions, regions) {
+			t.Fatalf("decoded regions %v, want %v", got.relayRegions, regions)
+		}
+	}
+}
+
 // TestBaseLimits pins each limit and each order rule of the base. Every case changes one field of the vector base.
 func TestBaseLimits(t *testing.T) {
 	base := fixtureBase(t)
@@ -386,8 +406,8 @@ func TestBaseLimits(t *testing.T) {
 				b.relayRegions = append(b.relayRegions, uint16(i+1))
 			}
 		}},
-		{name: "regions descending", mutate: func(b *baseBody) { b.relayRegions = []uint16{2, 1} }},
 		{name: "regions duplicate", mutate: func(b *baseBody) { b.relayRegions = []uint16{1, 1} }},
+		{name: "regions repeat, not next to each other", mutate: func(b *baseBody) { b.relayRegions = []uint16{1, 2, 1} }},
 		{name: "65 people", mutate: func(b *baseBody) { b.people = people }},
 		{name: "person id 15 bytes", mutate: func(b *baseBody) { b.people[0].id = b.people[0].id[:15] }},
 		{name: "person name 201 bytes", mutate: func(b *baseBody) { b.people[0].name = strings.Repeat("a", maxPersonName+1) }},
@@ -599,5 +619,32 @@ func TestListDigestVector(t *testing.T) {
 	}
 	if !slices.Equal(reversed, before) {
 		t.Fatal("listDigest changed the order of its argument")
+	}
+}
+
+// TestCountsRefuseValuesThatDoNotFit checks the checked conversions of the encoders (gosec G115): each count
+// inside its width is written unchanged, and a count outside it is refused.
+func TestCountsRefuseValuesThatDoNotFit(t *testing.T) {
+	t.Parallel()
+	if b, err := byteCount("n", 255); err != nil || b != 255 {
+		t.Fatalf("byteCount(255) = %d, %v", b, err)
+	}
+	if _, err := byteCount("n", 256); err == nil {
+		t.Fatal("byteCount accepted 256")
+	}
+	if _, err := byteCount("n", -1); err == nil {
+		t.Fatal("byteCount accepted -1")
+	}
+	if u, err := uint16Count("n", 65535); err != nil || u != 65535 {
+		t.Fatalf("uint16Count(65535) = %d, %v", u, err)
+	}
+	if _, err := uint16Count("n", 65536); err == nil {
+		t.Fatal("uint16Count accepted 65536")
+	}
+	if u, err := uint32Count("n", 1<<20); err != nil || u != 1<<20 {
+		t.Fatalf("uint32Count(1<<20) = %d, %v", u, err)
+	}
+	if _, err := uint32Count("n", -1); err == nil {
+		t.Fatal("uint32Count accepted -1")
 	}
 }

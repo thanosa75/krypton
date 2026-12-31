@@ -34,11 +34,17 @@ func deviceIdentity(t *testing.T) *Identity {
 }
 
 // startLoopbackNode starts a node like StartNode, for the tests that run in this process.
-// The relays must be literal loopback addresses (checkLoopbackRelays), which is checked
-// before the node starts. The engine dials through loopbackDialer, so a connection
-// that goes through the dialler reaches only loopback. The start is bounded (startWithin).
+// The relays of cfg.Relays, or the usable relays of cfg.Regions when it is given, must be
+// literal loopback addresses (checkLoopbackRelays), which is checked before the node
+// starts. Relays that Regions adds later are not checked. The engine dials through
+// loopbackDialer, so a connection that goes through the dialler reaches only loopback.
+// The start is bounded (startWithin).
 func startLoopbackNode(ctx context.Context, cfg NodeConfig) (*Node, error) {
-	if err := checkLoopbackRelays(cfg.Relays); err != nil {
+	relays := cfg.Relays
+	if cfg.Regions != nil {
+		relays = cfg.Regions.Relays()
+	}
+	if err := checkLoopbackRelays(relays); err != nil {
 		return nil, err
 	}
 	return startWithin(ctx, func(ctx context.Context) (*Node, error) {

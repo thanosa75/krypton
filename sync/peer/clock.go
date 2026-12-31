@@ -176,8 +176,9 @@ func (s *Session) compareClocks() error {
 // readClocks reads the messages of the other side until it has sent both its CLOCK_REQUEST and its
 // CLOCK_RESPONSE. It passes the echo of the request on answer, and returns the peer time and the time
 // at which the response arrived. Each good message restarts the limit. A message that is not valid
-// ends the session as clockFailed says, and so does a read that fails or a REFUSE. When it returns
-// without an error, the limit is running and the caller stops it.
+// ends the session as clockFailed says, and so does a read that fails, a REFUSE or a REMOVAL_NOTICE,
+// which arrived does as removalsession.go says. When it returns without an error, the limit is running
+// and the caller stops it.
 func (s *Session) readClocks(lim *stageLimit, echo []byte, answer chan<- []byte) (int64, time.Time, error) {
 	var gotRequest, gotResponse bool
 	var peerMs int64
@@ -192,9 +193,9 @@ func (s *Session) readClocks(lim *stageLimit, echo []byte, answer chan<- []byte)
 		return false
 	}
 	for !gotRequest || !gotResponse {
-		f, rerr := readFrame(s.tls, allowed)
+		f, rerr := readFrame(s.tls, s.accepts(allowed))
 		at := s.clock.Now()
-		if rerr != nil || f.kind == frameRefuse {
+		if rerr != nil || f.kind == frameRefuse || f.kind == frameRemovalNotice {
 			if !lim.stop() {
 				return 0, time.Time{}, lim.finish()
 			}

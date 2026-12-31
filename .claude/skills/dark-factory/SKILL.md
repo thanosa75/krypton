@@ -35,6 +35,8 @@ Tell the user the address, then **end your turn**, as for a single ticket.
 - **Waiting.** A ticket that needs a decision gives its place to another one. With 5 such tickets the flow starts nothing new. When nothing can start, the
   flow nudges once and goes on when an issue is closed on GitHub.
 - **Usage limits.** Agents pause until the reset of the limit and then continue. No decision is needed. When the user has added credits, run `uv run $F wake`.
+- **Disk space.** Agents, checks and pushes start only with 15 GB free (`FACTORY_ROOM`, in GB). Below that the factory deletes the files of Go's build cache
+  that were not used for 2 hours. If that is not enough, no new work starts, the flow nudges `DISK ALMOST FULL`, and work goes on when there is space.
 - **Stop.** `flow stop` launches nothing more and lets running tickets finish. `flow stop --all` stops them too.
 
 ## Status on the project board
