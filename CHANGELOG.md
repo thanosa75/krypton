@@ -11,6 +11,7 @@ Versions will follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 - `dark-factory` runs whole phases for hours: it starts each story when its dependencies are complete, sets its status on the project board, pauses at usage
   limits, and leaves the issue open when a person must still check something.
 - `dark-factory` agents can search and read the web, also with Claude in Chrome, and implementers can download files with `curl`.
+- `dark-factory` keeps at least 15 GB of the disk free: it trims Go's build cache, and starts no new work when that is not enough.
 - Checks before each push and on each pull request, and the working rules in [AGENTS.md](AGENTS.md).
 - Specification of device identities, sessions and keys, [doc/PEER_SPEC.md](doc/PEER_SPEC.md), version 2, with test vectors. Reviewed in KR-025.
 - Specification of joining, membership, removal and recovery of groups, [doc/PEER_GROUPS_SPEC.md](doc/PEER_GROUPS_SPEC.md), version 3, with test vectors in `doc/vectors/groups.json`. Version 2 was reviewed in KR-025; the change of version 3 comes from KR-046 and is not reviewed.
