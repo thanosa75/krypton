@@ -227,7 +227,7 @@ func (j *Join) Release() {
 }
 
 // deadline is the time at which a join that has not opened ends by time: the later of the end of
-// the invitation and joinTimeAfterProof after its proof (VD-61). A waiting join sets its timer to
+// the invitation and joinTimeAfterProof after its proof (VD-64). A waiting join sets its timer to
 // this instant. The fields it reads do not change after NewInvitation, so no lock is needed.
 func (j *Join) deadline() time.Time {
 	d := j.proved.Add(joinTimeAfterProof)

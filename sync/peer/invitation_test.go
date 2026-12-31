@@ -166,7 +166,7 @@ func wantCode(t *testing.T, err error, want Code) {
 	}
 }
 
-// TestJoinDeadlineIsTheLaterOfLifetimeAndProof pins the deadline of a join that has not opened (VD-61):
+// TestJoinDeadlineIsTheLaterOfLifetimeAndProof pins the deadline of a join that has not opened (VD-64):
 // the later of the end of the lifetime and joinTimeAfterProof after the proof. The invitation ends at
 // the lifetime, but a join that proved in time keeps holding the code until its deadline.
 func TestJoinDeadlineIsTheLaterOfLifetimeAndProof(t *testing.T) {

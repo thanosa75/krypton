@@ -46,7 +46,7 @@ package peer
 //   JS-10 A failure of this device (the store, a cancel, the app's close) is a local error: the connection
 //         closes and no REFUSE is sent. A protocol error with a number is sent as REFUSE (P-73).
 //   JS-11 Without an answer the request ends at the later of the end of the invitation and joinTimeAfterProof
-//         after the proof (VD-61) with INVITATION_EXPIRED, and with INVITATION_CANCELLED when the context of the
+//         after the proof (VD-64) with INVITATION_EXPIRED, and with INVITATION_CANCELLED when the context of the
 //         invitation or of AcceptJoin ends. Before the approval JOIN_DECISION 4 is sent. JOIN_READY is awaited
 //         until the same time.
 //   JS-12 A failed connection, or a cut at any message, ends the join. Until the inviter has stored the new
