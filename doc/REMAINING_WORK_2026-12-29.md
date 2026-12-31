@@ -42,9 +42,9 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 42 | Removing a device that did not complete a join (`RemoveNotCompleted`) keeps the group key. A device that had received the package still holds the group key and its vault keys until KR-038 and KR-039 change them. Other devices refuse its sessions once they hold the new base | KR-038, KR-039 |
 | 43 | The join over a relay is not built. `RequestJoin` and `ServeJoin` take a connection that the caller supplies, and the announcement of the invitation on the local network is open (item 38). A new device cannot yet join from another network | KR-047 |
 | 44 | No API creates a shared vault or stores its key yet. Vault keys in a join are tested with a base that the test makes and signs | KR-099, KR-079 |
-| 45 | `TestJoinOverNodes` has not run on macOS, and it is not in the tree yet (item 47). CI runs it on Windows in the job `desktop` once it exists. CI has no macOS machine until KR-066, so the run on a Mac is a manual check | KR-066 |
+| 45 | `TestJoinOverNodes` has not run on a Mac. CI runs it on Windows in the job `desktop`. CI has no macOS machine until KR-066, so the run on a Mac is a manual check | KR-066 |
 | 46 | A join between two real computers is not verified. No run between two machines is recorded. Open: manual check | open |
-| 47 | The join session is not built: `AcceptJoin`, `JoinGroup`, `JoinRequest` and the ALPN `krypton-join` (`sync/peer/joinsession.go`, not in the tree). Without it no device can be approved over a connection, and the tests for criteria 2 to 4 of KR-035 and `TestJoinOverNodes` cannot exist. The records, the approval steps and the storage of a joined group exist | KR-035 |
+| 47 | Gaps of the join session (`sync/peer/joinsession.go`): a new device with a wrong code gets the error of the closed connection, not `WRONG_CODE`; `Approve` does not return `JOIN_NOT_COMPLETED` when the connection is lost after the device is stored (`NotCompleted` still lists it); `JoinGroup` sets no time limit of its own on the wait for the decision or for the package; after the approval, the inviting side sets no time limit on the wait for `JOIN_READY` or `JOIN_DONE` | KR-035 |
 
 ## Dark factory
 

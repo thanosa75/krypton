@@ -445,17 +445,17 @@ func (s *Session) writeList(x *listRun) error {
 	}
 	if peer.listDigest != own.list.digest {
 		if peer.linkDigest != own.list.linkDigest {
-			if err := writeObject(s, frameListPart, ObjectLink, own.link); err != nil {
+			if err := writeObject(frameListPart, ObjectLink, own.link, s.writeFrame); err != nil {
 				return err
 			}
 		}
 		if peer.baseDigest != own.list.baseDigest {
-			if err := writeObject(s, frameListPart, ObjectBase, own.base); err != nil {
+			if err := writeObject(frameListPart, ObjectBase, own.base, s.writeFrame); err != nil {
 				return err
 			}
 		}
 		for _, o := range own.held {
-			if err := writeObject(s, frameListPart, o.Kind, o.Bytes); err != nil {
+			if err := writeObject(frameListPart, o.Kind, o.Bytes, s.writeFrame); err != nil {
 				return err
 			}
 		}
@@ -488,9 +488,16 @@ func u32Length(n uint64) (uint32, error) {
 	return uint32(n), nil
 }
 
-// writeObject sends one object as frames of type frame (LIST_PART, or JOIN_PACKAGE in a join) of at
-// most 65,000 bytes each, one Write per frame. Both frame types carry the same payload layout.
-func writeObject(s *Session, frame frameType, kind ObjectKind, raw []byte) error {
+// writeFrame sends one frame of the session in one Write.
+func (s *Session) writeFrame(kind frameType, payload []byte) error {
+	_, err := s.tls.Write(encodeFrame(kind, payload))
+	return err
+}
+
+// writeObject splits one object into payloads of the type frame (LIST_PART, or JOIN_PACKAGE in a join) with at
+// most 65,000 bytes each, and gives each to write, which sends one frame. Both frame types carry the same
+// payload layout.
+func writeObject(frame frameType, kind ObjectKind, raw []byte, write func(frameType, []byte) error) error {
 	total, err := u32Length(uint64(len(raw)))
 	if err != nil {
 		return err
@@ -503,7 +510,7 @@ func writeObject(s *Session, frame frameType, kind ObjectKind, raw []byte) error
 		binary.BigEndian.PutUint32(payload[1:5], total)
 		binary.BigEndian.PutUint32(payload[5:9], uint32(off))
 		copy(payload[listPartHeadLength:], raw[off:off+n])
-		if _, err := s.tls.Write(encodeFrame(frame, payload)); err != nil {
+		if err := write(frame, payload); err != nil {
 			return err
 		}
 		off += n
