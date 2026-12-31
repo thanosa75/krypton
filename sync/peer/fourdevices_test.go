@@ -1,9 +1,10 @@
 package peer
 
-// The four-device scenario of KR-037. Four simulated devices take part: A, the admin's device; M, a member of
-// A's person that adds a further device of its own person; N, that further device; and T, a device of another
-// person. Their keys come from memberSeeds, and M has its own network key, so that no two devices share one.
-// The tests run over net.Pipe, with no network and no sleep, and each names the criteria of the story that it checks.
+// The four-device scenario of KR-037. Four simulated devices take part: A, the admin's device; M, a member's device
+// of another person than A's, which adds a further device of its own person; N, that further device; and T, a
+// device of a third person. Their keys come from fixed seeds. Only M has a network key of its own, so it differs
+// from that of N and the others. The tests run over net.Pipe, with no network and no sleep, and each names the
+// criteria of the story that it checks.
 //
 // Inputs: the seeds of the four devices, the join of N with M as the inviter, and the frames that the hooks see.
 // Outputs: failures of the test. Nothing is written to a log.
@@ -11,21 +12,20 @@ package peer
 // Group.RemoveDevice, Group.Dial and Group.Accept, Session.Send and Session.Receive, openJoinKeys, checkKeyMessage,
 // openKeyMessage, verifySignature.
 //
-// Criteria, each checked by the test named:
-//   C1 A member adds a further device of its own person without the admin: the new device lists itself with the
-//      person of the member, the base of the member does not change, and the third device learns the new device
-//      from the member (TestFourDevicesMemberAddsOwnDevice).
-//   C2 The new device and the third device hold sessions with each other, and the new device holds the group key
-//      and the key of the vault of its person, but not the key of the vault of the admin's person (the same test).
-//   C3 The admin's store does not change until it exchanges with the member, and then it lists the new device (the
-//      same test).
-//   C4 A modified app that signs an addition for another person, a base that the member did not get from the
-//      admin, or an addition with extra bytes is refused by the third device (TestFourDevicesModifiedAppIsRefused).
-//   C5 After the admin removes the member, the third device and the admin refuse the new device, which the
+// Criteria of the story, each checked by the test named:
+//   C1 The member invites and approves a further device, and signs it as belonging to its own person; the base does
+//      not change (TestFourDevicesMemberAddsOwnDevice).
+//   C2 With the admin's device switched off, the third device accepts the new device from the signed addition, and
+//      both hold sessions with each other. The admin's store does not change until it exchanges with the member
+//      (the same test).
+//   C3 The new device gets the group key and only the keys of the vaults that the member's person can use (the same
+//      test).
+//   C4 A modified app that signs an addition for another person, a base that changes access, or an addition with
+//      extra bytes is refused by the third device (TestFourDevicesModifiedAppIsRefused).
+//   C5 After the admin removes the member, a device that knows the removal refuses the new device, which the
 //      removed member admitted before it learned of its removal (TestFourDevicesRemovedMember).
-//   C6 The private keys of the member never appear in the frames of the join, the sealed keys of the join open to
-//      the keys of the member's person only, and the new device does not hold the private keys of the member
-//      (TestFourDevicesNoPrivateKeySent).
+//   C6 The new device has key pairs of its own, and no private key of the member is in the frames of the join or in
+//      the store of the new device (TestFourDevicesNoPrivateKeySent).
 
 import (
 	"bytes"
@@ -254,14 +254,22 @@ func TestFourDevicesMemberAddsOwnDevice(t *testing.T) {
 	if _, derr, aerr := exchangeOver(t, f.member, f.thirdID, f.third); derr != nil || aerr != nil {
 		t.Fatalf("exchange of the member with the third device: %v, %v", derr, aerr)
 	}
+	// C2: the third device accepts the new device, of the same person, while the admin is off.
 	if !listsDevice(f.third.Members(), n.DeviceID()) {
 		t.Fatal("the third device does not list the new device")
 	}
-
-	// C2: a session of the new device with the third device, in both directions.
+	if !bytes.Equal(personOf(t, f.third, n.DeviceID()), personOf(t, f.member, mID)) {
+		t.Error("the third device lists the new device for another person than the member's")
+	}
+	// The new device dials the third device, and then the third device dials the new device.
 	ds, rs := sessionPair(t, ng, f.thirdID, f.third)
 	pass(t, ds, rs, []byte("from the new device"))
 	pass(t, rs, ds, []byte("from the third device"))
+	ds, rs = sessionPair(t, f.third, n.DeviceID(), ng)
+	pass(t, ds, rs, []byte("dialled by the third device"))
+	pass(t, rs, ds, []byte("answered by the new device"))
+
+	// C3: the group key and only the vault keys of the member's person.
 	if !bytes.Equal(mustRaw(t, nst, nameOf(KeyGroup, false, 1)), mustRaw(t, f.mStore, nameOf(KeyGroup, false, 1))) {
 		t.Error("the new device does not hold the group key of the member")
 	}
@@ -276,7 +284,7 @@ func TestFourDevicesMemberAddsOwnDevice(t *testing.T) {
 		t.Error("the new device holds the group signing seed")
 	}
 
-	// C3: the admin's store does not change before the exchange with the member, and then lists the new device.
+	// C2: the admin was off: its store does not change before the exchange with the member, and then lists the new device.
 	if !sameSnapshot(adminBefore, groupSnapshot(c.adminStore)) {
 		t.Error("the admin's store changed by the join of the member's device")
 	}
@@ -309,10 +317,35 @@ func TestFourDevicesModifiedAppIsRefused(t *testing.T) {
 	check(t, err)
 	signed, err := signObject(key, labelSignAddition, enc)
 	check(t, err)
-	refusals, err := third.Apply(ctx, []SignedObject{{Kind: ObjectAddition, Bytes: signed}})
+	forged := []SignedObject{{Kind: ObjectAddition, Bytes: signed}}
+
+	refusals, err := third.Apply(ctx, forged)
 	refusedWith(t, refusals, err, OtherPerson)
 	if listsDevice(third.Members(), n.DeviceID()) {
 		t.Error("the third device lists the device of another person")
+	}
+
+	// The same through a session: the member's list holds a second such addition, for the person of the admin,
+	// and keeps it aside. The third device receives it, refuses it and does not list the new device.
+	body.entry = entryFromOpening(n.DeviceID(), phoneOpening(n), personOf(t, third, f.rig.c.adminID))
+	sessionEnc, err := body.encode()
+	check(t, err)
+	sessionSigned, err := signObject(key, labelSignAddition, sessionEnc)
+	check(t, err)
+	refusals, err = f.member.Apply(ctx, []SignedObject{{Kind: ObjectAddition, Bytes: sessionSigned}})
+	refusedWith(t, refusals, err, OtherPerson)
+	if _, derr, aerr := exchangeOver(t, f.member, f.thirdID, third); derr != nil || aerr != nil {
+		t.Fatalf("exchange of the member with the third device: %v, %v", derr, aerr)
+	}
+	received := false
+	for o, code := range stateInForce(third).codes {
+		received = received || code == OtherPerson && bytes.Equal(o.raw, sessionSigned)
+	}
+	if !received {
+		t.Error("the third device did not receive and refuse the addition from the member")
+	}
+	if listsDevice(third.Members(), n.DeviceID()) {
+		t.Error("the third device lists the device of another person after a session with the member")
 	}
 
 	// (b) A base that gives the member's person a vault, signed with the record-signing key of the member.

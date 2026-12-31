@@ -46,7 +46,7 @@ package peer
 //         the group key number.
 //   JG-6  The base, the changes and the key messages are written in one Replace (commit, L-5). A failed
 //         write leaves the list in memory as it was.
-//   JG-7  The key messages that the admin keeps are those of devices that have not completed the join, as
+//   JG-7  The key messages that the inviter keeps are those of devices that have not completed the join, as
 //         plain signed messages of keyMessageSigned bytes, sorted by recipient in one public item with a
 //         format byte. A message of a device that has completed, or was removed, is dropped.
 //   JG-8  LoadGroup takes a device that holds no group signing seed only when the device is listed in the
@@ -95,14 +95,14 @@ type Approval struct {
 	OwnDevice       bool
 }
 
-// joinPackage is what the admin sends to a new device: the signed link, the signed base and the
-// signed changes that the base depends on, and the signed key messages that carry the keys (JG-5).
+// joinPackage is what the inviter (the admin, or a member for its own person) sends to a new device: the signed link,
+// the signed base and the signed changes that the base depends on, and the signed key messages that carry the keys (JG-5).
 type joinPackage struct {
 	objects []SignedObject
 	keys    [][]byte
 }
 
-// storedKeyMessage is a signed key message that the admin keeps until the device of its recipient
+// storedKeyMessage is a signed key message that the inviter keeps until the device of its recipient
 // has completed the join. The recipient is kept beside the message, so that it can be found.
 type storedKeyMessage struct {
 	recipient DeviceID
@@ -546,8 +546,10 @@ func decodeKeyMessages(b []byte) ([]storedKeyMessage, error) {
 	return out, nil
 }
 
-// addNewPerson makes the approval of a new device: a new person with the device, the vault access of the
+// addNewPerson is the admin's approval of a new device: a new person with the device, the vault access of the
 // approval, the next base, and the key messages that carry the group keys to the device (JG-1 to JG-7).
+// With OwnDevice the device joins the admin's own person instead: no person is added, the people and the vault
+// access stay as they are, no random person identifier is made, and the base still gets the next version.
 // The base, the changes and the key messages are written in one Replace. It returns the package that the
 // admin sends to the device. On an error nothing is written and the list in memory is unchanged.
 func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approval) (*joinPackage, error) {
@@ -885,11 +887,11 @@ func joinSigner(st *listState, admin, inviter, own DeviceID, inviterRecord, grou
 	return keySigner{}, &Error{Code: NotAdmin, Err: errNotAdmin}
 }
 
-// storeJoined checks the join package of the admin and, when all of it holds, stores the group of this device
+// storeJoined checks the join package of the inviter and, when all of it holds, stores the group of this device
 // in one Put (JG-10, JG-11). The group comes from the create link of the package. The inviter is the admin, or a
 // member that added this device in the package (joinSigner), and the keys of the inviter must be those of
 // inviterOpening, the opening that the commitment covers. It returns the group and the signed confirmation of the base in force, which completeJoin
-// takes on the admin. A failed check writes nothing.
+// takes on the inviter. A failed check writes nothing.
 func storeJoined(ctx context.Context, id *Identity, inviter DeviceID, inviterOpening *joinOpening, pkg *joinPackage) (*Group, []byte, error) {
 	if id == nil || id.store == nil {
 		return nil, nil, &Error{Code: CodeInvalidArgument, Err: errNotCreated}

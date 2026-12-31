@@ -35,7 +35,8 @@ package peer
 //         identifier is the hash of that key; otherwise CODE_IDENTITY_MISMATCH. The inviter's opening has no
 //         device name.
 //   JS-7  AcceptJoin runs checkInviter before a byte is sent: a device that is neither the administrator nor a
-//         listed, not removed member gets its error, and nothing is sent. A member approves only with OwnDevice;
+//         member that is listed in the base in force and not removed gets its error, and nothing is sent. A member
+//         approves only with OwnDevice;
 //         an approval without it gets NOT_ADMIN from checkApproval. The approval is checked before JOIN_DECISION 1
 //         is sent. Without a confirmed number, or with a check that fails, no decision is sent and the request
 //         stays open. A second answer is CODE_INVALID_ARGUMENT.
@@ -633,7 +634,7 @@ type joinAnswer struct {
 
 // AcceptJoin runs the join of section 12 over conn with a new device that has the code of inv, and returns
 // the request once both openings have been exchanged and checked. It takes over conn and closes it on every
-// error. The inviter is the administrator, or a member that is listed in the member list and not removed (OD-1);
+// error. The inviter is the administrator, or a member that is listed in the base in force and not removed (OD-1);
 // any other device gets its error before a byte is sent (JS-7). The code is used up when the newcomer's opening
 // has arrived (JS-4). ctx governs the whole request.
 func (g *Group) AcceptJoin(ctx context.Context, conn net.Conn, inv *Invitation) (*JoinRequest, error) {

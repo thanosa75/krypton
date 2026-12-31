@@ -1,13 +1,14 @@
 package peer
 
 // The tests of owndevice.go and of the own-device approval in joingroup.go (KR-037). Each test names the obligation
-// of owndevice.go that it pins (OD-1 to OD-6). The fixtures come from cachedJoinCase and cachedOwnNewcomer, so the
+// of owndevice.go that it pins (OD-1 to OD-7). The fixtures come from cachedJoinCase and cachedOwnNewcomer, so the
 // keys are made once and nothing reaches the network.
 
 import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"sync"
 	"testing"
@@ -17,9 +18,18 @@ import (
 // admin's person has, so it tells apart a device that gets the keys of its person's vaults from one that gets all.
 var ownVault = VaultID{0x5b, 0x01}
 
-// cachedOwnNewcomer is the new device of the own-device tests, with the keys of memberSeeds(0x41), made once.
+// cachedOwnNewcomer is the new device of the own-device tests, made once. Its keys come from the seeds of
+// memberSeeds(0x41), except the network key: memberSeeds gives every device the network seed 0x99, so this device
+// takes 0x98 and its public keys all differ from those of the member.
 var cachedOwnNewcomer = sync.OnceValues(func() (*Identity, error) {
-	return create(context.Background(), newMemoryStore(), 0, memberSeeds(0x41))
+	seeds := io.MultiReader(
+		bytes.NewReader(pattern(0x41, seedLength)),
+		bytes.NewReader(pattern(0x61, seedLength)),
+		bytes.NewReader(pattern(0x81, seedLength)),
+		bytes.NewReader(pattern(0xa1, seedLength)),
+		bytes.NewReader(pattern(0x98, seedLength)),
+	)
+	return create(context.Background(), newMemoryStore(), 0, seeds)
 })
 
 // ownNewcomer returns a copy of the cached own device and its own store.
@@ -31,7 +41,7 @@ func ownNewcomer(t *testing.T) (*Identity, *memoryStore) {
 	return copyIdentity(made, st), st
 }
 
-// ownOpening is the join opening of an own device: its keys, with a name of its own.
+// phoneOpening is the join opening of an own device: its keys, with a name of its own.
 func phoneOpening(id *Identity) *joinOpening {
 	o := openingOf(id)
 	o.name = "Phone"
@@ -164,6 +174,19 @@ func TestOD1MemberAddsOwnDevice(t *testing.T) {
 	}
 	_, err = LoadGroup(ctx, nst)
 	check(t, err)
+
+	// OD-2: the member keeps the addition, signed by itself, and the new device has key pairs of its own.
+	stored := slices.ContainsFunc(stateInForce(member).changes, func(o *signedObject) bool {
+		return o.kind == ObjectAddition && o.addition.signer == c.newcomer.DeviceID() && o.addition.entry.id == n.DeviceID()
+	})
+	if !stored {
+		t.Error("the member does not keep its addition of the device")
+	}
+	for _, k := range identityKeys {
+		if bytes.Equal(n.PublicKey(k), c.newcomer.PublicKey(k)) {
+			t.Errorf("the new device has the public %v of the member", k)
+		}
+	}
 
 	// OD-4: the member completes the join, and the key messages to the new device are dropped.
 	check(t, member.completeJoin(ctx, n.DeviceID(), conf))
@@ -383,6 +406,16 @@ func TestOD5StoreJoinedRefusesForgedPackages(t *testing.T) {
 			check(t, err)
 			p.keys[0] = raw
 		}, code: UnknownSigner},
+		{name: "session part signed by another device", change: func(t *testing.T, p *joinPackage) {
+			recordKey, err := c.newcomer.signingKey(t.Context(), KeyRecordSigning)
+			check(t, err)
+			raw, err := sealKeyMessage(recordKey, keyMessage{
+				group: gid, link: gid, kind: keyKindSessionPart, keyNumber: 1, recipient: nID,
+				signerKind: signerKindRecord, signer: c.adminID,
+			}, n.PublicKey(KeyReceiving1), pattern(0x78, sessionPartLength))
+			check(t, err)
+			p.keys[0] = raw
+		}, code: UnknownSigner},
 		{name: "vault key of a vault the person may not use", change: func(t *testing.T, p *joinPackage) {
 			recordKey, err := c.newcomer.signingKey(t.Context(), KeyRecordSigning)
 			check(t, err)
@@ -426,7 +459,7 @@ func TestOD5StoreJoinedRefusesForgedPackages(t *testing.T) {
 	requireUnchanged(t, st, before)
 }
 
-// OD-6: a refused addition that the member keeps aside is not sent to the new device. The package holds only the
+// OD-7: a refused addition that the member keeps aside is not sent to the new device. The package holds only the
 // additions that the list accepted, and the new device accepts it.
 func TestOD6RefusedAdditionIsNotShipped(t *testing.T) {
 	t.Parallel()

@@ -30,6 +30,8 @@ package peer
 //        the new device gets the vault keys of the person of the admin (addNewPerson).
 //   OD-6 The new device's package from a member is refused unless it holds the member's addition of the device, and
 //        a package from a member that is not the admin is otherwise refused with NotAdmin (joinSigner).
+//   OD-7 A change that the list refused, and that it keeps aside, is not put in the join package, so the new device
+//        accepts the package (joinPackageOf).
 
 import (
 	"bytes"
