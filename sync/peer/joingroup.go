@@ -85,9 +85,10 @@ type VaultGrant struct {
 
 // Approval is the decision about a new device: the name of the new person, the vaults and roles that the
 // person gets, and NumberConfirmed, which states that the person confirmed that both devices show the same
-// number (G-53). The number itself is shown by KR-036. OwnDevice makes the device a further device of the
-// person of the approving device (KR-037): it names no person and grants no vault, so PersonName must be
-// empty and Vaults must be empty. A member may only approve with OwnDevice.
+// number (G-53). The number is JoinRequest.Number on this side and JoinOptions.Number on the new device.
+// OwnDevice makes the device a further device of the person of the approving device (KR-037): it names no
+// person and grants no vault, so PersonName must be empty and Vaults must be empty. A member may only
+// approve with OwnDevice; the admin may approve either kind.
 type Approval struct {
 	NumberConfirmed bool
 	PersonName      string

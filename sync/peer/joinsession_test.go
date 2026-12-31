@@ -74,7 +74,10 @@ func newJoinRig(t *testing.T) *joinRig {
 
 // opts returns the options of the new device with the code of the rig.
 func (rig *joinRig) opts() JoinOptions {
-	return JoinOptions{Identity: rig.c.newcomer, Code: rig.code, Inviter: rig.c.adminID, DeviceName: "Laptop 2"}
+	return JoinOptions{
+		Identity: rig.c.newcomer, Code: rig.code, Inviter: rig.c.adminID, DeviceName: "Laptop 2",
+		Number: func(context.Context, JoinNumber) error { return nil },
+	}
 }
 
 // addMember makes a third device a member of the group, without a join session, and returns its group.
@@ -819,6 +822,7 @@ func TestJoinOptionsRefused(t *testing.T) {
 		"no code":       func(o *JoinOptions) { o.Code = JoinCode{} },
 		"no inviter":    func(o *JoinOptions) { o.Inviter = DeviceID{} },
 		"name too long": func(o *JoinOptions) { o.DeviceName = string(make([]byte, 101)) },
+		"no number":     func(o *JoinOptions) { o.Number = nil },
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {

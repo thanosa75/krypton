@@ -457,6 +457,27 @@ class Rules(unittest.TestCase):
             self.assertEqual(f.read_events(Path(t.name)), ([{"a": 1}], 9))
 
 
+class DiskSpace(unittest.TestCase):
+    def test_only_unused_cache_files_are_deleted_and_only_when_space_is_low(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.dict(os.environ, {"GOCACHE": d}), unittest.mock.patch.object(f, "HOME", Path(d) / "home"):
+            sub, old = Path(d) / "ab", time.time() - f.CACHE_AGE - 60
+            sub.mkdir()
+            (Path(d) / "home").mkdir()
+            unused, program, used, foreign = sub / f"{'a' * 64}-d", sub / f"{'b' * 64}-d", sub / f"{'c' * 64}-a", sub / "notes.txt"
+            program.mkdir()
+            (program / "tool").write_text("x")
+            for p in (unused, used, foreign):
+                p.write_text("x")
+            for p in (unused, program, foreign):
+                os.utime(p, (old, old))
+            with unittest.mock.patch.object(f, "ROOM", 0):
+                self.assertTrue(f.make_room())
+            self.assertTrue(unused.exists(), "enough space: nothing is deleted")
+            with unittest.mock.patch.object(f, "ROOM", 1e30):
+                self.assertFalse(f.make_room())
+            self.assertEqual([p.exists() for p in (unused, program, used, foreign)], [False, False, True, True])
+
+
 class RemoteBranch(unittest.TestCase):
     def delete(self, branch, tip):
         r, calls = f.Runner.__new__(f.Runner), []
@@ -498,7 +519,7 @@ class EndToEnd(unittest.TestCase):
             subprocess.run(["git", *args], cwd=repo, check=True)
         port = str(20000 + os.getpid() % 20000)
         self.env = {**os.environ, "PATH": f"{bin}:{os.environ['PATH']}", "FAKE_WORLD": str(self.w), "FACTORY_REPO": str(repo), "FACTORY_HOME": str(self.w / "home"),
-                    "FACTORY_POLL": "0.2", "FACTORY_LINGER": "4", "FACTORY_PORT": port, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(bin / "herdr"), "CLAUDECODE": "1"}
+                    "FACTORY_POLL": "0.2", "FACTORY_LINGER": "4", "FACTORY_ROOM": "0", "FACTORY_PORT": port, "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_BIN_PATH": str(bin / "herdr"), "CLAUDECODE": "1"}
 
     def tearDown(self):
         self.cli("flow", "stop", "--all")
@@ -583,6 +604,22 @@ class EndToEnd(unittest.TestCase):
         for e in f.read_events(self.w / "home/flows/flow-1/events.jsonl")[0]:
             f.flow_step(s, e)
         return s
+
+    def test_a_full_disk_starts_nothing_until_there_is_room(self):
+        self.env.update(FACTORY_ROOM="1e15", GOCACHE=str(self.w / "gocache"))
+        self.assertEqual(self.cli("flow", "start", "phase-1", "--no-browser").returncode, 0)
+        self.until(lambda: "DISK ALMOST FULL" in ((self.w / "nudges.log").read_text() if (self.w / "nudges.log").exists() else ""))
+        self.until(lambda: self.flow()["rows"])
+        self.assertIn("Less than", self.flow()["note"])
+        self.assertEqual(self.flow()["launches"], {})
+        self.assertEqual(self.cli("start", "KR-001", "--no-browser").returncode, 0)  # a single ticket waits too
+        self.until(lambda: any("Less than" in x["text"] for x in self.state("KR-001")["log"]))
+        self.assertEqual(self.state("KR-001")["agents"], {})
+        self.cli("flow", "stop", "--all")
+        self.assertEqual(self.cli("stop", "KR-001").returncode, 0)  # not part of the flow
+        self.env["FACTORY_ROOM"] = "0"
+        self.assertEqual(self.cli("flow", "start", "--no-browser").returncode, 0)
+        self.until(lambda: self.state("KR-001")["agents"])
 
     def test_a_flow_runs_a_phase_to_its_end(self):
         self.assertIn("KR-001, KR-008", self.cli("flow", "plan", "phase-1").stdout)

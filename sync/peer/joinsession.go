@@ -5,17 +5,19 @@ package peer
 //
 // Inputs: the Group of the inviting device with its Identity, and the Invitation that holds the code (the
 // inviter); the net.Conn and the context of the caller; the JoinOptions of the new device: its Identity, the
-// joining code, the device identifier of the inviter, the name, and the hook Ready. The inviter is the
-// administering device, or a member that adds a further device of its own person (G-56). The answer of the
-// inviter is an Approval, given to JoinRequest.Approve. Outputs: a *JoinRequest on the inviting side once both openings
-// have been exchanged, whose Approve and Reject end the join; the *Group of the new device after its package is
-// stored; or an *Error of error.go with a code. Calls: negotiateWith and joinExporterValue (session.go,
-// proof.go) with joinProfile, the frames of frame.go (encodeFrame, readFrame, limits), the messages of
-// joinmessage.go (openings, commitments, decisions, sealed keys), NewcomerProof and InviterProof of
-// joincode.go, the invitation of invitation.go (Code, Err, Prove, Open, Release, deadline, its clock and
+// joining code, the device identifier of the inviter, the name, the hook Number and the hook Ready. The inviter
+// is the administering device, or a member that adds a further device of its own person (G-56). The answer of
+// the inviter is an Approval, given to JoinRequest.Approve. Outputs: a *JoinRequest on the inviting side once
+// both openings have been exchanged, whose Approve, Reject and NumbersDiffer end the join, and whose Number
+// gives the number to compare; the *Group of the new device after its package is stored; or an *Error of
+// error.go with a code. The hook Number receives the JoinNumber of the join, which both sides compute from the
+// same openings. Calls: negotiateWith and joinExporterValue (session.go, proof.go) with joinProfile, the frames
+// of frame.go (encodeFrame, readFrame, limits), the messages of joinmessage.go (openings, commitments,
+// decisions, sealed keys), NewcomerProof and InviterProof of joincode.go, the number of joinnumber.go
+// (newJoinNumber), the invitation of invitation.go (Code, Err, Prove, Open, Release, deadline, its clock and
 // context), writeObject and listAssembler of listexchange.go, checkInviter and admit of owndevice.go,
-// checkApproval, addNewPerson, completeJoin and storeJoined of joingroup.go, and the Clock of clock.go. Nothing
-// here writes to a log. The code, the keys and the openings are not in any error text or in Format.
+// checkApproval, completeJoin and storeJoined of joingroup.go, and the Clock of clock.go. Nothing here writes
+// to a log. The code, the keys, the openings and the number are not in any error text or in Format.
 //
 // Obligations. The tests in joinsession_test.go name the JS-n they pin in their comment.
 //   JS-1  The join runs only over a connection with ALPN krypton-join and any device certificate. A session
@@ -30,23 +32,32 @@ package peer
 //   JS-4  The inviter calls Join.Open as soon as the newcomer's JOIN_OPEN has arrived, so that the code is used
 //         up then (G-55). A join that ends before that releases the invitation, so that the code works again.
 //   JS-5  A commitment must equal SHA-256 of the label and the exporter and the opening that arrives; a
-//         different one is CODE_COMMITMENT_MISMATCH.
+//         different one is COMMITMENT_MISMATCH.
 //   JS-6  The transport key of an opening must be the key of the certificate of the other device, whose
-//         identifier is the hash of that key; otherwise CODE_IDENTITY_MISMATCH. The inviter's opening has no
+//         identifier is the hash of that key; otherwise IDENTITY_MISMATCH. The inviter's opening has no
 //         device name.
 //   JS-7  AcceptJoin runs checkInviter before a byte is sent: a device that is neither the administrator nor a
 //         member that is listed in the base in force and not removed gets its error, and nothing is sent. A member
-//         approves only with OwnDevice;
-//         an approval without it gets NOT_ADMIN from checkApproval. The approval is checked before JOIN_DECISION 1
-//         is sent. Without a confirmed number, or with a check that fails, no decision is sent and the request
-//         stays open. A second answer is CODE_INVALID_ARGUMENT.
+//         approves only with OwnDevice; an approval without it gets NOT_ADMIN from checkApproval. The approval is
+//         checked before JOIN_DECISION 1 is sent. Without a confirmed number, or with a check that fails, no
+//         decision is sent and the request stays open. A second answer is CODE_INVALID_ARGUMENT.
 //   JS-8  The package is sent as JOIN_PACKAGE frames: the signed objects in the order of addNewPerson or
 //         addOwnDevice, then the sealed key messages of kind 9 last. The sealed keys are opened only with the
 //         joining code and the exporter of this connection. The inviter stores the new device only after
 //         JOIN_READY (G-56).
 //   JS-9  A JOIN_DECISION 2 or 3 of the newcomer ends the request with NUMBERS_DIFFER or JOIN_REJECTED. A
 //         decision of the inviter other than 1 ends the join of the newcomer with NUMBERS_DIFFER, JOIN_REJECTED
-//         or INVITATION_ENDED.
+//         or INVITATION_ENDED. Either person may answer that the numbers differ: the answer sends JOIN_DECISION
+//         2, the invitation is used up (JS-4), and nothing is stored on either side.
+//   JS-15 Both sides have the number once the openings are checked. The inviter's request has it before the
+//         person answers, and Approve needs NumberConfirmed (JG-2). The new device calls its hook
+//         JoinOptions.Number once, in its own goroutine, after both openings are checked. The hook's context
+//         ends when the inviter's decision has come or the join has ended. A nil result is no objection, and
+//         the join waits for the decision. ErrNumbersDiffer, also wrapped, sends JOIN_DECISION 2 and ends the
+//         join with NUMBERS_DIFFER, also after an approval and before JOIN_READY. A context.Canceled after the
+//         decision is ignored, and any other error ends the join as a local error. JOIN_READY and the hook Ready
+//         come after the hook has returned with nil, and the join waits for the hook to return on every ending
+//         path. joinnumber_test.go pins JS-15.
 //   JS-10 A failure of this device (the store, a cancel, the app's close) is a local error: the connection
 //         closes and no REFUSE is sent. A protocol error with a number is sent as REFUSE (P-73).
 //   JS-11 Without an answer the request ends at the later of the end of the invitation and joinTimeAfterProof
@@ -98,8 +109,9 @@ var (
 	errAnswered = errors.New("the join request is answered already")
 	// errRejected is the cause of JOIN_REJECTED when the person at the inviting device rejects the newcomer.
 	errRejected = errors.New("the person at the inviting device rejected the newcomer")
-	// errNumbersDiffer is the cause of NUMBERS_DIFFER.
-	errNumbersDiffer = errors.New("the numbers of the two devices differ")
+	// ErrNumbersDiffer is the cause of NUMBERS_DIFFER. The hook JoinOptions.Number returns it, or wraps it, when
+	// the person at the new device finds that the numbers differ (JS-15).
+	ErrNumbersDiffer = errors.New("the numbers of the two devices differ")
 	// errNewcomerRejected is the cause of JOIN_REJECTED when the newcomer's JOIN_DECISION says so.
 	errNewcomerRejected = errors.New("the person at the new device rejected the join")
 	// errInviterProof is the cause of WRONG_CODE when the inviter's proof is not the one of the code.
@@ -112,26 +124,33 @@ var (
 	errOpeningName = errors.New("the inviter's opening has a device name")
 	// errJoinOutOfOrder is the cause of MESSAGE_OUT_OF_ORDER for a message that the stage does not allow.
 	errJoinOutOfOrder = errors.New("the message is not allowed at this point of the join")
-	// errNoCode, errNoInviter and errUsedIdentity are causes of CodeInvalidArgument for JoinOptions.
+	// errNoCode, errNoInviter, errNoNumber and errUsedIdentity are causes of CodeInvalidArgument for JoinOptions.
 	errNoCode       = errors.New("the options have no joining code")
 	errNoInviter    = errors.New("the options name no inviting device")
+	errNoNumber     = errors.New("the options have no function that shows the number")
 	errUsedIdentity = errors.New("the identity of a new device has key number 0")
 )
 
 // JoinOptions are the settings of a join on the new device. Identity is the identity of the new device, made by
 // Create with key number 0 before the join. Code is the joining code that the person has typed. Inviter is the
 // identifier of the device that shows the code, and the join is refused with WRONG_DEVICE_KEY when another
-// device answers. DeviceName is the name that the new device gets (0 to 100 bytes of UTF-8). Ready is called
-// after the approval and before JOIN_READY is sent (section 12: the app sets the master password there); an
-// error ends the join, and nil means that there is nothing to do.
+// device answers: the administering device, or a member that adds a further device of its own person (G-56).
+// DeviceName is the name that the new device gets (0 to 100 bytes of UTF-8).
 //
-// Inviter must be the device that shows the code: the administering device, or a member that adds a further
-// device of its own person (G-56).
+// Number is required (JS-15). It is called once, in its own goroutine, after both openings are checked, with the
+// number of the join, which the person compares with the number of the inviting device. Its context ends when the
+// inviter's decision has come or the join has ended, and it must return then. A nil result means no objection.
+// ErrNumbersDiffer, also wrapped, sends JOIN_DECISION 2 and ends the join with NUMBERS_DIFFER. Any other error
+// ends the join as a local error. A context.Canceled after the decision is ignored.
+//
+// Ready is called after the approval and before JOIN_READY is sent (section 12: the app sets the master password
+// there); an error ends the join, and nil means that there is nothing to do.
 type JoinOptions struct {
 	Identity   *Identity
 	Code       JoinCode
 	Inviter    DeviceID
 	DeviceName string
+	Number     func(ctx context.Context, n JoinNumber) error
 	Ready      func(context.Context) error
 }
 
@@ -398,6 +417,8 @@ func checkJoinOptions(o JoinOptions) error {
 		return errNoCode
 	case o.Inviter == DeviceID{}:
 		return errNoInviter
+	case o.Number == nil:
+		return errNoNumber
 	}
 	return nil
 }
@@ -429,21 +450,13 @@ func joinGroup(ctx context.Context, conn net.Conn, o JoinOptions, clock Clock, h
 	if j.s.peer != o.Inviter {
 		return nil, j.end(&Error{Code: CodeWrongDeviceKey, Err: errUnexpectedDevice})
 	}
-	inviterOpening, err := j.introduce(o, ownBytes)
+	inviterOpening, number, err := j.introduce(o, ownBytes)
 	if err != nil {
 		return nil, err
 	}
-
-	f, err := j.want(DefaultSettings().CodeLifetime+joinTimeAfterProof, frameJoinDecision)
-	if err != nil {
-		return nil, j.end(err)
-	}
-	d, err := parseJoinDecision(f.payload, false)
-	if err != nil {
-		return nil, j.end(err)
-	}
-	if uint8(d) != joinApproved {
-		return nil, j.end(decisionError(uint8(d)))
+	// JS-15: the person compares the number before the inviter's decision takes effect.
+	if err := j.awaitDecision(ctx, o.Number, number); err != nil {
+		return nil, err
 	}
 
 	// JOIN_READY follows the own keys (section 12): the person sets the master password in Ready.
@@ -484,59 +497,187 @@ func joinGroup(ctx context.Context, conn net.Conn, o JoinOptions, clock Clock, h
 }
 
 // introduce runs the proofs, the commitments and the openings of the newcomer, and returns the checked opening
-// of the inviter. On an error the join has ended, and the error is the final one.
-func (j *joinConn) introduce(o JoinOptions, ownBytes []byte) (*joinOpening, error) {
+// of the inviter and the number of the join (JS-15). On an error the join has ended, and the error is the final one.
+func (j *joinConn) introduce(o JoinOptions, ownBytes []byte) (*joinOpening, JoinNumber, error) {
 	exporter := j.exporter
 	binding := JoinBinding{Exporter: exporter, Newcomer: [joinIdentifierLen]byte(o.Identity.DeviceID()), Inviter: [joinIdentifierLen]byte(o.Inviter)}
 	mac, err := o.Code.NewcomerProof(binding)
 	if err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
 	// JS-2: proof, proof, commitment, commitment, opening, opening.
 	if err := j.send(proofLimit, frameJoinProof, mac); err != nil {
-		return nil, wrongCodeIfLost(j.end(err))
+		return nil, JoinNumber{}, wrongCodeIfLost(j.end(err))
 	}
 	f, err := j.awaitBeforeApproval(frameJoinProof)
 	if err != nil {
-		return nil, wrongCodeIfLost(j.end(err))
+		return nil, JoinNumber{}, wrongCodeIfLost(j.end(err))
 	}
 	inviterMAC, err := o.Code.InviterProof(binding)
 	if err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
 	if !hmac.Equal(f.payload, inviterMAC) {
-		return nil, j.end(&Error{Code: WrongCode, Err: errInviterProof})
+		return nil, JoinNumber{}, j.end(&Error{Code: WrongCode, Err: errInviterProof})
 	}
 	commitOwn := joinCommitment(labelJoinCommitNewcomer, exporter, ownBytes)
 	if err := j.send(proofLimit, frameJoinCommit, commitOwn[:]); err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
 	f, err = j.awaitBeforeApproval(frameJoinCommit)
 	if err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
 	commitInviter := f.payload
 	if err := j.send(proofLimit, frameJoinOpen, ownBytes); err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
 	f, err = j.awaitBeforeApproval(frameJoinOpen)
 	if err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
 	if want := joinCommitment(labelJoinCommitInviter, exporter, f.payload); !hmac.Equal(want[:], commitInviter) {
-		return nil, j.end(&Error{Code: CommitmentMismatch, Err: errCommitment})
+		return nil, JoinNumber{}, j.end(&Error{Code: CommitmentMismatch, Err: errCommitment})
 	}
 	inviterOpening, err := parseJoinOpening(f.payload)
 	if err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
 	if inviterOpening.name != "" {
-		return nil, j.end(&Error{Code: CodeMalformedMessage, Err: errOpeningName})
+		return nil, JoinNumber{}, j.end(&Error{Code: CodeMalformedMessage, Err: errOpeningName})
 	}
 	if err := checkOpeningKey(inviterOpening, j.s.peer); err != nil {
-		return nil, j.end(err)
+		return nil, JoinNumber{}, j.end(err)
 	}
-	return inviterOpening, nil
+	// JS-15: the number is made from the two openings in the order of the newcomer, then the inviter.
+	return inviterOpening, newJoinNumber(ownBytes, f.payload), nil
+}
+
+// awaitDecision runs the hook show with the number n in its own goroutine, and waits for the JOIN_DECISION of the
+// inviter (JS-15). It returns nil when the decision is 1 and the hook has not objected, and otherwise the final
+// error of the join, which has ended. One time limit covers the whole wait: a nil result of the hook does not
+// restart it. The hook's context ends when the decision has come or the join has ended, and the hook is waited for
+// on every ending path, after the join has ended and its context is cancelled.
+func (j *joinConn) awaitDecision(ctx context.Context, show func(context.Context, JoinNumber) error, n JoinNumber) error {
+	hctx, cancel := context.WithCancel(ctx)
+	answer := make(chan error, 1)
+	done := make(chan struct{}) // closed once the hook has returned
+	go func() {
+		answer <- show(hctx, n)
+		close(done)
+	}()
+	limit, stop := timeLimit(j.clock, DefaultSettings().CodeLifetime+joinTimeAfterProof)
+	defer stop()
+
+	var pending <-chan error = answer // nil once the answer has been read
+	var final error                   // the error that ends the join before the decision
+	refuse := false                   // the number differs: JOIN_DECISION 2 is sent before the join ends
+	approved := false
+	for !approved && final == nil {
+		select {
+		case err := <-pending:
+			pending = nil
+			refuse, final = numberAnswer(err, false)
+		case res := <-j.frames:
+			d, err := j.decision(res)
+			switch {
+			case err != nil:
+				final = err
+			case d != joinApproved:
+				final = decisionError(d)
+			default:
+				approved = true
+			}
+		case <-j.s.ctx.Done():
+			final = &Error{Code: CodeCanceled, Err: j.s.ctx.Err()}
+		case <-limit:
+			final = &Error{Code: CodeTimedOut, Err: errJoinLimit}
+		}
+	}
+	if !approved {
+		var err error
+		if refuse {
+			err = j.refuseNumbers()
+		} else {
+			err = j.end(final)
+		}
+		cancel()
+		if pending != nil {
+			// The join has ended, so the answer of the hook changes nothing; the wait is for the hook to return.
+			<-done
+		}
+		return err
+	}
+	// The decision has come: the hook's context ends, and a hook that has not returned is waited for.
+	cancel()
+	if pending == nil {
+		return nil
+	}
+	refuse, final = numberAnswer(<-pending, true)
+	switch {
+	case final == nil:
+		return nil
+	case refuse:
+		return j.refuseNumbers()
+	default:
+		return j.end(final)
+	}
+}
+
+// decision reads one frame of the inviter, which must be a JOIN_DECISION, and returns its value.
+func (j *joinConn) decision(res readResult) (uint8, error) {
+	f, err := j.incoming(res)
+	if err != nil {
+		return 0, err
+	}
+	if err := expectKind(f, frameJoinDecision); err != nil {
+		return 0, err
+	}
+	d, err := parseJoinDecision(f.payload, false)
+	if err != nil {
+		return 0, err
+	}
+	return uint8(d), nil
+}
+
+// numberAnswer reads the result of the hook JoinOptions.Number (JS-15). It reports refuse for ErrNumbersDiffer,
+// which sends JOIN_DECISION 2 before the join ends. A context.Canceled after the approval is ignored. Any other
+// error ends the join as a local error. A nil error gives no final error.
+func numberAnswer(err error, approved bool) (bool, error) {
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, ErrNumbersDiffer):
+		return true, &Error{Code: NumbersDiffer, Err: ErrNumbersDiffer}
+	case approved && errors.Is(err, context.Canceled):
+		return false, nil
+	default:
+		return false, fmt.Errorf("number: %w", err)
+	}
+}
+
+// refuseNumbers sends JOIN_DECISION 2 after the numbers have differed, and reads what the inviter sends until it
+// closes, or closeLimit has passed, so that the decision is not cut short (JS-9). It ends the join with
+// NUMBERS_DIFFER. A failed send changes nothing: the reason is the same.
+func (j *joinConn) refuseNumbers() error {
+	if err := j.send(proofLimit, frameJoinDecision, []byte{joinNumbersDiffer}); err == nil {
+		limit, stop := timeLimit(j.clock, closeLimit)
+		defer stop()
+	drain:
+		for {
+			select {
+			case res := <-j.frames:
+				if res.err != nil {
+					break drain
+				}
+			case <-j.s.ctx.Done():
+				break drain
+			case <-limit:
+				break drain
+			}
+		}
+	}
+	return j.end(&Error{Code: NumbersDiffer, Err: ErrNumbersDiffer})
 }
 
 // awaitBeforeApproval is want for the newcomer before the approval, where the inviter may also end the join
@@ -565,7 +706,7 @@ func (j *joinConn) awaitBeforeApproval(kind frameType) (frame, error) {
 func decisionError(d uint8) error {
 	switch d {
 	case joinNumbersDiffer:
-		return &Error{Code: NumbersDiffer, Err: errNumbersDiffer}
+		return &Error{Code: NumbersDiffer, Err: ErrNumbersDiffer}
 	case joinRejected:
 		return &Error{Code: JoinRejected, Err: errRejected}
 	default:
@@ -599,6 +740,7 @@ type JoinRequest struct {
 	device  DeviceID
 	name    string
 	opening *joinOpening
+	number  JoinNumber
 	answers chan *joinAnswer
 
 	// The fields below belong to the loop. Err reads err under mu, and ended reads answered after done is closed.
@@ -624,10 +766,10 @@ const (
 	stageDone                     // the package is sent; JOIN_DONE is awaited
 )
 
-// joinAnswer is one answer of the person, with the channel of its result.
+// joinAnswer is one answer of the person, with the channel of its result. The decision is JOIN_DECISION 1, 2 or 3.
 type joinAnswer struct {
 	ctx      context.Context
-	reject   bool
+	decision uint8
 	approval Approval
 	reply    chan error
 }
@@ -733,6 +875,8 @@ func acceptJoin(ctx context.Context, conn net.Conn, g *Group, inv *Invitation, h
 	if err := checkOpeningKey(newOp, j.s.peer); err != nil {
 		return nil, j.end(err)
 	}
+	// JS-15: both openings are known, so the number is made before the own opening is sent.
+	number := newJoinNumber(f.payload, ownBytes)
 	if err := j.send(proofLimit, frameJoinOpen, ownBytes); err != nil {
 		return nil, j.end(err)
 	}
@@ -745,7 +889,7 @@ func acceptJoin(ctx context.Context, conn net.Conn, g *Group, inv *Invitation, h
 	limit, stopLimit := timeLimit(inv.clock, join.deadline().Sub(inv.clock.Now()))
 	r := &JoinRequest{
 		g: g, inv: inv, join: join, j: j, ctx: ctx, code: code, device: j.s.peer, name: newOp.name, opening: newOp,
-		limit: limit, stopLimit: stopLimit, answers: make(chan *joinAnswer), done: make(chan struct{}),
+		number: number, limit: limit, stopLimit: stopLimit, answers: make(chan *joinAnswer), done: make(chan struct{}),
 	}
 	go r.run()
 	return r, nil
@@ -804,12 +948,25 @@ func (r *JoinRequest) LogValue() slog.Value {
 // sent, and the JOIN_DONE of the new device completes the join (JS-8). The result is nil when it completes.
 // The end of ctx ends the join. After the device is stored, every failure is JOIN_NOT_COMPLETED (JS-12).
 func (r *JoinRequest) Approve(ctx context.Context, a Approval) error {
-	return r.ask(&joinAnswer{ctx: ctx, approval: a})
+	return r.ask(&joinAnswer{ctx: ctx, decision: joinApproved, approval: a})
 }
 
 // Reject ends the request with JOIN_DECISION 3. The new device learns JOIN_REJECTED, and Err gives it too.
 func (r *JoinRequest) Reject(ctx context.Context) error {
-	return r.ask(&joinAnswer{ctx: ctx, reject: true})
+	return r.ask(&joinAnswer{ctx: ctx, decision: joinRejected})
+}
+
+// Number returns the number of the join, which the person compares with the number of the new device (JS-15).
+// Its digits are given by Digits only, and Format and LogValue show no digit.
+func (r *JoinRequest) Number() JoinNumber {
+	return r.number
+}
+
+// NumbersDiffer ends the request because the person found that the numbers differ. It sends JOIN_DECISION 2, so
+// the new device learns NUMBERS_DIFFER. The invitation is used up, and nothing is stored on either side (JS-9).
+// The result is nil when the decision has been sent; Err gives NUMBERS_DIFFER.
+func (r *JoinRequest) NumbersDiffer(ctx context.Context) error {
+	return r.ask(&joinAnswer{ctx: ctx, decision: joinNumbersDiffer})
 }
 
 // ask hands an answer to the loop and waits for its result.
@@ -934,24 +1091,20 @@ func (r *JoinRequest) answer(a *joinAnswer) (bool, error) {
 		a.reply <- &Error{Code: CodeCanceled, Err: err}
 		return false, nil
 	}
-	if !a.reject {
+	if a.decision == joinApproved {
 		if err := r.g.checkApproval(a.ctx, r.device, a.approval); err != nil {
 			a.reply <- err
 			return false, nil
 		}
 	}
 	r.answered = true
-	decision := joinApproved
-	if a.reject {
-		decision = joinRejected
-	}
-	if err := r.j.send(proofLimit, frameJoinDecision, []byte{decision}); err != nil {
+	if err := r.j.send(proofLimit, frameJoinDecision, []byte{a.decision}); err != nil {
 		final := r.fail(err)
 		a.reply <- final
 		return true, final
 	}
-	if a.reject {
-		final := r.fail(&Error{Code: JoinRejected, Err: errRejected})
+	if a.decision != joinApproved {
+		final := r.fail(decisionError(a.decision))
 		a.reply <- nil
 		return true, final
 	}
@@ -970,7 +1123,7 @@ func (r *JoinRequest) frame(f frame) (bool, error) {
 			return true, r.fail(err)
 		}
 		if uint8(d) == joinNumbersDiffer {
-			return true, r.fail(&Error{Code: NumbersDiffer, Err: errNumbersDiffer})
+			return true, r.fail(&Error{Code: NumbersDiffer, Err: ErrNumbersDiffer})
 		}
 		return true, r.fail(&Error{Code: JoinRejected, Err: errNewcomerRejected})
 	}

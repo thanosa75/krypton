@@ -39,6 +39,8 @@ HOME = Path(os.environ.get("FACTORY_HOME") or Path.home() / ".local/state/dark-f
 POLL = float(os.environ.get("FACTORY_POLL", "15"))  # seconds between looks at GitHub
 LINGER = float(os.environ.get("FACTORY_LINGER", "900"))  # seconds the page stays up after the end
 FIRST_PORT = int(os.environ.get("FACTORY_PORT", "8741"))
+ROOM = float(os.environ.get("FACTORY_ROOM", "15")) * 1e9  # free bytes on the disk that agents, checks and pushes need to start
+CACHE_AGE = 2 * 60 * 60  # Go renews the time of a cache file in use only once an hour, so younger files may belong to a running build
 
 BASE = "develop"
 MAX_TICKETS = 5  # at work at once; a ticket that waits for a decision gives its place away
@@ -657,6 +659,36 @@ def latest_run(ticket):
     return next((r for r in reversed(all_runs()) if re.fullmatch(rf"{ticket}(-r\d+)?", r)), None)
 
 
+# ---------------------------------------------------------------- disk space
+
+def trim_go_cache():
+    """Deletes what no build has used for CACHE_AGE. Go itself waits 5 days, in which the repeated tests of the gate fill a disk."""
+    try:
+        root = Path(sh("go", "env", "GOCACHE").stdout.strip() or "/dev/null")
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return
+    for path in root.glob("[0-9a-f][0-9a-f]/*"):
+        if not re.fullmatch(r"[0-9a-f]{64}-[ad]", path.name):
+            continue
+        with contextlib.suppress(OSError):  # another process may delete it at the same time
+            if time.time() - path.lstat().st_mtime > CACHE_AGE:
+                shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+
+
+def make_room():
+    """Whether the disk has room for new work. Trims Go's build cache first when it has not."""
+    low = lambda: shutil.disk_usage(HOME).free < ROOM
+    if low():
+        with try_lock(HOME / "room.lock", wait=True):
+            if low():
+                trim_go_cache()
+    return not low()
+
+
+def no_room():
+    return f"Less than {ROOM / 1e9:.0f} GB is free on the disk of {HOME}, also after trimming Go's build cache. No new work starts until there is more"
+
+
 # ---------------------------------------------------------------- the runner of one ticket
 
 class Journal:
@@ -764,6 +796,17 @@ class Runner(Journal):
     def head(self):
         return self.git("rev-parse", "HEAD").stdout.strip()
 
+    def room(self):
+        """Waits until the disk has room, because a full disk cuts off files that are being written."""
+        said = False
+        while not make_room():
+            if not said:
+                said = True
+                self.emit("status", text=no_room())
+                if not self.config.get("flow"):  # a flow nudges once for all its tickets
+                    self.nudge(f"DISK ALMOST FULL: {no_room()} | It goes on by itself")
+            time.sleep(min(POLL, 15))
+
     # ---- agents
 
     def agent(self, role, lane, label, prompt, task=None):
@@ -836,6 +879,7 @@ class Runner(Journal):
         """agent(), tried a second time when the process itself failed, and as often as needed around a usage limit."""
         failed, since = 0, time.time()
         while True:
+            self.room()
             try:
                 return self.agent(*args, **kw)
             except Limited as e:
@@ -1000,6 +1044,7 @@ class Runner(Journal):
 
     def long(self, name, *cmd):
         """Runs a command that stop() must be able to end with everything it started. Returns whether it passed, and the end of its output."""
+        self.room()
         log = self.dir / f"{name}.log"
         with open(log, "w") as f:
             p = subprocess.Popen(cmd, cwd=self.tree, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -1446,6 +1491,7 @@ class Flow(Journal):
         self.looked, self.steps = None, {}  # for the page only: when GitHub was read, and the progress of each ticket
         self.name, self.stories, self.github, self.scope = name, {}, None, []
         self.next_look, self.seen, self.cache = 0, set(), {}
+        self.full = False
 
     def snapshot(self):
         with self.lock:
@@ -1470,7 +1516,7 @@ class Flow(Journal):
             return
         with self.lock:
             self.stories, self.github, self.scope, self.looked = stories, g, scope, time.time()
-        if self.state["note"]:
+        if self.state["note"] and not self.full:
             self.emit("note", text="")
         self.next_look = time.time() + POLL * 20
 
@@ -1521,6 +1567,14 @@ class Flow(Journal):
                 row.update(state="failed", why=f"did not keep running after {MAX_LAUNCHES} launches; see {HOME / 'runs' / t}")
         count = lambda state: sum(x["state"] == state for x in runs.values())
         free = MAX_TICKETS - count("running")
+        full = not make_room()
+        if full != self.full:
+            self.full = full
+            self.emit("note", text=no_room() if full else "")
+            if full:
+                self.nudge(f"DISK ALMOST FULL: {no_room()} | It goes on by itself | Page: {self.state['url']}")
+        if full:
+            free = 0
         if count("decision") < MAX_WAITING:
             queue = [t for t in self.scope if rows[t]["state"] == "crashed"] + by_weight([t for t in self.scope if rows[t]["state"] == "ready"], self.stories)
             for t in queue[:max(free, 0)]:
