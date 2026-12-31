@@ -15,6 +15,7 @@ import (
 	"log"
 	"log/slog"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -294,13 +295,23 @@ func TestJoinNumberHookErrors(t *testing.T) {
 			defer rig.cancel()
 			before := groupSnapshot(rig.c.store)
 			s := rig.setup()
+			release := make(chan struct{})
 			s.opts.Number = func(ctx context.Context, _ JoinNumber) error {
 				<-ctx.Done()
+				<-release
 				return ctx.Err()
 			}
 			nc, ac := rig.run(s)
 			r := awaitRequest(t, ac)
 			check(t, r.Reject(rig.ctx))
+			// JS-15: JoinGroup waits for the hook to return, so it has not returned while the hook is blocked.
+			synctest.Wait()
+			select {
+			case o := <-nc:
+				t.Fatalf("JoinGroup returned before the hook did: %v", o.err)
+			default:
+			}
+			close(release)
 			checkCode(t, within(t, nc, networkLimit).err, JoinRejected)
 			checkCode(t, requireEnded(t, r), JoinRejected)
 			requireUnchanged(t, rig.c.store, before)
@@ -427,57 +438,71 @@ func TestJoinInterceptor(t *testing.T) {
 	})
 }
 
-// JN-1: an attacker that commits before it sees the other openings cannot pick them so that the two numbers match.
-// The openings come from the vectors, with nonces from a fixed ChaCha8 stream, so every run is the same. In each
-// round the newcomer's side computes f(N, A') and the inviter's side f(N', A). More than one match in 10 000 rounds
-// fails the test; the chance of one match is about 1 in a million per round.
+// JN-1, JS-15: an attacker that knows the code takes both ends of a join with its own keys. It fixes and commits to
+// both of its openings before it is given an honest opening of the round, so it cannot choose them after seeing the
+// honest ones (G-52). The honest openings come from the vectors. All nonces come from a fixed ChaCha8 stream, so
+// every run is the same. In each round the new device computes f(N, A') and the real inviter computes f(N', A).
+// More than one match in 10 000 rounds fails the test; the chance of one match is about 1 in a million per round.
 func TestJoinInterceptionsRarelyMatch(t *testing.T) {
 	t.Parallel()
 	vectors := joinTestReadVectors(t, false)
-	baseNewcomer := joinMessageOpening(t, vectors, vectors["join-opening-newcomer"])
-	baseInviter := joinMessageOpening(t, vectors, vectors["join-opening-inviter"])
+	honestNewcomer := joinMessageOpening(t, vectors, vectors["join-opening-newcomer"])
+	honestInviter := joinMessageOpening(t, vectors, vectors["join-opening-inviter"])
+	attacker, _ := freshNewcomer(t, 0x39)
+	asInviter, err := parseJoinOpening(openingBytes(t, attacker, ""))
+	check(t, err)
+	asNewcomer, err := parseJoinOpening(openingBytes(t, attacker, "Mallory"))
+	check(t, err)
 	stream := mrand.NewChaCha8([32]byte{'k', 'r', 'y', 'p', 't', 'o', 'n', '-', 'j', 'o', 'i', 'n'}) //nolint:gosec // a fixed seed on purpose, so that the rounds repeat
-	nonce := func() [32]byte {
-		var b [32]byte
-		_, _ = stream.Read(b[:])
-		return b
-	}
 	exporter := [joinIdentifierLen]byte{0x42}
 	with := func(o joinOpening, n [32]byte) []byte {
 		o.nonce = n
 		b, err := o.encode()
 		if err != nil {
-			t.Fatalf("encode: %v", err)
+			t.Error("encode:", err)
 		}
 		return b
 	}
 	const rounds = 10_000
-	matches := 0
-	for i := range rounds {
-		n := with(baseNewcomer, nonce())
-		a := with(baseInviter, nonce())
-		// The attacker commits to its inviter's opening before the newcomer's opening is known to it.
-		ap := with(baseInviter, nonce())
-		commit := joinCommitment(labelJoinCommitInviter, exporter, ap)
-		np := with(baseNewcomer, nonce())
-
-		var seenByNew, seenByAdmin string
-		if i%2 == 0 {
-			seenByNew = newJoinNumber(n, ap).Digits()
-			seenByAdmin = newJoinNumber(np, a).Digits()
-		} else {
-			seenByAdmin = newJoinNumber(np, a).Digits()
-			seenByNew = newJoinNumber(n, ap).Digits()
-		}
-		if got := joinCommitment(labelJoinCommitInviter, exporter, ap); !hmac.Equal(got[:], commit[:]) {
-			t.Fatal("the opened opening differs from the commitment")
-		}
-		if seenByNew == seenByAdmin {
-			matches++
-		}
+	// The nonces are drawn in a fixed order, four per round: the attacker's two openings, then the two honest ones.
+	nonces := make([][32]byte, 4*rounds)
+	for i := range nonces {
+		_, _ = stream.Read(nonces[i][:])
 	}
-	if matches > 1 {
-		t.Fatalf("%d of %d interceptions gave both sides the same number", matches, rounds)
+	// The rounds are independent, so the workers share them. Hashing the 6 KB openings is most of the cost.
+	workers := runtime.GOMAXPROCS(0)
+	var matches atomic.Int64
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for r := w; r < rounds; r += workers {
+				k := nonces[4*r : 4*r+4]
+				// The attacker fixes both of its openings and commits to each one before any honest opening.
+				ap := with(*asInviter, k[0])  // shown to the new device as the inviter
+				np := with(*asNewcomer, k[1]) // shown to the real inviter as the newcomer
+				commitAP := joinCommitment(labelJoinCommitInviter, exporter, ap)
+				commitNP := joinCommitment(labelJoinCommitNewcomer, exporter, np)
+				// Only now come the honest openings of the round.
+				n := with(honestNewcomer, k[2])
+				a := with(honestInviter, k[3])
+				// The attacker opens. Each honest side checks what it received against the commitment it holds.
+				openedAP := joinCommitment(labelJoinCommitInviter, exporter, ap)
+				openedNP := joinCommitment(labelJoinCommitNewcomer, exporter, np)
+				if !hmac.Equal(openedAP[:], commitAP[:]) || !hmac.Equal(openedNP[:], commitNP[:]) {
+					t.Error("an opened opening differs from its commitment")
+					return
+				}
+				seenByNew := newJoinNumber(n, ap).Digits()
+				seenByAdmin := newJoinNumber(np, a).Digits()
+				if seenByNew == seenByAdmin {
+					matches.Add(1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if m := matches.Load(); m > 1 {
+		t.Fatalf("%d of %d interceptions gave both sides the same number", m, rounds)
 	}
 }
 
@@ -513,7 +538,7 @@ func TestJoinNumberNotShown(t *testing.T) {
 		completed := r.Number()
 		slog.Info("join completed", "options", s.opts, "request", r, "number", completed, "err", r.Err())
 
-		// A join that ends with NUMBERS_DIFFER on the inviting side.
+		// A join that ends with NUMBERS_DIFFER, answered by the new device.
 		rig2 := newJoinRig(t)
 		defer rig2.cancel()
 		s2 := rig2.setup()
@@ -522,15 +547,17 @@ func TestJoinNumberNotShown(t *testing.T) {
 		r2 := awaitRequest(t, ac)
 		differed := r2.Number()
 		newErr := within(t, nc, networkLimit).err
-		slog.Error("join ended", "newcomer", newErr, "options", s2.opts, "request", r2, "number", differed, "err", newErr)
 		checkCode(t, newErr, NumbersDiffer)
 		checkCode(t, requireEnded(t, r2), NumbersDiffer)
+		inviterErr := r2.Err()
+		slog.Error("join ended", "newcomer", newErr, "inviter", inviterErr, "options", s2.opts, "request", r2, "number", differed)
 
 		out := buf.String()
 		if out == "" {
 			t.Fatal("nothing was logged")
 		}
-		texts := []string{out, newErr.Error(), r2.Err().Error()}
+		texts := []string{out, newErr.Error(), inviterErr.Error()}
+		holderVerbs := []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"}
 		for _, n := range []JoinNumber{completed, differed} {
 			digits := n.Digits()
 			if len(digits) != joinNumberDigits {
@@ -541,13 +568,26 @@ func TestJoinNumberNotShown(t *testing.T) {
 					t.Fatalf("the digits %q are in %q", digits, text)
 				}
 			}
-			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+			for _, verb := range holderVerbs {
 				if got := fmt.Sprintf(verb, n); got != joinNumberHidden {
 					t.Fatalf("%s gives %q", verb, got)
 				}
 			}
 			if got := n.LogValue().String(); got != joinNumberHidden {
 				t.Fatalf("LogValue gives %q", got)
+			}
+			// A struct that holds the number in an unexported field: fmt does not call Format there, so the func
+			// field must keep the digits out. The digits are checked as text, as hex and as a list of bytes.
+			holder := struct{ n JoinNumber }{n}
+			raw := []byte(digits)
+			secrets := []string{digits, fmt.Sprintf("%x", raw), fmt.Sprintf("%d", raw)}
+			for _, verb := range holderVerbs {
+				got := fmt.Sprintf(verb, holder)
+				for _, secret := range secrets {
+					if strings.Contains(got, secret) {
+						t.Fatalf("a holder with %s shows %q in %q", verb, secret, got)
+					}
+				}
 			}
 		}
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {

@@ -39,17 +39,20 @@ const (
 
 // JoinNumber is the number that both devices of a join show for the two people to compare (JS-15). It has no
 // digits until it is made by newJoinNumber. Only Digits gives them.
+//
+// The digits sit behind a func, not in an array or behind a pointer to one. fmt prints a func field of another
+// struct only as an address, under every verb. A pointer to an array is printed with its bytes by %s and %q, so
+// a struct that held the number in an unexported field would show the digits (JN-2).
 type JoinNumber struct {
-	digits *[joinNumberDigits]byte
+	digits func() string
 }
 
 // newJoinNumber computes the number of a join from the newcomer's opening and the inviter's opening (JN-1).
 func newJoinNumber(newcomerOpening, inviterOpening []byte) JoinNumber {
 	sum := sha256.Sum256(info(labelJoinNumber, slices.Concat(newcomerOpening, inviterOpening)))
 	value := binary.BigEndian.Uint64(sum[:8]) % joinNumberModulus
-	var d [joinNumberDigits]byte
-	copy(d[:], fmt.Sprintf("%06d", value))
-	return JoinNumber{digits: &d}
+	text := fmt.Sprintf("%0*d", joinNumberDigits, value)
+	return JoinNumber{digits: func() string { return text }}
 }
 
 // Digits returns the six digits of the number, or the empty string for the zero JoinNumber. The person compares
@@ -58,7 +61,7 @@ func (n JoinNumber) Digits() string {
 	if n.digits == nil {
 		return ""
 	}
-	return string(n.digits[:])
+	return n.digits()
 }
 
 // Format writes a fixed text for every verb, so that no verb shows the digits (JN-2).
