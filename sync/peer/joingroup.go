@@ -75,7 +75,7 @@ type VaultGrant struct {
 
 // Approval is the admin's decision about a new device: the name of the new person, the vaults and roles
 // that the person gets, and NumberConfirmed, which states that the person confirmed that both devices show
-// the same number (G-53). The number itself is shown by KR-036.
+// the same number (G-53). The number is JoinRequest.Number on this side and JoinOptions.Number on the new device.
 type Approval struct {
 	NumberConfirmed bool
 	PersonName      string
