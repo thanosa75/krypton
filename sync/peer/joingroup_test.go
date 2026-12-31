@@ -163,7 +163,7 @@ func TestJ1OnlyAdminChanges(t *testing.T) {
 	ctx := t.Context()
 	c := newJoinCase(t)
 	pkg := c.approve(t, c.opening, okApproval())
-	member, conf := c.joinedGroup(t, pkg)
+	member, _ := c.joinedGroup(t, pkg)
 	before := groupSnapshot(c.store)
 	puts, replaces := c.store.puts, c.store.replaces
 
@@ -172,7 +172,6 @@ func TestJ1OnlyAdminChanges(t *testing.T) {
 	// An invalid approval still gets NotAdmin, because the admin check comes before the approval.
 	_, err = member.addNewPerson(ctx, c.opening, Approval{})
 	checkCode(t, err, NotAdmin)
-	checkCode(t, member.completeJoin(ctx, c.adminID, conf), NotAdmin)
 	checkCode(t, member.RemoveNotCompleted(ctx, c.newcomer.DeviceID()), NotAdmin)
 	if got := member.NotCompleted(); got != nil {
 		t.Errorf("NotCompleted of a device that is not the admin = %v, want nil", got)
@@ -449,7 +448,7 @@ func TestJ10StoreJoinedChecksThePackage(t *testing.T) {
 	tests := []badJoin{
 		{name: "link of another group", seed: 0x31, change: func(_ *testing.T, p *joinPackage, _ *Identity) {
 			p.objects[0].Bytes = foreignLink
-		}, code: NotAdmin},
+		}, code: WrongGroup},
 		{name: "inviter is not the admin", seed: 0x31, inviter: true, code: NotAdmin},
 		{name: "no base after the link", seed: 0x31, change: func(_ *testing.T, p *joinPackage, _ *Identity) {
 			p.objects = p.objects[:1]

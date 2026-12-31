@@ -3,9 +3,10 @@ package peer
 // Joining a group: the admin lets a new device in, and the new device stores the group.
 //
 // Inputs: on the admin, the Group with its store, the join opening of the new device (joinOpening, from
-// parseJoinOpening) and the Approval of the admin; on the new device, the Identity with its store, the
-// DeviceID and the joinOpening of the admin (the inviter, whose keys the join commitment binds), and the
-// joinPackage that the admin sent; on the admin again, the DeviceID and the signed confirmation of a
+// parseJoinOpening) and the Approval of the admin; on a member, the same with an Approval that sets
+// OwnDevice (owndevice.go); on the new device, the Identity with its store, the DeviceID and the joinOpening
+// of the inviter (the admin or the member that added the device, whose keys the join commitment binds), and
+// the joinPackage that the inviter sent; on the inviter again, the DeviceID and the signed confirmation of a
 // device that has completed. The removal of a device that has not completed takes the DeviceID of that
 // device. Outputs: a joinPackage (the signed link, base and changes, and the signed key messages), the
 // Group of the new device with the signed confirmation of its base, the list of devices that have not
@@ -14,44 +15,53 @@ package peer
 // of listexchange.go), sealKeyMessage, checkKeyMessage, openKeyMessage and parseKeyMessage (keymessage.go),
 // the identity (receivingSeed, signingKey, PublicKey, newIdentity), readItem, readItemMax, putItems,
 // replaceItems and encodeChanges (store.go, grouplist.go), signObject, parseObject, parseCreateLink,
-// parseLink and openObject (object.go, decode.go), and the standard library: bytes, context, crypto/mldsa,
+// parseLink and openObject (object.go, decode.go), checkInviter, checkInviterLocked and isAdmin (owndevice.go),
+// and the standard library: bytes, context, crypto/mldsa,
 // crypto/rand, crypto/sha256, errors and slices. Nothing here writes to a log. Every secret that a function
 // reads is overwritten before it returns.
 //
-// Obligations, each pinned by a test in joingroup_test.go (named in the test text):
-//   JG-1  Only the admin of the link adds a person, completes a join or removes a device that has not
-//         completed. The check comes first, and nothing is read or written before it (NotAdmin).
-//   JG-2  A new person is added only when the approval says NumberConfirmed (CodeInvalidArgument).
+// Obligations, each pinned by a test in joingroup_test.go, or for OD-n in owndevice_test.go (named in the test text):
+//   JG-1  Only the admin of the link adds a person and removes a device that has not completed. A member
+//         adds a further device of its own person only through an Approval with OwnDevice (owndevice.go), and
+//         completes that device's join (checkInviter). The check comes first, and nothing is read or written
+//         before it (NotAdmin).
+//   JG-2  A new person is added only when the approval says NumberConfirmed (CodeInvalidArgument). An approval
+//         with OwnDevice adds no person and grants no vault; a name or a grant with it is refused (CodeInvalidArgument).
 //   JG-3  An approval names a new person with a name of 1 to 200 bytes of UTF-8, gives each vault of the
 //         base in force at most once and only as reader or editor, and names a device that is neither
-//         listed nor removed. A group at its limit of devices, people or vault access is refused (LimitExceeded).
-//         The group key, the session part, the group signing seed and the key of each granted vault must be
-//         readable (CodeLocked while the group is locked, CodeKeyMissing for an absent key). checkApproval
-//         does these checks and writes and sends nothing.
+//         listed nor removed. A group at its limit of devices (and, for a new person, of people or vault access)
+//         is refused (LimitExceeded). An approval with OwnDevice takes the key of each vault that the person
+//         of the approving device has in the base. The group key, the session part, the group signing seed (only
+//         for the admin) and the key of each vault named by the approval must be readable (CodeLocked while the
+//         group is locked, CodeKeyMissing for an absent key). checkApproval does these checks and writes and
+//         sends nothing.
 //   JG-4  The new base has the next version and the new person and device; every other entry of the list
 //         in force is kept, and every addition valid in the list in force is taken in. It is signed with the
 //         group signing key and must be the base in force after the merge.
-//   JG-5  Each key message is sealed to the receiving key of the new device for its kind and signed by the
-//         admin with the group signing key. The session part goes with receiving key 1, the group key and each
-//         granted vault key with receiving key 2. A vault key is sent only for a vault the person may use,
-//         and it carries the key number of that vault in the base, which may differ from the group key number.
+//   JG-5  Each key message is sealed to the receiving key of the new device for its kind and signed with the key
+//         that its signer kind names: the admin signs with the group signing key (signer kind 1), and a member
+//         that adds a device signs with its record-signing key (signer kind 2, G-31). The session part goes with
+//         receiving key 1, the group key and each vault key with receiving key 2. A vault key is sent only for a
+//         vault the person may use, and it carries the key number of that vault in the base, which may differ from
+//         the group key number.
 //   JG-6  The base, the changes and the key messages are written in one Replace (commit, L-5). A failed
 //         write leaves the list in memory as it was.
 //   JG-7  The key messages that the admin keeps are those of devices that have not completed the join, as
 //         plain signed messages of keyMessageSigned bytes, sorted by recipient in one public item with a
 //         format byte. A message of a device that has completed, or was removed, is dropped.
 //   JG-8  LoadGroup takes a device that holds no group signing seed only when the device is listed in the
-//         base in force (group.go). This is what lets a joined device load its group, open or locked.
+//         member list in force (group.go). This is what lets a joined device load its group, open or locked.
 //   JG-9  LoadGroup takes an absent group signing seed only on a device that is not the admin (group.go).
 //   JG-10 storeJoined checks the package before anything is written: the create link and its group, the
-//         admin and the inviter keys (IdentityMismatch), the objects and the base, the identity keys of this
-//         device, each key message (recipient, key number, opening, session part, key check, vault keys with
+//         inviter keys (IdentityMismatch), the objects and the base, the identity keys of this device, the
+//         inviter itself (joinSigner: the admin, or a member that added this device in the package, NotAdmin),
+//         each key message (signer, recipient, key number, opening, session part, key check, vault keys with
 //         the key number of their vault and the access of the person), and the own confirmation, which is made
 //         as ownConfirmation makes it. Each failure is an error and nothing is written.
 //   JG-11 storeJoined writes all new items in one Put, so that a failed Put leaves none of them.
-//   JG-12 completeJoin takes a confirmation only from a device that is listed and signed with that device's
-//         transport key (verifyConfirmation). It merges the confirmation (mergeLocked) and writes it with the
-//         pruned key messages in one commit (commit).
+//   JG-12 completeJoin is called by the admin or by a member (checkInviter). It takes a confirmation only from a
+//         device that is listed and signed with that device's transport key (verifyConfirmation). It merges the
+//         confirmation (mergeLocked) and writes it with the pruned key messages in one commit (commit).
 //   JG-13 NotCompleted lists the devices, other than the admin, whose ConfirmedVersion is 0, that is, which have
 //         no confirmation under the current link (M-14). A confirmation of an older base keeps the device complete.
 //   JG-14 RemoveNotCompleted removes only a device that NotCompleted lists. The removed device is then refused by
@@ -73,13 +83,16 @@ type VaultGrant struct {
 	Role  Role
 }
 
-// Approval is the admin's decision about a new device: the name of the new person, the vaults and roles
-// that the person gets, and NumberConfirmed, which states that the person confirmed that both devices show
-// the same number (G-53). The number itself is shown by KR-036.
+// Approval is the decision about a new device: the name of the new person, the vaults and roles that the
+// person gets, and NumberConfirmed, which states that the person confirmed that both devices show the same
+// number (G-53). The number itself is shown by KR-036. OwnDevice makes the device a further device of the
+// person of the approving device (KR-037): it names no person and grants no vault, so PersonName must be
+// empty and Vaults must be empty. A member may only approve with OwnDevice.
 type Approval struct {
 	NumberConfirmed bool
 	PersonName      string
 	Vaults          []VaultGrant
+	OwnDevice       bool
 }
 
 // joinPackage is what the admin sends to a new device: the signed link, the signed base and the
@@ -134,6 +147,7 @@ var (
 	errDuplicateKey        = errors.New("the join package holds a key twice")
 	errKeyMessagesFormat   = errors.New("the stored key messages have an unknown format")
 	errKeyMessagesFull     = errors.New("the stored key messages are more than the group allows")
+	errOwnDeviceGrants     = errors.New("an approval of an own device names no person and grants no vault")
 )
 
 // checkJoinAdmin returns nil when this device is the admin of the group (JG-1). It runs before any read or write.
@@ -231,11 +245,17 @@ func checkApprovalLocked(cur *listState, dev DeviceID, a Approval) error {
 	if !a.NumberConfirmed {
 		return &Error{Code: CodeInvalidArgument, Err: errNumberNotConfirmed}
 	}
-	if err := checkText("person name", a.PersonName, maxPersonName); err != nil {
-		return err
-	}
-	if a.PersonName == "" {
-		return &Error{Code: CodeInvalidArgument, Err: errEmptyName}
+	if a.OwnDevice {
+		if a.PersonName != "" || len(a.Vaults) > 0 {
+			return &Error{Code: CodeInvalidArgument, Err: errOwnDeviceGrants}
+		}
+	} else {
+		if err := checkText("person name", a.PersonName, maxPersonName); err != nil {
+			return err
+		}
+		if a.PersonName == "" {
+			return &Error{Code: CodeInvalidArgument, Err: errEmptyName}
+		}
 	}
 	if cur == nil || cur.base == nil || cur.list == nil {
 		return &Error{Code: CodeInvalidArgument, Err: errBaseNotInForce}
@@ -262,7 +282,7 @@ func checkApprovalLocked(cur *listState, dev DeviceID, a Approval) error {
 			return &Error{Code: CodeInvalidArgument, Err: errJoinRemoved}
 		}
 	}
-	if len(cur.list.Devices) >= maxDevices || len(base.people) >= maxPeople {
+	if len(cur.list.Devices) >= maxDevices || (!a.OwnDevice && len(base.people) >= maxPeople) {
 		return &Error{Code: LimitExceeded, Err: errGroupFull}
 	}
 	for _, gr := range a.Vaults {
@@ -288,14 +308,29 @@ func grantNames(base *baseBody, grants []VaultGrant) ([]Name, error) {
 }
 
 // approvalNamesLocked checks an approval and returns the group key number of the base in force and the name
-// of the key of each granted vault. The caller holds g.list.mu.
-func approvalNamesLocked(cur *listState, dev DeviceID, a Approval) (uint32, []Name, error) {
+// of the key of each vault that the approval gives. For a new person these are the granted vaults, in the order
+// of the grants. For an own device they are the vaults of the base in which the person of this device has access,
+// in the order of the base (KR-037). The caller holds g.list.mu.
+func (g *Group) approvalNamesLocked(cur *listState, dev DeviceID, a Approval) (uint32, []Name, error) {
 	if err := checkApprovalLocked(cur, dev, a); err != nil {
 		return 0, nil, err
 	}
-	names, err := grantNames(cur.base.base, a.Vaults)
+	if !a.OwnDevice {
+		names, err := grantNames(cur.base.base, a.Vaults)
+		if err != nil {
+			return 0, nil, err
+		}
+		return cur.base.base.head.keyNumber, names, nil
+	}
+	person, err := g.ownPersonLocked(cur)
 	if err != nil {
 		return 0, nil, err
+	}
+	var names []Name
+	for _, v := range cur.base.base.vaults {
+		if personHasAccess(v, person) {
+			names = append(names, Name{Key: KeyVault, Vault: VaultID(v.id), KeyNumber: v.keyNumber})
+		}
 	}
 	return cur.base.base.head.keyNumber, names, nil
 }
@@ -317,18 +352,21 @@ func (k *approvalKeys) clear() {
 	}
 }
 
-// readApprovalKeys reads the secrets that an approval needs (JG-3, JG-5). On an error nothing is kept.
-func (g *Group) readApprovalKeys(ctx context.Context, kn uint32, names []Name) (*approvalKeys, error) {
+// readApprovalKeys reads the secrets that an approval needs (JG-3, JG-5). The group signing seed is read only when
+// withSeed is set, which is the case on the admin only. On an error nothing is kept.
+func (g *Group) readApprovalKeys(ctx context.Context, kn uint32, names []Name, withSeed bool) (*approvalKeys, error) {
 	k := &approvalKeys{}
 	fail := func(err error) (*approvalKeys, error) {
 		k.clear()
 		return nil, err
 	}
-	seed, err := g.groupSigningSeed(ctx)
-	if err != nil {
-		return fail(err)
+	if withSeed {
+		seed, err := g.groupSigningSeed(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		k.seed = seed
 	}
-	k.seed = seed
 	groupKey, err := readItem(ctx, g.store, nameOf(KeyGroup, false, kn), secretLength)
 	if err != nil {
 		return fail(err)
@@ -377,19 +415,24 @@ func (g *Group) groupSigningSeed(ctx context.Context) ([]byte, error) {
 	return seed, nil
 }
 
-// checkApproval checks an approval for the device the way addNewPerson does, and writes and sends nothing:
-// the admin check, the approval itself, and the readability of every key that the approval needs (JG-1 to JG-3).
+// checkApproval checks an approval for the device the way addNewPerson or addOwnDevice does, and writes and sends
+// nothing: the check of the inviter (the admin, or a member for OwnDevice), the approval itself, and the readability
+// of every key that the approval needs (JG-1 to JG-3).
 func (g *Group) checkApproval(ctx context.Context, dev DeviceID, a Approval) error {
-	if err := g.checkJoinAdmin(); err != nil {
+	if a.OwnDevice {
+		if err := g.checkInviter(); err != nil {
+			return err
+		}
+	} else if err := g.checkJoinAdmin(); err != nil {
 		return err
 	}
 	g.list.mu.Lock()
-	kn, names, err := approvalNamesLocked(g.list.state, dev, a)
+	kn, names, err := g.approvalNamesLocked(g.list.state, dev, a)
 	g.list.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	keys, err := g.readApprovalKeys(ctx, kn, names)
+	keys, err := g.readApprovalKeys(ctx, kn, names, g.isAdmin())
 	if err != nil {
 		return err
 	}
@@ -522,11 +565,11 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 	g.list.mu.Lock()
 	defer g.list.mu.Unlock()
 	cur := g.list.state
-	kn, names, err := approvalNamesLocked(cur, dev, a)
+	kn, names, err := g.approvalNamesLocked(cur, dev, a)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := g.readApprovalKeys(ctx, kn, names)
+	keys, err := g.readApprovalKeys(ctx, kn, names, true)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +579,8 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 		return nil, err
 	}
 
-	personID, err := randomBytes(rand.Reader, personLength)
+	// An own device joins the person of this admin, which is listed already; a new person gets a random identifier (KR-037).
+	person, err := g.ownPersonOrNew(cur, a)
 	if err != nil {
 		return nil, err
 	}
@@ -551,7 +595,7 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 	}
 	devices = append(devices, deviceEntry{
 		id:            dev,
-		person:        personID,
+		person:        person,
 		name:          opening.name,
 		transport:     bytes.Clone(opening.transport),
 		recordSigning: bytes.Clone(opening.recordSigning),
@@ -560,7 +604,9 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 	})
 	slices.SortFunc(devices, compareDeviceEntries)
 	people := slices.Clone(old.people)
-	people = append(people, personEntry{id: personID, name: a.PersonName})
+	if !a.OwnDevice {
+		people = append(people, personEntry{id: person, name: a.PersonName})
+	}
 	slices.SortFunc(people, func(x, y personEntry) int { return bytes.Compare(x.id, y.id) })
 	nb := baseBody{
 		head:             head,
@@ -569,7 +615,7 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 		relayListAddress: old.relayListAddress,
 		people:           people,
 		devices:          devices,
-		vaults:           copyVaults(old.vaults, func([]byte) bool { return true }, a.Vaults, personID),
+		vaults:           copyVaults(old.vaults, func([]byte) bool { return true }, a.Vaults, person),
 		removed:          slices.Clone(old.removed),
 		cutoffs:          slices.Clone(old.cutoffs),
 	}
@@ -582,28 +628,9 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 		return nil, err
 	}
 
-	// The key messages (JG-5): the session part and the group key, then one for each granted vault with its key number.
-	id := [identifierLength]byte(g.id)
-	msg := keyMessage{group: id, link: id, kind: keyKindSessionPart, keyNumber: kn, recipient: dev, signerKind: signerKindGroup, signer: g.identity.DeviceID()}
-	sessionMsg, err := sealKeyMessage(key, msg, opening.receiving1, keys.session)
+	signed, err := g.sealJoinMessages(key, signerKindGroup, g.identity.DeviceID(), dev, opening, kn, names, keys)
 	if err != nil {
 		return nil, err
-	}
-	msg.kind = keyKindGroup
-	groupMsg, err := sealKeyMessage(key, msg, opening.receiving2, keys.groupKey)
-	if err != nil {
-		return nil, err
-	}
-	signed := [][]byte{sessionMsg, groupMsg}
-	for i, gr := range a.Vaults {
-		msg.kind = keyKindVault
-		msg.vault = gr.Vault
-		msg.keyNumber = names[i].KeyNumber
-		vaultMsg, err := sealKeyMessage(key, msg, opening.receiving2, keys.vaults[i])
-		if err != nil {
-			return nil, err
-		}
-		signed = append(signed, vaultMsg)
 	}
 	add := make([]storedKeyMessage, 0, len(signed))
 	for _, s := range signed {
@@ -616,28 +643,76 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 	if err := g.commit(ctx, cur, next, Item{Name: keyMessagesName, Availability: Public, value: encoded}); err != nil {
 		return nil, err
 	}
+	return g.joinPackageOf(next, signed), nil
+}
 
+// ownPersonOrNew returns the person of the device: for an approval of an own device, the person of this device in
+// the member list (KR-037); for a new person, a random identifier. The caller holds g.list.mu.
+func (g *Group) ownPersonOrNew(cur *listState, a Approval) ([]byte, error) {
+	if a.OwnDevice {
+		return g.ownPersonLocked(cur)
+	}
+	return randomBytes(rand.Reader, personLength)
+}
+
+// sealJoinMessages seals the key messages of a join to the new device: the session part with receiving key 1,
+// then the group key and one key for each name with receiving key 2 (JG-5). Each message is signed with key, and
+// names the signer kind and signer that the joining device expects: the admin with its group signing key, or a
+// member with its record-signing key. The keys are those of keys, in the order of names. The caller holds g.list.mu.
+func (g *Group) sealJoinMessages(key *mldsa.PrivateKey, kind signerKind, signer, recipient DeviceID, opening *joinOpening, kn uint32, names []Name, keys *approvalKeys) ([][]byte, error) {
+	id := [identifierLength]byte(g.id)
+	msg := keyMessage{group: id, link: id, kind: keyKindSessionPart, keyNumber: kn, recipient: recipient, signerKind: kind, signer: signer}
+	sessionMsg, err := sealKeyMessage(key, msg, opening.receiving1, keys.session)
+	if err != nil {
+		return nil, err
+	}
+	msg.kind = keyKindGroup
+	groupMsg, err := sealKeyMessage(key, msg, opening.receiving2, keys.groupKey)
+	if err != nil {
+		return nil, err
+	}
+	out := [][]byte{sessionMsg, groupMsg}
+	for i, n := range names {
+		msg.kind = keyKindVault
+		msg.vault = n.Vault
+		msg.keyNumber = n.KeyNumber
+		vaultMsg, err := sealKeyMessage(key, msg, opening.receiving2, keys.vaults[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, vaultMsg)
+	}
+	return out, nil
+}
+
+// joinPackageOf returns the package that the inviter sends for the state next: the signed link of the group, the
+// base in force, the additions, updates and confirmations of the state that the list did not refuse, and the keys (JG-5).
+// A refused object that the list keeps aside is left out. The caller holds g.list.mu.
+func (g *Group) joinPackageOf(next *listState, keys [][]byte) *joinPackage {
 	pkg := &joinPackage{
 		objects: []SignedObject{
 			{Kind: ObjectLink, Bytes: bytes.Clone(g.signedLink)},
-			{Kind: ObjectBase, Bytes: bytes.Clone(obj.raw)},
+			{Kind: ObjectBase, Bytes: bytes.Clone(next.base.raw)},
 		},
-		keys: signed,
+		keys: keys,
 	}
 	for _, o := range next.changes {
+		if _, refused := next.codes[o]; refused {
+			continue
+		}
 		switch o.kind {
 		case ObjectAddition, ObjectUpdate, ObjectConfirmation:
 			pkg.objects = append(pkg.objects, SignedObject{Kind: o.kind, Bytes: bytes.Clone(o.raw)})
 		}
 	}
-	return pkg, nil
+	return pkg
 }
 
-// completeJoin records the confirmation of the base that a new device sent back (JG-12). The device must be
-// listed, and the confirmation must be its own: signed with its transport key and naming this group. The
-// confirmation and the pruned key messages are written in one commit.
+// completeJoin records the confirmation of the base that a new device sent back (JG-12). The caller is the admin or
+// a member (checkInviter). The device must be listed, and the confirmation must be its own: signed with its
+// transport key and naming this group. The confirmation and the pruned key messages are written in one commit.
 func (g *Group) completeJoin(ctx context.Context, dev DeviceID, confirmation []byte) error {
-	if err := g.checkJoinAdmin(); err != nil {
+	if err := g.checkInviter(); err != nil {
 		return err
 	}
 	if dev == g.identity.DeviceID() {
@@ -786,10 +861,34 @@ func (g *Group) RemoveNotCompleted(ctx context.Context, dev DeviceID) error {
 	return g.commit(ctx, cur, next, Item{Name: keyMessagesName, Availability: Public, value: encoded})
 }
 
+// joinSigner returns the signer that the key messages of a join must have (K-3). When the inviter is the admin, the
+// signer is the group signing key of the admin. Otherwise the inviter is a member, and the package must hold an
+// addition by that member that adds this device, with this device not yet in the base (G-13, G-56); the signer is then
+// the record-signing key of the member (G-31). Any other package is refused with NotAdmin.
+func joinSigner(st *listState, admin, inviter, own DeviceID, inviterRecord, groupSigning []byte) (keySigner, error) {
+	if inviter == admin {
+		return keySigner{kind: signerKindGroup, device: admin, public: groupSigning}, nil
+	}
+	if findEntry(st.base.base.devices, own) == nil {
+		for _, o := range st.changes {
+			if o.kind != ObjectAddition || o.addition == nil {
+				continue
+			}
+			if _, refused := st.codes[o]; refused {
+				continue
+			}
+			if o.addition.entry.id == own && o.addition.signer == inviter {
+				return keySigner{kind: signerKindRecord, device: inviter, public: inviterRecord}, nil
+			}
+		}
+	}
+	return keySigner{}, &Error{Code: NotAdmin, Err: errNotAdmin}
+}
+
 // storeJoined checks the join package of the admin and, when all of it holds, stores the group of this device
-// in one Put (JG-10, JG-11). The group comes from the create link of the package, which must name the admin
-// that the inviter is, and the keys of the inviter must be those of inviterOpening, the opening that the
-// commitment covers. It returns the group and the signed confirmation of the base in force, which completeJoin
+// in one Put (JG-10, JG-11). The group comes from the create link of the package. The inviter is the admin, or a
+// member that added this device in the package (joinSigner), and the keys of the inviter must be those of
+// inviterOpening, the opening that the commitment covers. It returns the group and the signed confirmation of the base in force, which completeJoin
 // takes on the admin. A failed check writes nothing.
 func storeJoined(ctx context.Context, id *Identity, inviter DeviceID, inviterOpening *joinOpening, pkg *joinPackage) (*Group, []byte, error) {
 	if id == nil || id.store == nil {
@@ -825,10 +924,6 @@ func storeJoined(ctx context.Context, id *Identity, inviter DeviceID, inviterOpe
 	if gl.kind != linkKindCreate {
 		return nil, nil, malformed("the link of a join is not a create link")
 	}
-	if cl.admin != inviter {
-		return nil, nil, &Error{Code: NotAdmin, Err: errNotAdmin}
-	}
-
 	// The objects after the link: one base first, then the changes the base depends on (JG-10).
 	if pkg.objects[1].Kind != ObjectBase {
 		return nil, nil, malformed("the join package does not hold the base after the link")
@@ -878,6 +973,10 @@ func storeJoined(ctx context.Context, id *Identity, inviter DeviceID, inviterOpe
 		!bytes.Equal(theirs.ReceivingKey2, inviterOpening.receiving2) {
 		return nil, nil, &Error{Code: IdentityMismatch, Err: errInviterKeys}
 	}
+	signer, err := joinSigner(st, cl.admin, inviter, own, theirs.RecordSigningKey, cl.groupSigning)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// The key messages (JG-10): each is checked and opened with the receiving key of its kind.
 	seed1, err := id.receivingSeed(ctx, KeyReceiving1)
@@ -900,7 +999,7 @@ func storeJoined(ctx context.Context, id *Identity, inviter DeviceID, inviterOpe
 		}
 	}()
 	for _, raw := range pkg.keys {
-		m, err := checkKeyMessage(raw, digest, digest, cl.groupSigning, own, cl.admin, head.keyNumber)
+		m, err := checkKeyMessage(raw, digest, digest, signer, own, head.keyNumber)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -94,7 +94,7 @@ func TestKeyMessageVectors(t *testing.T) {
 			if !bytes.Equal(again, body) {
 				t.Fatal("the parsed message does not encode to the body of the vector")
 			}
-			m, err := checkKeyMessage(signed, parsed.group, parsed.link, signer, keyMessageRecipient(body), keyMessageAdmin(body), 1)
+			m, err := checkKeyMessage(signed, parsed.group, parsed.link, keySigner{kind: signerKindGroup, device: keyMessageAdmin(body), public: signer}, keyMessageRecipient(body), 1)
 			if err != nil {
 				t.Fatalf("check: %v", err)
 			}
@@ -156,7 +156,7 @@ func TestKeyMessageCheckRefusals(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := checkKeyMessage(c.signed, c.group, c.link, signer, c.own, c.admin, c.number)
+			_, err := checkKeyMessage(c.signed, c.group, c.link, keySigner{kind: signerKindGroup, device: c.admin, public: signer}, c.own, c.number)
 			if c.want == "" {
 				if err != nil {
 					t.Fatalf("valid message refused: %v", err)
@@ -183,7 +183,7 @@ func TestKeyMessageVaultKeyNumber(t *testing.T) {
 	signed, body := keyMessageVectorSigned(t, "key-message-vault-key")
 	group := [identifierLength]byte(body[1:33])
 	link := [identifierLength]byte(body[33:65])
-	if _, err := checkKeyMessage(signed, group, link, signer, keyMessageRecipient(body), keyMessageAdmin(body), 9); err != nil {
+	if _, err := checkKeyMessage(signed, group, link, keySigner{kind: signerKindGroup, device: keyMessageAdmin(body), public: signer}, keyMessageRecipient(body), 9); err != nil {
 		t.Fatalf("vault key message refused for its key number: %v", err)
 	}
 }
@@ -193,7 +193,7 @@ func TestKeyMessageOpenRefusals(t *testing.T) {
 	t.Parallel()
 	signer := publicOf(t, keyMessageGroupSeed)
 	signed, body := keyMessageVectorSigned(t, "key-message-session-part")
-	m, err := checkKeyMessage(signed, [identifierLength]byte(body[1:33]), [identifierLength]byte(body[33:65]), signer, keyMessageRecipient(body), keyMessageAdmin(body), 1)
+	m, err := checkKeyMessage(signed, [identifierLength]byte(body[1:33]), [identifierLength]byte(body[33:65]), keySigner{kind: signerKindGroup, device: keyMessageAdmin(body), public: signer}, keyMessageRecipient(body), 1)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestKeyMessageRoundTrip(t *testing.T) {
 	if len(signed) != keyMessageSigned {
 		t.Fatalf("signed key message has %d bytes, want %d", len(signed), keyMessageSigned)
 	}
-	m, err := checkKeyMessage(signed, head.group, head.link, publicOf(t, keyMessageGroupSeed), recipient, admin, 3)
+	m, err := checkKeyMessage(signed, head.group, head.link, keySigner{kind: signerKindGroup, device: admin, public: publicOf(t, keyMessageGroupSeed)}, recipient, 3)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -254,6 +254,64 @@ func TestKeyMessageRoundTrip(t *testing.T) {
 	if !bytes.Equal(opened, key) {
 		t.Fatal("opened key differs from the sealed key")
 	}
+}
+
+// TestKeyMessageRecordSigner checks a key message signed with the record-signing key of a device (signer kind 2,
+// G-31) against the signer that the joining device expects: the record key is accepted, the group key is not
+// expected for it, and a message of kind 2 with another key's signature is refused (K-3).
+func TestKeyMessageRecordSigner(t *testing.T) {
+	t.Parallel()
+	recordSeed := pattern(0x44, seedLength)
+	recordKey := fixturePrivateKey(t, recordSeed)
+	recordPublic := publicOf(t, recordSeed)
+	groupKey := fixturePrivateKey(t, keyMessageGroupSeed)
+	groupPublic := publicOf(t, keyMessageGroupSeed)
+	member := DeviceID(pattern(0x60, identifierLength))
+	recipient := DeviceID(pattern(0x90, identifierLength))
+	group := [identifierLength]byte(pattern(0x10, identifierLength))
+	link := [identifierLength]byte(pattern(0x30, identifierLength))
+	recvPriv, err := hpke.MLKEM768X25519().NewPrivateKey(keyMessageMemberReceiving1)
+	if err != nil {
+		t.Fatalf("receiving key: %v", err)
+	}
+	recvPub := recvPriv.PublicKey().Bytes()
+	head := keyMessage{
+		group:      group,
+		link:       link,
+		kind:       keyKindSessionPart,
+		keyNumber:  1,
+		recipient:  recipient,
+		signerKind: signerKindRecord,
+		signer:     member,
+	}
+	key := pattern(0x77, symmetricKeyLength)
+	signed, err := sealKeyMessage(recordKey, head, recvPub, key)
+	if err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	recordSigner := keySigner{kind: signerKindRecord, device: member, public: recordPublic}
+	if _, err := checkKeyMessage(signed, group, link, recordSigner, recipient, 1); err != nil {
+		t.Fatalf("record-signed message refused: %v", err)
+	}
+	_, err = checkKeyMessage(signed, group, link, keySigner{kind: signerKindGroup, device: member, public: groupPublic}, recipient, 1)
+	wantRefusal(t, err, UnknownSigner)
+
+	groupSigned, err := sealKeyMessage(groupKey, keyMessage{
+		group: group, link: link, kind: keyKindSessionPart, keyNumber: 1, recipient: recipient,
+		signerKind: signerKindGroup, signer: member,
+	}, recvPub, key)
+	if err != nil {
+		t.Fatalf("seal with group key: %v", err)
+	}
+	_, err = checkKeyMessage(groupSigned, group, link, recordSigner, recipient, 1)
+	wantRefusal(t, err, UnknownSigner)
+
+	forged, err := sealKeyMessage(groupKey, head, recvPub, key)
+	if err != nil {
+		t.Fatalf("seal forged: %v", err)
+	}
+	_, err = checkKeyMessage(forged, group, link, recordSigner, recipient, 1)
+	wantRefusal(t, err, BadSignature)
 }
 
 // TestKeyMessageFieldRules checks the field rules K-4 through encode, one field at a time.

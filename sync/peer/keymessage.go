@@ -6,8 +6,8 @@ package peer
 // Inputs: the fields of a key message (group identifier, link digest, kind, vault, key number, recipient
 // device, signer kind and signer device), the 32-byte key to deliver, the receiving public key of the
 // recipient (1,216 bytes), the ML-DSA-65 signing key of the signer (sealKeyMessage), the signed bytes of a
-// key message with the group identifier, link digest, group signing key, admin device, own device and key
-// number that the joining device expects (checkKeyMessage), and the receiving seed of the opening device
+// key message with the group identifier, link digest, the keySigner the joining device expects (signer kind,
+// signer device and public key), own device and key number (checkKeyMessage), and the receiving seed of the opening device
 // (openKeyMessage; it comes from Identity.receivingSeed, identity.go).
 // Outputs: the signed key message (keyMessageSigned bytes), the parsed message (*keyMessage), the 32-byte
 // key of the message, and *Error values with a code from error.go: MALFORMED_OBJECT, WRONG_GROUP, STALE_LINK,
@@ -26,8 +26,9 @@ package peer
 //     kind: deliver-session-part, deliver-group-key or deliver-vault-key.
 //   - K-3 checkKeyMessage checks in the order of section 14: the size (MALFORMED_OBJECT), the parsing of the
 //     body, the group identifier (WRONG_GROUP), the link digest (STALE_LINK), the signer (UNKNOWN_SIGNER: the
-//     signer kind must be the group signing key and the signer the admin device), the signature
-//     (BAD_SIGNATURE), the recipient (WRONG_RECIPIENT) and the key number of kinds 1 and 2 (WRONG_KEY_NUMBER).
+//     signer kind and the signer device must be the keySigner the caller expects), the signature
+//     (BAD_SIGNATURE, checked with the public key of that keySigner), the recipient (WRONG_RECIPIENT) and the
+//     key number of kinds 1 and 2 (WRONG_KEY_NUMBER).
 //   - K-4 The kind is 1 to 3, the signer kind is 1 or 2, the key number starts from 1, and the vault is zero
 //     for kinds 1 and 2. A message that breaks one of these is MALFORMED_OBJECT.
 //   - K-5 openKeyMessage opens the sealed key with the receiving seed. A key that does not open is KEY_NOT_OPENED.
@@ -71,6 +72,16 @@ const (
 	// signerKindRecord is the record-signing key of the signer device.
 	signerKindRecord signerKind = 2
 )
+
+// keySigner is the signer that a joining device expects for a key message: the kind of the signing key, the
+// device that signs and the public key that verifies the signature. The group signing key of the admin device
+// has kind signerKindGroup; the record-signing key of a device that the admin or a member has added has kind
+// signerKindRecord.
+type keySigner struct {
+	kind   signerKind
+	device DeviceID
+	public []byte
+}
 
 // keyMessage holds the fields of a key message (section 3.5). The sealed key is kept as its bytes.
 type keyMessage struct {
@@ -168,8 +179,9 @@ func parseKeyMessage(body []byte) (*keyMessage, error) {
 }
 
 // sealKeyMessage builds the signed key message of a key (K-1, K-2). The key is sealed to the receiving
-// public key of the recipient, which the head names, and the body is signed with the group signing key
-// of the signer. The head gives every field but the sealed key. The result is keyMessageSigned bytes.
+// public key of the recipient, which the head names, and the body is signed with the key that the head's
+// signer kind names (the caller passes that key: the group signing key or the record-signing key). The head
+// gives every field but the sealed key. The result is keyMessageSigned bytes.
 // The signature is randomised, so the bytes differ between calls.
 func sealKeyMessage(signing *mldsa.PrivateKey, head keyMessage, receivingPublic, key []byte) ([]byte, error) {
 	if err := checkLength("key", key, symmetricKeyLength); err != nil {
@@ -198,8 +210,9 @@ func sealKeyMessage(signing *mldsa.PrivateKey, head keyMessage, receivingPublic,
 // checkKeyMessage checks a signed key message as a joining device does, in the order of section 14 (K-3):
 // the size, the parsing, the group identifier, the link digest, the signer, the signature, the recipient and
 // the key number of kinds 1 and 2. It returns the parsed message, which still holds the sealed key. The signer
-// must be the group signing key of the admin device. The key number is that of the device's current group key.
-func checkKeyMessage(signed []byte, group, linkDigest [identifierLength]byte, groupSigning []byte, own, admin DeviceID, keyNumber uint32) (*keyMessage, error) {
+// must be the signer that the caller expects (signer: its signer kind, device and public key). The key number
+// is that of the device's current group key.
+func checkKeyMessage(signed []byte, group, linkDigest [identifierLength]byte, signer keySigner, own DeviceID, keyNumber uint32) (*keyMessage, error) {
 	if len(signed) != keyMessageSigned {
 		return nil, malformed("signed key message has %d bytes, want %d", len(signed), keyMessageSigned)
 	}
@@ -215,10 +228,10 @@ func checkKeyMessage(signed []byte, group, linkDigest [identifierLength]byte, gr
 	if m.link != linkDigest {
 		return nil, &Error{Code: StaleLink, Err: fmt.Errorf("key message names another link")}
 	}
-	if m.signerKind != signerKindGroup || m.signer != admin {
-		return nil, &Error{Code: UnknownSigner, Err: fmt.Errorf("key message is not signed by the admin device with the group signing key")}
+	if m.signerKind != signer.kind || m.signer != signer.device {
+		return nil, &Error{Code: UnknownSigner, Err: fmt.Errorf("key message is not signed by the expected signer")}
 	}
-	if err := verifySignature(groupSigning, labelSignKey, body, signature); err != nil {
+	if err := verifySignature(signer.public, labelSignKey, body, signature); err != nil {
 		return nil, err
 	}
 	if m.recipient != own {

@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, the chain rules of KR-041 build part of GAP-41, the signed removal of KR-038 builds part of GAP-31 (new keys are KR-039), and the join of KR-035 builds part of GAP-10, GAP-30 and GAP-35**, 2026-12-30. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, the chain rules of KR-041 build part of GAP-41, the signed removal of KR-038 builds part of GAP-31 (new keys are KR-039), and the join of KR-035 builds part of GAP-10, GAP-30 and GAP-35, and the further device of KR-037 builds part of GAP-30**, 2026-12-30. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -33,7 +33,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-27 | Rule fixed, work planned | 6 |
 | GAP-28 | Rule fixed, work planned | 0 trial, 4 desktop, 6 iOS |
 | GAP-29 | Rule fixed, work planned | 4 |
-| GAP-30 | Rule fixed, built in part (KR-032, KR-035): one join is enough for sessions with the devices that have learned the new list | 2 |
+| GAP-30 | Rule fixed, built in part (KR-032, KR-035, KR-037): one join is enough for sessions with the devices that have learned the new list; a member can add a further device of its own (KR-037). The introduction of an unknown device follows with KR-144 | 2 |
 | GAP-31 | Rule fixed, built in part (KR-032, KR-038) | 2 rule, 4 display |
 | GAP-32 | Rule fixed, work planned | 3 |
 | GAP-33 | Rule fixed, work planned | 3 |
