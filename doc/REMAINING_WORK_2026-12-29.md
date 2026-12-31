@@ -44,8 +44,6 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 44 | No API creates a shared vault or stores its key yet. Vault keys in a join are tested with a base that the test makes and signs | KR-099, KR-079 |
 | 45 | `TestJoinOverNodes` has not run on a Mac. CI runs it on Windows in the job `desktop`. CI has no macOS machine until KR-066, so the run on a Mac is a manual check | KR-066 |
 | 46 | A join between two real computers is not verified. No run between two machines is recorded. Open: manual check | open |
-| 47 | Gaps of the join session (`sync/peer/joinsession.go`): a new device with a wrong code gets the error of the closed connection, not `WRONG_CODE`; `Approve` does not return `JOIN_NOT_COMPLETED` when the connection is lost after the device is stored (`NotCompleted` still lists it); `JoinGroup` sets no time limit of its own on the wait for the decision or for the package; after the approval, the inviting side sets no time limit on the wait for `JOIN_READY` or `JOIN_DONE` | KR-035 |
-
 ## Dark factory
 
 | No. | Item | Needed before |
