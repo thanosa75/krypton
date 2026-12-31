@@ -392,11 +392,11 @@ func TestJoinCompleteThenSessionWithThirdDevice(t *testing.T) {
 	}
 
 	// The administrator has a session with the third device, which then knows the new device.
-	dconn, lconn := net.Pipe()
-	_, derr, aerr := exchangeConns(t, third, rig.c.adminID, rig.c.admin, dconn, lconn)
+	_, derr, aerr := exchangeOver(t, third, rig.c.adminID, rig.c.admin)
 	check(t, derr)
 	check(t, aerr)
-	dconn, lconn = net.Pipe()
+	// Buffered ends: over net.Pipe, Close waits 5 s for the other side to read the close_notify.
+	dconn, lconn := pipeConns()
 	listening := async(func() listOutcome {
 		s, err := third.Accept(rig.ctx, lconn)
 		return listOutcome{s: s, err: err}
@@ -1292,8 +1292,7 @@ func cutCase(t *testing.T, cut *joinCutter, atInviter bool) {
 		return slices.ContainsFunc(admin.NotCompleted(), func(d Device) bool { return d.ID == id })
 	}
 	if res.joined != nil {
-		dconn, lconn := net.Pipe()
-		_, derr, aerr := exchangeConns(t, res.joined, res.rig.c.adminID, admin, dconn, lconn)
+		_, derr, aerr := exchangeOver(t, res.joined, res.rig.c.adminID, admin)
 		check(t, derr)
 		check(t, aerr)
 	}

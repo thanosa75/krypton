@@ -8,6 +8,7 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 |---|---|---|
 | 3 | Decide whether the trials of phase 0 must pass the full gate. As it stands, each `trials/<name>/go.mod` must be in `GO_DIRS` and needs 80% coverage. KR-001 also needs a Wails build, which the Linux job may not support (NOT VERIFIED), and KR-008 says its trial never runs in CI | KR-001 |
 | 19 | Add the check `desktop (windows-2025)`, and `desktop (macos-15)` once it is back (item 6), to the branch protection of `develop` and `main`. Until then a failure there does not block a merge | KR-066 |
+| 53 | The push gate repeats changed tests 30 times on 1 and on 4 processors in one `go test` run, which stops after its default 10 minutes. The 113 tests that KR-035 adds or edits need about 17 minutes on the 16-processor development machine (estimate from 3 repetitions, 2026-12-31). Decide whether `dev/test_changed.py` passes a longer `-timeout`, such as 40 minutes, or starts one run for each processor count and group of tests. Both keep the 30 repetitions | KR-035 |
 
 ## With the first code
 
