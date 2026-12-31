@@ -1,6 +1,6 @@
 # Gaps between the plan and a working product
 
-Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, the chain rules of KR-041 build part of GAP-41, the signed removal of KR-038 builds part of GAP-31 (new keys are KR-039), and the join of KR-035 builds part of GAP-10, GAP-30 and GAP-35**, 2026-12-30. Krypton has no application code yet.
+Status: **every gap has a rule; none is implemented completely, except that the network node of KR-143 builds GAP-55 and part of GAP-38 and GAP-57, the relay tests of KR-043 build part of GAP-12 and GAP-37, KR-046 builds part of GAP-12 (the choice of relay regions), local discovery of KR-048 builds part of GAP-11, the exchange of the member list of KR-032 builds part of GAP-30 and GAP-31, the chain rules of KR-041 build part of GAP-41, the signed removal of KR-038 builds part of GAP-31 (new keys are KR-039), the join of KR-035 builds part of GAP-10, GAP-30 and GAP-35, and the number of KR-036 builds part of GAP-35**, 2026-12-30. Krypton has no application code yet.
 Size compares scope only: **S** a contained change, **M** several files, **L** a new subsystem.
 
 ## 0. State of every gap
@@ -38,7 +38,7 @@ The phases are those of [README.md](README.md), section 6. The stories for each 
 | GAP-32 | Rule fixed, work planned | 3 |
 | GAP-33 | Rule fixed, work planned | 3 |
 | GAP-34 | Rule fixed, work planned | 2 |
-| GAP-35 | Rule fixed, built in part (KR-034, KR-035): single use, expiry and approval in the join session; not the QR display, scanning or the number | 2 limits, 4 display, 6 scanning |
+| GAP-35 | Rule fixed, built in part (KR-034, KR-035, KR-036): single use, expiry, approval and the six-digit number; not the QR display or scanning | 2 limits, 4 display, 6 scanning |
 | GAP-36 | Needs an owner action | 0 trial, before 5 permission |
 | GAP-37 | Rule fixed, built in part (KR-043) | 2 |
 | GAP-38 | Rule fixed, built in part (KR-143) | 0 check, 2 |
@@ -112,7 +112,7 @@ None remain here. They belong to esync.
 | GAP-54 | A member who forgets the master password on their only device loses their personal vault. The administrator can let them join again, but cannot open that vault and must not be able to. | Offer members a recovery kit of their own, which opens the backup of their personal vault (VLT-19). After a device is removed, another device of the same person replaces the key of a personal vault; if there is none, the key is not replaced (Q-40, not confirmed by the owner) | S |
 | GAP-20 | Nobody independent has reviewed the design. | External review before real use | L |
 | GAP-34 | There is no shared group key. Go's TLS and HPKE packages expose no mode for adding an external shared key. | Mix it in above them with HMAC and HKDF from the standard library; include this in the external review. Specification: [PEER_SPEC.md](PEER_SPEC.md), version 2, reviewed in KR-025. | M |
-| GAP-35 | A joining code that is seen by others or stays valid could admit a stranger. | QR display and scanning; single use, expiry and approval in `peer`. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 12. Built in part (KR-034, KR-035): single use, expiry and approval. Open: QR display, scanning and the six-digit number (KR-036). | M |
+| GAP-35 | A joining code that is seen by others or stays valid could admit a stranger. | QR display and scanning; single use, expiry and approval in `peer`. Specification: [PEER_GROUPS_SPEC.md](PEER_GROUPS_SPEC.md), section 12. Built in part (KR-034, KR-035, KR-036): single use, expiry, approval and the six-digit number. Open: QR display and scanning. | M |
 
 ## 4. Platform gaps
 
