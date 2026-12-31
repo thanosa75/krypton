@@ -48,6 +48,9 @@ The push gate and CI are in place. The Go module `sync/` and the vector generato
 | 50 | No API creates a shared vault or stores its key yet. Vault keys in a join are tested with a base that the test makes and signs | KR-099, KR-079 |
 | 51 | `TestJoinOverNodes` has not run on a Mac. CI runs it on Windows in the job `desktop`. CI has no macOS machine until KR-066, so the run on a Mac is a manual check | KR-066 |
 | 52 | A join between two real computers is not verified. No run between two machines is recorded. Open: manual check | open |
+| 54 | Keys of personal vaults are not delivered to a further device (KR-037). No code creates personal vaults yet, so that join covers only the shared vaults of the base, as item 50 | KR-099, KR-079 |
+| 55 | A further device whose join was cut off after the member stored the addition stays listed. Only the administrator can remove it, after it has received the addition. The member has no call to list or remove it, and the new device needs a new identity for another try | open |
+| 56 | Other devices learn a further device in a session with a device that holds the addition. Its addresses are not passed on until KR-144 (item 41) | KR-144 |
 
 ## Dark factory
 

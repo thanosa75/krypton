@@ -748,27 +748,66 @@ func TestJoinApprovalNeedsConfirmedNumber(t *testing.T) {
 	})
 }
 
-// JS-7: a device that is not the administrator gets NOT_ADMIN and writes no byte.
+// JS-7: a member accepts a join only for a further device of its own person. Its approval of a new person gets
+// NOT_ADMIN, the request stays open, and no JOIN_DECISION is sent. Its own-device approval then completes the join.
+// A removed member gets AdditionByRemovedDevice from AcceptJoin and writes no byte.
 func TestJoinNotAdmin(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
 		member := rig.addMember(t)
+		memberStore := member.store.(*memoryStore)
+		s := rig.setup()
+		s.group = member
+		s.opts.Inviter = member.Identity().DeviceID()
+		sent := &frameRecorder{sent: true}
+		s.adminH = sent.hook
+		before := groupSnapshot(memberStore)
+		joining, accepting := rig.run(s)
+		r := awaitRequest(t, accepting)
+
+		err := within(t, async(func() error { return r.Approve(rig.ctx, okApproval()) }), networkLimit)
+		checkCode(t, err, NotAdmin)
+		requireOpen(t, r)
+		if slices.Contains(sent.seen(), frameJoinDecision) {
+			t.Fatal("a JOIN_DECISION was sent for an approval that a member may not give")
+		}
+		requireUnchanged(t, memberStore, before)
+
+		done := async(func() error { return r.Approve(rig.ctx, Approval{NumberConfirmed: true, OwnDevice: true}) })
+		no := within(t, joining, networkLimit)
+		check(t, no.err)
+		check(t, within(t, done, networkLimit))
+		if !listsDevice(no.g.Members(), rig.c.newcomer.DeviceID()) {
+			t.Fatal("the new device does not list itself")
+		}
+
+		// A removed member: the admin removes it, and the member learns the removal from the base.
+		removedRig := newJoinRig(t)
+		defer removedRig.cancel()
+		removed := removedRig.addMember(t)
+		check(t, removedRig.c.admin.RemoveDevice(removedRig.ctx, removed.Identity().DeviceID(), 0))
+		// The refusal of the old base as older is expected once the new one is in force.
+		_, err = removed.Apply(removedRig.ctx, []SignedObject{{Kind: ObjectBase, Bytes: removedRig.c.admin.SignedBase()}})
+		check(t, err)
+		if !bytes.Equal(removed.SignedBase(), removedRig.c.admin.SignedBase()) {
+			t.Fatal("the base that removes the member is not in force on the member")
+		}
 		nc, ic := net.Pipe()
 		read := async(func() []byte {
 			b, _ := io.ReadAll(nc)
 			return b
 		})
-		r, err := member.AcceptJoin(rig.ctx, ic, rig.inv)
-		checkCode(t, err, NotAdmin)
-		if r != nil {
-			t.Fatal("a request for a device that is not the administrator")
+		r2, err := removed.AcceptJoin(removedRig.ctx, ic, removedRig.inv)
+		checkCode(t, err, AdditionByRemovedDevice)
+		if r2 != nil {
+			t.Fatal("a request for a removed member")
 		}
 		if got := within(t, read, networkLimit); len(got) != 0 {
 			t.Fatalf("%d bytes were written", len(got))
 		}
-		check(t, rig.inv.Err())
+		check(t, removedRig.inv.Err())
 	})
 }
 

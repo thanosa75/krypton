@@ -5,19 +5,19 @@ package peer
 //
 // Inputs: the Group of the inviting device with its Identity, and the Invitation that holds the code (the
 // inviter); the net.Conn and the context of the caller; the JoinOptions of the new device: its Identity, the
-// joining code, the device identifier of the inviter, the name, the hook Number and the hook Ready. The
-// administrator's answer is an Approval, given to JoinRequest.Approve. Outputs: a *JoinRequest on the inviting
-// side once both openings have been exchanged, whose Approve, Reject and NumbersDiffer end the join, and whose
-// Number gives the number to compare; the *Group of the new device after its package is stored; or an *Error of
+// joining code, the device identifier of the inviter, the name, the hook Number and the hook Ready. The inviter
+// is the administering device, or a member that adds a further device of its own person (G-56). The answer of
+// the inviter is an Approval, given to JoinRequest.Approve. Outputs: a *JoinRequest on the inviting side once
+// both openings have been exchanged, whose Approve, Reject and NumbersDiffer end the join, and whose Number
+// gives the number to compare; the *Group of the new device after its package is stored; or an *Error of
 // error.go with a code. The hook Number receives the JoinNumber of the join, which both sides compute from the
-// same openings. Calls: negotiateWith and joinExporterValue (session.go,
-// proof.go) with joinProfile, the frames of frame.go (encodeFrame, readFrame, limits), the messages of
-// joinmessage.go (openings, commitments, decisions, sealed keys), NewcomerProof and InviterProof of
-// joincode.go, the number of joinnumber.go (newJoinNumber), the invitation of invitation.go (Code, Err, Prove,
-// Open, Release, deadline, its clock and context), writeObject and listAssembler of listexchange.go,
-// checkJoinAdmin, checkApproval, addNewPerson, completeJoin and storeJoined of joingroup.go, and the Clock of
-// clock.go. Nothing here writes to a log. The code, the keys, the openings and the number are not in any error
-// text or in Format.
+// same openings. Calls: negotiateWith and joinExporterValue (session.go, proof.go) with joinProfile, the frames
+// of frame.go (encodeFrame, readFrame, limits), the messages of joinmessage.go (openings, commitments,
+// decisions, sealed keys), NewcomerProof and InviterProof of joincode.go, the number of joinnumber.go
+// (newJoinNumber), the invitation of invitation.go (Code, Err, Prove, Open, Release, deadline, its clock and
+// context), writeObject and listAssembler of listexchange.go, checkInviter and admit of owndevice.go,
+// checkApproval, completeJoin and storeJoined of joingroup.go, and the Clock of clock.go. Nothing here writes
+// to a log. The code, the keys, the openings and the number are not in any error text or in Format.
 //
 // Obligations. The tests in joinsession_test.go name the JS-n they pin in their comment.
 //   JS-1  The join runs only over a connection with ALPN krypton-join and any device certificate. A session
@@ -36,13 +36,15 @@ package peer
 //   JS-6  The transport key of an opening must be the key of the certificate of the other device, whose
 //         identifier is the hash of that key; otherwise IDENTITY_MISMATCH. The inviter's opening has no
 //         device name.
-//   JS-7  A device that is not the administrator gets NOT_ADMIN from AcceptJoin before a byte is sent. The
-//         approval is checked (checkApproval) before JOIN_DECISION 1 is sent. Without a confirmed number, or
-//         with a check that fails, no decision is sent and the request stays open. A second answer is
-//         CODE_INVALID_ARGUMENT.
-//   JS-8  The package is sent as JOIN_PACKAGE frames: the signed objects in the order of addNewPerson, then the
-//         sealed key messages of kind 9 last. The sealed keys are opened only with the joining code and the
-//         exporter of this connection. The inviter stores the new device only after JOIN_READY (G-56).
+//   JS-7  AcceptJoin runs checkInviter before a byte is sent: a device that is neither the administrator nor a
+//         member that is listed in the base in force and not removed gets its error, and nothing is sent. A member
+//         approves only with OwnDevice; an approval without it gets NOT_ADMIN from checkApproval. The approval is
+//         checked before JOIN_DECISION 1 is sent. Without a confirmed number, or with a check that fails, no
+//         decision is sent and the request stays open. A second answer is CODE_INVALID_ARGUMENT.
+//   JS-8  The package is sent as JOIN_PACKAGE frames: the signed objects in the order of addNewPerson or
+//         addOwnDevice, then the sealed key messages of kind 9 last. The sealed keys are opened only with the
+//         joining code and the exporter of this connection. The inviter stores the new device only after
+//         JOIN_READY (G-56).
 //   JS-9  A JOIN_DECISION 2 or 3 of the newcomer ends the request with NUMBERS_DIFFER or JOIN_REJECTED. A
 //         decision of the inviter other than 1 ends the join of the newcomer with NUMBERS_DIFFER, JOIN_REJECTED
 //         or INVITATION_ENDED. Either person may answer that the numbers differ: the answer sends JOIN_DECISION
@@ -132,7 +134,8 @@ var (
 // JoinOptions are the settings of a join on the new device. Identity is the identity of the new device, made by
 // Create with key number 0 before the join. Code is the joining code that the person has typed. Inviter is the
 // identifier of the device that shows the code, and the join is refused with WRONG_DEVICE_KEY when another
-// device answers. DeviceName is the name that the new device gets (0 to 100 bytes of UTF-8).
+// device answers: the administering device, or a member that adds a further device of its own person (G-56).
+// DeviceName is the name that the new device gets (0 to 100 bytes of UTF-8).
 //
 // Number is required (JS-15). It is called once, in its own goroutine, after both openings are checked, with the
 // number of the join, which the person compares with the number of the inviting device. Its context ends when the
@@ -773,8 +776,9 @@ type joinAnswer struct {
 
 // AcceptJoin runs the join of section 12 over conn with a new device that has the code of inv, and returns
 // the request once both openings have been exchanged and checked. It takes over conn and closes it on every
-// error. A device that is not the administrator gets NOT_ADMIN before a byte is sent (JS-7). The code is used
-// up when the newcomer's opening has arrived (JS-4). ctx governs the whole request.
+// error. The inviter is the administrator, or a member that is listed in the base in force and not removed (OD-1);
+// any other device gets its error before a byte is sent (JS-7). The code is used up when the newcomer's opening
+// has arrived (JS-4). ctx governs the whole request.
 func (g *Group) AcceptJoin(ctx context.Context, conn net.Conn, inv *Invitation) (*JoinRequest, error) {
 	return acceptJoin(ctx, conn, g, inv, nil)
 }
@@ -787,7 +791,7 @@ func acceptJoin(ctx context.Context, conn net.Conn, g *Group, inv *Invitation, h
 	if inv == nil {
 		return nil, invalidArgument(conn, errNilInvitation)
 	}
-	err := g.checkJoinAdmin()
+	err := g.checkInviter()
 	if err == nil {
 		err = inv.Err()
 	}
@@ -936,8 +940,10 @@ func (r *JoinRequest) LogValue() slog.Value {
 	return slog.StringValue(joinRequestHidden)
 }
 
-// Approve approves the new device with the administrator's approval a. The checks of the approval come
-// first (JS-7): a failed check returns its error, sends nothing, and leaves the request open. Then
+// Approve approves the new device with the approval a of the person at this device. The administrator approves
+// a new person, or a further device of its own person with OwnDevice. A member approves only with OwnDevice; any
+// other approval gets NOT_ADMIN. The checks of the approval come first (JS-7): a failed check returns its error,
+// sends nothing, and leaves the request open. Then
 // JOIN_DECISION 1 is sent, the new device is stored once its JOIN_READY has come (G-56), the package is
 // sent, and the JOIN_DONE of the new device completes the join (JS-8). The result is nil when it completes.
 // The end of ctx ends the join. After the device is stored, every failure is JOIN_NOT_COMPLETED (JS-12).
@@ -1127,7 +1133,7 @@ func (r *JoinRequest) frame(f frame) (bool, error) {
 			return true, r.fail(err)
 		}
 		// G-56: the new device is stored after its JOIN_READY, and then the package is sent (JS-8).
-		pkg, err := r.g.addNewPerson(r.pending.ctx, r.opening, r.pending.approval)
+		pkg, err := r.g.admit(r.pending.ctx, r.opening, r.pending.approval)
 		if err != nil {
 			return true, r.fail(err)
 		}
