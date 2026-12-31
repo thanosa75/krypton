@@ -1192,6 +1192,82 @@ func TestRelayGateDestinationRefusedStatus(t *testing.T) {
 	}
 }
 
+// TestRelayGateWhoEndedFirstN46 checks who ended a connection, on both sides of
+// RetryNodeEnd. Only an end by the node from 10 s on is no refusal: the gate then stays
+// with the same relay, reports no reason, keeps the region in the map and allows a new
+// connection after RetryFirst. Every other end moves to the next relay.
+func TestRelayGateWhoEndedFirstN46(t *testing.T) {
+	s := DefaultSettings()
+	cases := []struct {
+		name    string
+		byNode  bool
+		lived   time.Duration
+		refusal bool
+	}{
+		{"node before 10 s", true, s.RetryNodeEnd - time.Millisecond, true},
+		{"node at 10 s", true, s.RetryNodeEnd, false},
+		{"node after 1 min", true, s.RetryReset, false},
+		{"relay at 10 s", false, s.RetryNodeEnd, true},
+		{"relay after 1 min", false, s.RetryReset, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			regions := gateRegionsFor(1, 2)
+			second := regions[0].Relays[0]
+			second.Host = "second.example.com"
+			regions[0].Relays = append(regions[0].Relays, second)
+			f := newGateFixture(t, regions, s)
+
+			local := dialGate(t, f.gate.groups[0].ports[0])
+			relay := f.relay.next(t)
+			defer func() { _ = relay.Close() }()
+			waitFor(t, "connection is up", func() bool { return stateOf(t, f.gate, 1).Status == RelayConnected })
+			f.clock.Advance(c.lived)
+			if c.byNode {
+				_ = local.Close()
+			} else {
+				_ = relay.Close()
+			}
+			var st RelayRegionState
+			waitFor(t, "the end is counted", func() bool {
+				st = stateOf(t, f.gate, 1)
+				return st.Status == RelayWaiting && st.Until.After(f.clock.Now())
+			})
+
+			wantCur, wantRegions := 0, 2
+			if c.refusal {
+				wantCur, wantRegions = 1, 1
+			}
+			f.gate.mu.Lock()
+			cur := f.gate.groups[0].cur
+			f.gate.mu.Unlock()
+			if cur != wantCur || (st.Reason != nil) != c.refusal {
+				t.Fatalf("relay %d, reason %v; want relay %d, refusal %v", cur, st.Reason, wantCur, c.refusal)
+			}
+			if got := f.gate.regions(); len(got) != wantRegions {
+				t.Fatalf("regions in the map = %+v, want %d", got, wantRegions)
+			}
+			if got := st.Until.Sub(f.clock.Now()); got != s.RetryFirst {
+				t.Fatalf("wait = %v, want %v", got, s.RetryFirst)
+			}
+			if c.refusal {
+				return
+			}
+
+			// The node connects again at once: the gate holds it and dials after the pause.
+			_ = dialGate(t, f.gate.groups[0].ports[0])
+			waitFor(t, "the new connection is held", func() bool { return gateHolds(f.gate) })
+			if got := f.relay.dials(); got != 1 {
+				t.Fatalf("dials before the pause ended = %d, want 1", got)
+			}
+			f.clock.Advance(s.RetryFirst)
+			again := f.relay.next(t)
+			defer func() { _ = again.Close() }()
+			waitFor(t, "connected again", func() bool { return stateOf(t, f.gate, 1).Status == RelayConnected })
+		})
+	}
+}
+
 // seqIDs returns the identifiers 1 to n.
 func seqIDs(n int) []uint16 {
 	out := make([]uint16, n)

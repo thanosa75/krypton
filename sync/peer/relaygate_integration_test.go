@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -191,6 +192,87 @@ func (c *gateCountedConn) Close() error {
 		c.o.mu.Unlock()
 	})
 	return c.Conn.Close()
+}
+
+// TestRelayGateRebindIsNoRefusal is the regression test for a rebind of the node on a
+// relay without STUN. tailscale closes the DERP connection to the gate when it binds its
+// sockets again. The node ended that connection, so after RetryNodeEnd it is no refusal:
+// the region reports no reason and is connected again (N-46). RetryNodeEnd is shortened,
+// so that the test does not wait 10 s.
+func TestRelayGateRebindIsNoRefusal(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the rebind is provoked and checked on Linux only")
+	}
+	region := startTestRelay(t)
+	region.Relays[0].STUNPort = -1
+	settings := DefaultSettings()
+	settings.RetryNodeEnd = 100 * time.Millisecond
+	var logs syncBuffer
+	cfg := NodeConfig{
+		Identity: deviceIdentity(t),
+		Dir:      t.TempDir(),
+		Relays:   []NetRelayRegion{region},
+		Logger:   slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Settings: settings,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	var eng *tsnetEngine
+	n, err := startWithin(ctx, func(ctx context.Context) (*Node, error) {
+		return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
+			ec.policy.mu.Lock()
+			prev := ec.policy.dialer
+			if prev == nil {
+				prev = (&net.Dialer{}).DialContext
+			}
+			ec.policy.dialer = loopbackDialer(prev)
+			ec.policy.mu.Unlock()
+			e, err := newTsnetEngine(ec)
+			if err == nil {
+				eng, _ = e.(*tsnetEngine)
+			}
+			return e, err
+		})
+	})
+	if err != nil {
+		t.Fatalf("start node: %v\n%s", err, relayDiagnostics(logs.String()))
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	logOnFailure(t, n, &logs)
+
+	// The first connections are short ones of the netcheck. Wait for one that stays open
+	// well beyond RetryNodeEnd.
+	var since time.Time
+	var changed <-chan struct{}
+	waitUntil(t, "a connection to the region stays open", func() bool {
+		states, next := n.RelayStates()
+		if next != changed || states[0].Status != RelayConnected {
+			changed, since = next, time.Now()
+			return false
+		}
+		return time.Since(since) > 5*settings.RetryNodeEnd
+	})
+
+	lc, err := eng.srv.LocalClient()
+	if err != nil {
+		t.Fatalf("local client: %v", err)
+	}
+	if err := lc.DebugAction(ctx, "rebind"); err != nil {
+		t.Fatalf("rebind: %v", err)
+	}
+	var st RelayRegionState
+	waitUntil(t, "the rebind ends the connection", func() bool {
+		states, next := n.RelayStates()
+		st = states[0]
+		return next != changed
+	})
+	if st.Status == RelayRefused || st.Reason != nil {
+		t.Fatalf("state after the rebind = %v, reason %v; want no refusal", st.Status, st.Reason)
+	}
+	waitUntil(t, "the region is connected again", func() bool {
+		states, _ := n.RelayStates()
+		return states[0].Status == RelayConnected
+	})
 }
 
 // TestRelayGateNodeConnects checks that a node reaches its region through the gate: the

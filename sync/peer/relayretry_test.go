@@ -304,6 +304,74 @@ func TestRelayRetryWaitingRandom(t *testing.T) {
 	}
 }
 
+// TestRelayRetryEndByNodeN46 checks both sides of RetryNodeEnd for an end by the node: from
+// 10 s the count does not rise and the wait is the first one; before that it is a refusal.
+// A connection of RetryReset or more still resets the count.
+func TestRelayRetryEndByNodeN46(t *testing.T) {
+	s := DefaultSettings()
+	cases := []struct {
+		name      string
+		connected bool
+		lived     time.Duration
+		refusal   bool
+		count     int // after three refusals before the connection
+		wait      time.Duration
+	}{
+		{"failed dial", false, time.Hour, true, 4, 8 * time.Second},
+		{"just below 10 s", true, s.RetryNodeEnd - time.Nanosecond, true, 4, 8 * time.Second},
+		{"exactly 10 s", true, s.RetryNodeEnd, false, 3, s.RetryFirst},
+		{"just below 1 min", true, s.RetryReset - time.Nanosecond, false, 3, s.RetryFirst},
+		{"1 min", true, s.RetryReset, false, 0, s.RetryFirst},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRelayRetry(s, zeroRandom)
+			now := retryStart
+			for range 3 {
+				if !r.begin(now) {
+					t.Fatal("begin refused")
+				}
+				now = r.end(now)
+			}
+			if !r.begin(now) {
+				t.Fatal("begin after the wait refused")
+			}
+			if c.connected {
+				r.established(now)
+			}
+			end := now.Add(c.lived)
+			until, refusal := r.endByNode(end)
+			if refusal != c.refusal || r.count != c.count || until.Sub(end) != c.wait {
+				t.Fatalf("endByNode = wait %v, refusal %v, count %d; want %v, %v, %d",
+					until.Sub(end), refusal, r.count, c.wait, c.refusal, c.count)
+			}
+			if r.begin(until.Add(-time.Nanosecond)) {
+				t.Fatal("a new attempt started before the wait ended")
+			}
+			if !r.begin(until) {
+				t.Fatal("no new attempt at the end of the wait")
+			}
+		})
+	}
+}
+
+// TestRelayRetryEndByNodeVariesN46 checks the random variation of the pause, and that
+// endByNode without an open attempt changes nothing.
+func TestRelayRetryEndByNodeVariesN46(t *testing.T) {
+	s := DefaultSettings()
+	r := newRelayRetry(s, maxRandom)
+	if until, refusal := r.endByNode(retryStart); !until.IsZero() || refusal {
+		t.Fatalf("endByNode without an attempt = %v, %v", until, refusal)
+	}
+	r.begin(retryStart)
+	r.established(retryStart)
+	end := retryStart.Add(s.RetryNodeEnd)
+	until, _ := r.endByNode(end)
+	if got, want := until.Sub(end), relayWait(1, math.MaxUint16, s); got != want || got <= s.RetryFirst {
+		t.Fatalf("pause = %v, want %v", got, want)
+	}
+}
+
 // TestCryptoRandom16 checks that the production source returns values that change.
 func TestCryptoRandom16(t *testing.T) {
 	seen := map[uint16]bool{}

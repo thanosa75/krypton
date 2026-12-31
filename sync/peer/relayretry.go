@@ -1,7 +1,7 @@
-// Wait after a refusal of a relay region (N-46).
+// Wait after a refusal of a relay region, and after an end by the node (N-46).
 //
-// Inputs: the Settings of the node (RetryFirst, RetryMax, RetryVariation, RetryReset),
-// a random value from 0 to 65,535 for each refusal, and the times that the caller
+// Inputs: the Settings of the node (RetryFirst, RetryMax, RetryVariation, RetryReset,
+// RetryNodeEnd), a random value from 0 to 65,535 for each wait, and the times that the caller
 // passes in. Outputs: the time at which a new connection to the region may start,
 // and whether a region is waiting now. Calls: crypto/rand, encoding/binary, math,
 // math/bits and package time only. No clock, goroutine or lock: the caller of
@@ -118,6 +118,30 @@ func (r *relayRetry) end(now time.Time) time.Time {
 	r.open = false
 	r.up = false
 	return r.until
+}
+
+// endByNode closes the open attempt at now, for a connection that the node ended first.
+// If the upstream connection existed for at least RetryNodeEnd, the end is no refusal:
+// the count does not rise, and the wait is that of the first refusal. A connection of
+// RetryReset or more resets the count, as in end. A shorter connection, and a dial that
+// failed, are refusals, because the node also hangs up after a rate message. It returns
+// the end of the wait and whether the attempt counted as a refusal. Without an open
+// attempt, it changes nothing.
+func (r *relayRetry) endByNode(now time.Time) (time.Time, bool) {
+	if !r.open {
+		return r.until, false
+	}
+	lived := now.Sub(r.since)
+	if !r.up || lived < r.settings.RetryNodeEnd {
+		return r.end(now), true
+	}
+	if lived >= r.settings.RetryReset {
+		r.count = 0
+	}
+	r.until = now.Add(relayWait(1, r.random(), r.settings))
+	r.open = false
+	r.up = false
+	return r.until, false
 }
 
 // waiting returns the end of the wait and true while the wait runs at now.

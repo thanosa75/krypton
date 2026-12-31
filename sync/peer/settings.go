@@ -35,6 +35,8 @@ type Settings struct {
 	RetryVariation int
 	// RetryReset is the connection time that resets the count of refusals of a relay (N-46).
 	RetryReset time.Duration
+	// RetryNodeEnd is the connection time from which an end by the node is not a refusal of a relay (N-46).
+	RetryNodeEnd time.Duration
 	// RelayRate is the traffic of one group through its relays, in bytes per second (N-47).
 	RelayRate int64
 	// RelayWindow is the window over which RelayRate is measured (N-47).
@@ -56,6 +58,7 @@ func DefaultSettings() Settings {
 		RetryMax:         5 * time.Minute,
 		RetryVariation:   20,
 		RetryReset:       1 * time.Minute,
+		RetryNodeEnd:     10 * time.Second,
 		RelayRate:        256 * 1024,
 		RelayWindow:      10 * time.Second,
 		AnnounceInterval: 60 * time.Second,
@@ -78,6 +81,7 @@ func (s Settings) validate() error {
 		{"RetryFirst", s.RetryFirst},
 		{"RetryMax", s.RetryMax},
 		{"RetryReset", s.RetryReset},
+		{"RetryNodeEnd", s.RetryNodeEnd},
 		{"RelayWindow", s.RelayWindow},
 		{"AnnounceInterval", s.AnnounceInterval},
 	}

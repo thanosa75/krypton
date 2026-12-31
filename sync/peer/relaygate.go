@@ -13,11 +13,13 @@
 // NetRelay (netpolicy.go), the Clock, the callback, and package net. Log lines hold the
 // region and the cause, never a key or a token.
 //
-// Obligations: N-46 the retry state of each region is relayRetry, and a connection that
-// ended counts as a refusal; N-47 every byte of the
-// relay connections goes through the one limiter of the gate; N-48 regions in a wait
-// are left out of regions while another region is not waiting; N-49 at most one upstream
-// connection per region, and no second local connection is dialled while one is open.
+// Obligations: N-46 the retry state of each region is relayRetry. A connection that ended
+// counts as a refusal, except one that the node ended first after RetryNodeEnd or more:
+// then the region keeps its relay and pauses for the first wait. N-47 every byte of the
+// relay connections goes through the one limiter of the gate. N-48 regions in a wait
+// after a refusal are left out of regions while another region is not in such a wait.
+// N-49 at most one upstream connection per region, and no second local connection is
+// dialled while one is open.
 //
 // When the last attempt reached the relay and the wait is no longer than the longest first
 // wait, the gate holds one local connection of the region and dials for it when the wait is
@@ -78,7 +80,8 @@ type RelayStatus int
 const (
 	// RelayConnected means that the connection to the region is open.
 	RelayConnected RelayStatus = iota + 1
-	// RelayWaiting means that a wait after a refusal runs, or that the first attempt has not failed yet.
+	// RelayWaiting means that a wait after a refusal runs, or that there is no refusal to
+	// report: before the first one, and after an end by the node that is none (N-46).
 	RelayWaiting
 	// RelayRefused means that the wait is over, or that the region cannot be used, and no connection exists.
 	RelayRefused
@@ -105,10 +108,12 @@ type RelayRegionState struct {
 	// Status is connected, waiting or refused.
 	Status RelayStatus
 	// Until is the end of the wait when Status is RelayWaiting. Before the first attempt
-	// it is the time at which the gate started.
+	// it is the time at which the gate started. After an end by the node that is no refusal,
+	// it is the time from which a new attempt may start, which can be in the past.
 	Until time.Time
 	// Reason is the last refusal when the region waits, and the cause when it is refused.
-	// It is nil when the region is connected, and when the first attempt has not failed.
+	// It is nil when the region is connected, when the first attempt has not failed, and
+	// after an end by the node that is no refusal.
 	Reason error
 }
 
@@ -135,7 +140,7 @@ type gateRegion struct {
 	up     bool        // the upstream connection of the open attempt exists
 	held   bool        // a local connection waits for the end of the wait
 	reach  bool        // the last attempt that ended had reached the relay
-	last   error       // the last refusal, before the region is reported; nil before the first
+	last   error       // the last refusal; nil before the first and after an end that is none
 	stop   func() bool // stops the timer that ends the current wait; nil when none runs
 }
 
@@ -327,8 +332,8 @@ func (g *relayGate) serve(r *gateRegion, idx int, local net.Conn, waited <-chan 
 		src = &earlyConn{Conn: local, early: early}
 	}
 	var up net.Conn
-	cause := g.carry(r, idx, src, &up)
-	g.finish(r, local, up, cause)
+	byNode, cause := g.carry(r, idx, src, &up)
+	g.finish(r, local, up, byNode, cause)
 }
 
 // awaitAttempt waits for the end of the wait of a held connection and opens its attempt. It
@@ -399,12 +404,13 @@ func (c *earlyConn) Read(p []byte) (int, error) {
 }
 
 // carry dials the relay of the listener and copies the bytes until one side ends. It
-// returns the cause of the end. A panic becomes errRelayPanic, so that finish always runs.
-func (g *relayGate) carry(r *gateRegion, idx int, local net.Conn, up *net.Conn) (cause error) {
+// reports whether the side of the node ended first, and returns the cause of the end.
+// A panic becomes errRelayPanic, so that finish always runs.
+func (g *relayGate) carry(r *gateRegion, idx int, local net.Conn, up *net.Conn) (byNode bool, cause error) {
 	defer func() {
 		if p := recover(); p != nil {
 			g.logger.Error("relay gate connection failed", "region", r.id)
-			cause = errRelayPanic
+			byNode, cause = false, errRelayPanic
 		}
 	}()
 	relay := r.relays[idx]
@@ -413,11 +419,11 @@ func (g *relayGate) carry(r *gateRegion, idx int, local net.Conn, up *net.Conn) 
 	conn, err := g.dial(dctx, "tcp", address)
 	cancel()
 	if err != nil {
-		return err
+		return false, err
 	}
 	*up = conn
 	if err := g.established(r, conn); err != nil {
-		return err
+		return false, err
 	}
 	return g.copyBoth(local, conn)
 }
@@ -441,31 +447,41 @@ func (g *relayGate) established(r *gateRegion, up net.Conn) error {
 	return nil
 }
 
+// pumpEnd says how one direction of a copy ended: the connection whose read or write
+// failed, or nil when neither connection did, and the error.
+type pumpEnd struct {
+	side net.Conn
+	err  error
+}
+
 // copyBoth copies both directions. When one direction ends, both connections close, and
-// the function returns after the other direction has ended too.
-func (g *relayGate) copyBoth(local, up net.Conn) error {
+// the function returns after the other direction has ended too. The direction that ends
+// first says which side ended the connection: it reports true for the side of the node.
+func (g *relayGate) copyBoth(local, up net.Conn) (bool, error) {
 	ctx, cancel := context.WithCancel(g.ctx)
 	defer cancel()
-	ends := make(chan error, 2)
+	ends := make(chan pumpEnd, 2)
 	go func() { ends <- g.pump(ctx, up, local) }()
 	go func() { ends <- g.pump(ctx, local, up) }()
 	first := <-ends
 	cancel()
 	_ = local.Close()
 	_ = up.Close()
-	if second := <-ends; first == nil {
-		return second
+	second := <-ends
+	cause := first.err
+	if cause == nil {
+		cause = second.err
 	}
-	return first
+	return first.side == local, cause
 }
 
 // pump copies from src to dst. Each read is taken from the limiter before it is written,
 // so a read waits while the limiter waits. The bytes read before an end are written first.
-func (g *relayGate) pump(ctx context.Context, dst, src net.Conn) (err error) {
+func (g *relayGate) pump(ctx context.Context, dst, src net.Conn) (end pumpEnd) {
 	defer func() {
 		if p := recover(); p != nil {
 			g.logger.Error("relay gate copy failed")
-			err = errRelayPanic
+			end = pumpEnd{err: errRelayPanic}
 		}
 	}()
 	buf := make([]byte, g.limiter.chunk())
@@ -473,21 +489,22 @@ func (g *relayGate) pump(ctx context.Context, dst, src net.Conn) (err error) {
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			if err := g.limiter.take(ctx, n); err != nil {
-				return err
+				return pumpEnd{err: err}
 			}
 			if _, err := dst.Write(buf[:n]); err != nil {
-				return err
+				return pumpEnd{side: dst, err: err}
 			}
 		}
 		if rerr != nil {
-			return rerr
+			return pumpEnd{side: src, err: rerr}
 		}
 	}
 }
 
-// finish closes the connections of an attempt and counts it as a refusal (N-46). The
-// region then waits, and the next relay of the region is the one the map gives.
-func (g *relayGate) finish(r *gateRegion, local, up net.Conn, cause error) {
+// finish closes the connections of an attempt and ends it (N-46). A refusal moves the
+// region to its next relay, which the map then gives. An end by the node that is no
+// refusal keeps the relay. In both cases a wait follows.
+func (g *relayGate) finish(r *gateRegion, local, up net.Conn, byNode bool, cause error) {
 	_ = local.Close()
 	if up != nil {
 		_ = up.Close()
@@ -501,14 +518,23 @@ func (g *relayGate) finish(r *gateRegion, local, up net.Conn, cause error) {
 		delete(g.conns, up)
 	}
 	g.served--
-	until := r.retry.end(g.clock.Now())
+	var until time.Time
+	refusal := true
+	if byNode {
+		until, refusal = r.retry.endByNode(g.clock.Now())
+	} else {
+		until = r.retry.end(g.clock.Now())
+	}
 	r.up = false
 	r.reach = up != nil
-	r.last = cause
-	if n := len(r.relays); n > 0 {
-		r.cur = (r.cur + 1) % n
+	r.last = nil
+	if refusal {
+		r.last = cause
+		if n := len(r.relays); n > 0 {
+			r.cur = (r.cur + 1) % n
+		}
 	}
-	g.logger.Debug("relay gate attempt ended", "region", r.id, "error", cause)
+	g.logger.Debug("relay gate attempt ended", "region", r.id, "byNode", byNode, "refusal", refusal, "error", cause)
 	g.armLocked(r, until)
 	g.changedLocked()
 	call := g.callbackLocked()
@@ -577,15 +603,17 @@ func (g *relayGate) runCallback() {
 	g.onChange()
 }
 
-// inWait reports whether the region waits at now. The caller holds g.mu.
-func (g *relayGate) inWait(r *gateRegion, now time.Time) bool {
+// inRefusalWait reports whether the region waits after a refusal at now. The pause after an
+// end by the node that is no refusal does not count. The caller holds g.mu.
+func (g *relayGate) inRefusalWait(r *gateRegion, now time.Time) bool {
 	_, ok := r.retry.waiting(now)
-	return ok
+	return ok && r.last != nil
 }
 
 // regions returns the relay regions for the control server. Each region gives one STUN-only
 // entry for each relay with a STUN port, and one gated entry for its current relay. A region
-// in a wait is left out while another region is not waiting (N-48); when all wait, all stay.
+// in a wait after a refusal is left out while another region is not in one (N-48); when all
+// are, all stay.
 // The result is the same for the same state, so that the control server sees no change.
 func (g *relayGate) regions() []NetRelayRegion {
 	g.mu.Lock()
@@ -593,13 +621,13 @@ func (g *relayGate) regions() []NetRelayRegion {
 	now := g.clock.Now()
 	free := 0
 	for _, r := range g.groups {
-		if !g.inWait(r, now) {
+		if !g.inRefusalWait(r, now) {
 			free++
 		}
 	}
 	out := make([]NetRelayRegion, 0, len(g.groups))
 	for _, r := range g.groups {
-		if free > 0 && g.inWait(r, now) {
+		if free > 0 && g.inRefusalWait(r, now) {
 			continue
 		}
 		out = append(out, mapRegion(r))
@@ -669,9 +697,13 @@ func (g *relayGate) stateLocked(r *gateRegion, now time.Time) RelayRegionState {
 		s.Status, s.Until, s.Reason = RelayWaiting, until, reasonOf(r.id, r.last)
 		return s
 	}
-	if r.retry.count == 0 {
-		// Before the first attempt and during the first dial there is no refusal yet.
-		s.Status, s.Until = RelayWaiting, g.started
+	if r.last == nil {
+		// Before the first attempt, during the first dial, and after an end by the node
+		// that is no refusal, there is no refusal to report.
+		s.Status, s.Until = RelayWaiting, r.retry.until
+		if s.Until.IsZero() {
+			s.Until = g.started
+		}
 		return s
 	}
 	return refused(r.last)

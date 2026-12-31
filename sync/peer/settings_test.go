@@ -11,7 +11,7 @@ import (
 // settingNames lists every field of Settings. A new field must be added here and in validate.
 var settingNames = []string{
 	"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait",
-	"RetryFirst", "RetryMax", "RetryVariation", "RetryReset", "RelayRate", "RelayWindow",
+	"RetryFirst", "RetryMax", "RetryVariation", "RetryReset", "RetryNodeEnd", "RelayRate", "RelayWindow",
 	"AnnounceInterval",
 }
 
@@ -28,6 +28,7 @@ func TestDefaultSettings(t *testing.T) {
 		RetryMax:         5 * time.Minute,
 		RetryVariation:   20,
 		RetryReset:       time.Minute,
+		RetryNodeEnd:     10 * time.Second,
 		RelayRate:        256 * 1024,
 		RelayWindow:      10 * time.Second,
 		AnnounceInterval: 60 * time.Second,
