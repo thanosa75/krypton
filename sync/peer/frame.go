@@ -59,6 +59,20 @@ const (
 	frameHandoverOffer frameType = 0x15
 	// frameHandoverAccept is HANDOVER_ACCEPT (G-48). Its payload is exactly 5,358 bytes.
 	frameHandoverAccept frameType = 0x16
+	// frameJoinProof is JOIN_PROOF (section 12). Its payload is exactly 32 bytes, the MAC of G-51.
+	frameJoinProof frameType = 0x20
+	// frameJoinCommit is JOIN_COMMIT (section 12). Its payload is exactly 32 bytes, the commitment of G-52.
+	frameJoinCommit frameType = 0x21
+	// frameJoinOpen is JOIN_OPEN (section 12). Its payload is 6,370 to 6,470 bytes, the opening of G-52.
+	frameJoinOpen frameType = 0x22
+	// frameJoinDecision is JOIN_DECISION (section 12). Its payload is exactly 1 byte.
+	frameJoinDecision frameType = 0x23
+	// frameJoinReady is JOIN_READY (section 12). Its payload is empty.
+	frameJoinReady frameType = 0x24
+	// frameJoinPackage is JOIN_PACKAGE (section 12). Its payload has the layout of LIST_PART, 10 to 65,009 bytes.
+	frameJoinPackage frameType = 0x25
+	// frameJoinDone is JOIN_DONE (section 12). Its payload is exactly 3,450 bytes, the signed confirmation.
+	frameJoinDone frameType = 0x26
 )
 
 const (
@@ -74,6 +88,15 @@ const (
 	handoverOfferLength = 64
 	// handoverAcceptLength is the exact payload of HANDOVER_ACCEPT.
 	handoverAcceptLength = 5358
+	// joinMACLength is the exact payload of JOIN_PROOF and of JOIN_COMMIT: a SHA-256 or HMAC-SHA-256 value.
+	joinMACLength = 32
+	// joinOpenMinLength and joinOpenMaxLength bound the payload of JOIN_OPEN (G-52).
+	joinOpenMinLength = 6370
+	joinOpenMaxLength = 6470
+	// joinDecisionLength is the exact payload of JOIN_DECISION.
+	joinDecisionLength = 1
+	// joinDoneLength is the exact payload of JOIN_DONE, which is the signed confirmation.
+	joinDoneLength = signedConfirmationLength
 )
 
 // limits returns the minimum and the maximum payload length of a type, and whether
@@ -104,6 +127,19 @@ func limits(t frameType) (minimum, maximum uint32, known bool) {
 		return handoverOfferLength, handoverOfferLength, true
 	case frameHandoverAccept:
 		return handoverAcceptLength, handoverAcceptLength, true
+	// The join types of section 12. JOIN_PACKAGE has the range of LIST_PART, and JOIN_READY is empty.
+	case frameJoinProof, frameJoinCommit:
+		return joinMACLength, joinMACLength, true
+	case frameJoinOpen:
+		return joinOpenMinLength, joinOpenMaxLength, true
+	case frameJoinDecision:
+		return joinDecisionLength, joinDecisionLength, true
+	case frameJoinReady:
+		return 0, 0, true
+	case frameJoinPackage:
+		return listPartMinLength, listPartMaxLength, true
+	case frameJoinDone:
+		return joinDoneLength, joinDoneLength, true
 	}
 	return 0, 0, false
 }

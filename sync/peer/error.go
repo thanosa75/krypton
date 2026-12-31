@@ -8,7 +8,12 @@
 // removal notice. It runs a network node for each group. It also opens
 // sessions over a connection of the caller, and a session proves the group key
 // before it carries data. It finds the devices of a group on the local network and opens a session to the
-// address found. The joining protocol does not exist yet.
+// address found. The joining protocol is split over joinmessage.go (the proofs,
+// the opening and its commitment, the decision and the sealed keys), keymessage.go
+// (the signed key messages sealed to a newcomer), recordexchange.go (the encrypted
+// exchange of device records), joingroup.go (the steps that add a person and store
+// a joined group) and joinsession.go (the join session, with the frames of
+// frame.go).
 package peer
 
 import (
@@ -61,7 +66,19 @@ const (
 	OldCounter              Code = "OLD_COUNTER"
 	WrongKeyNumber          Code = "WRONG_KEY_NUMBER"
 	KeysMissing             Code = "KEYS_MISSING"
-	NotAdmin                Code = "NOT_ADMIN"
+)
+
+// The refusals of section 14 of PEER_GROUPS_SPEC.md for the joining protocol and the key messages.
+// Each value is the name of the refusal in that table.
+const (
+	NotAdmin           Code = "NOT_ADMIN"
+	CommitmentMismatch Code = "COMMITMENT_MISMATCH"
+	IdentityMismatch   Code = "IDENTITY_MISMATCH"
+	NumbersDiffer      Code = "NUMBERS_DIFFER"
+	WrongRecipient     Code = "WRONG_RECIPIENT"
+	NoAccess           Code = "NO_ACCESS"
+	KeyNotOpened       Code = "KEY_NOT_OPENED"
+	KeyCheckFailed     Code = "KEY_CHECK_FAILED"
 )
 
 // CodeListDiffers is the end of the list exchange with differing confirmations (G-49). The
@@ -147,6 +164,19 @@ const (
 	CodeConnectionFailed Code = "CONNECTION_FAILED"
 	// CodeRefused: the other device refused with a reason that this package does not know (P-73).
 	CodeRefused Code = "REFUSED"
+)
+
+// The codes below end a join on this device. They are local to this package and are never sent as REFUSE;
+// they are not in section 14 of PEER_GROUPS_SPEC.md.
+const (
+	// JoinRejected: the person at the inviting device rejected the newcomer (JOIN_DECISION 3).
+	JoinRejected Code = "JOIN_REJECTED"
+	// InvitationEnded: the invitation ended before the approval (JOIN_DECISION 4).
+	InvitationEnded Code = "INVITATION_ENDED"
+	// JoinNotCompleted: the administrator's Approve stored the new device, but the join did not end with JOIN_DONE.
+	// The new device may or may not be a complete member: it is complete when it has the package and its first
+	// normal session brings the confirmation. Until then the administrator lists it as not completed (G-56).
+	JoinNotCompleted Code = "JOIN_NOT_COMPLETED"
 )
 
 // ErrRefused is in the chain of an error that the other device reported with REFUSE.

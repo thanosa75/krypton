@@ -1106,6 +1106,7 @@ func TestDamagedGroup(t *testing.T) {
 // names another group or another link, and a create link whose admin is another device. The objects are signed
 // with the group signing key of the scenario, so only the names are wrong.
 func TestLoadRefusesForgedGroups(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	intact := newMemoryStore()
 	g := newScenarioGroup(t, intact)
@@ -1121,9 +1122,18 @@ func TestLoadRefusesForgedGroups(t *testing.T) {
 	for i := range other {
 		other[i] = 0x55
 	}
-	var otherAdmin DeviceID
-	otherAdmin[0] = 0x42
-	adminLink, adminID := forgeLink(t, otherAdmin)
+	// The phone of the fixture is listed with valid keys, as the admin of the link, and the device of the store
+	// (whose keys differ from the fixture's) is not listed at all.
+	fx := fixtures(t)
+	listed := fx.phone.entry
+	adminLink, adminID := forgeLink(t, listed.id)
+	unlisted := scenarioBase(t, intact, listed.id, adminID, adminID).body()
+	unlisted.people = []personEntry{{id: listed.person, name: "Admin"}}
+	unlisted.devices = []deviceEntry{listed}
+	unlistedBody, err := unlisted.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		name  string
@@ -1144,10 +1154,10 @@ func TestLoadRefusesForgedGroups(t *testing.T) {
 			cause: errBaseOtherGroup,
 		},
 		{
-			name:  "admin is another device",
+			name:  "device is not listed in the base",
 			link:  adminLink,
-			base:  signScenario(t, labelSignBase, scenarioBase(t, intact, device, adminID, adminID).encoded(t)),
-			cause: errNotAdmin,
+			base:  signScenario(t, labelSignBase, unlistedBody),
+			cause: errNotListed,
 		},
 	}
 	for _, tc := range tests {
@@ -1169,6 +1179,7 @@ func TestLoadRefusesForgedGroups(t *testing.T) {
 // error is searched for each form of each secret. The recovery secret may appear only as the kit text, which is
 // base32 and so has none of the forms searched.
 func TestNoPrintableSecret(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	typ := reflect.TypeFor[*Group]()
 	var got []string
@@ -1176,10 +1187,12 @@ func TestNoPrintableSecret(t *testing.T) {
 		got = append(got, typ.Method(i).Name)
 	}
 	// Accept and Dial are the exchange of the member list (listexchange.go, KR-032).
+	// AcceptJoin (joinsession.go), NotCompleted and RemoveNotCompleted (joingroup.go) are the admin's
+	// side of the join (KR-035).
 	// SetRelayRegions changes the relay regions of the group (groupregions.go, N-29).
 	// RemovalUnconfirmed, RemoveDevice and RemovePerson are the removal (removal.go, KR-038); they return
 	// device ids and errors, never a key.
-	want := []string{"Accept", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "RemovalUnconfirmed", "RemoveDevice", "RemovePerson", "SetRelayRegions", "SignedBase", "SignedLink"}
+	want := []string{"Accept", "AcceptJoin", "Apply", "CheckKit", "Dial", "Format", "ID", "Identity", "KitChecked", "KitText", "Members", "NotCompleted", "RemovalUnconfirmed", "RemoveDevice", "RemoveNotCompleted", "RemovePerson", "SetRelayRegions", "SignedBase", "SignedLink"}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods of *Group = %v, want %v", got, want)

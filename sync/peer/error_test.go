@@ -13,6 +13,7 @@ import (
 // TestRefusalCodesAreInTheSpecification checks that each refusal code of section 14 of PEER_GROUPS_SPEC.md
 // appears there as the first cell of a table row, with the value of the code.
 func TestRefusalCodesAreInTheSpecification(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../doc/PEER_GROUPS_SPEC.md") // #nosec G304 -- fixed path of a committed specification
 	if err != nil {
 		t.Fatal(err)
@@ -23,7 +24,9 @@ func TestRefusalCodesAreInTheSpecification(t *testing.T) {
 		peer.BrokenChain, peer.RecoveryKeyChanged, peer.RecoveryKeyReused, peer.ReplacedRecoveryKey, peer.LostFork,
 		peer.StaleLink, peer.OlderVersion, peer.SameVersionLost, peer.KeyNumberTooLow, peer.AdminMissing,
 		peer.DeviceRemoved, peer.UnknownSigner, peer.AdditionByRemovedDevice, peer.OtherPerson,
-		peer.AdditionConflict, peer.OldCounter, peer.WrongKeyNumber, peer.KeysMissing, peer.NotAdmin,
+		peer.AdditionConflict, peer.OldCounter, peer.WrongKeyNumber, peer.KeysMissing,
+		peer.NotAdmin, peer.CommitmentMismatch, peer.IdentityMismatch, peer.NumbersDiffer,
+		peer.WrongRecipient, peer.NoAccess, peer.KeyNotOpened, peer.KeyCheckFailed,
 	}
 	for _, c := range codes {
 		row := "| `" + string(c) + "` |"

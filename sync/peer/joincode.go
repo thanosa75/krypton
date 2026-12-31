@@ -1,11 +1,14 @@
-// Joining code (N-07 to N-09) and the newcomer's proof of the code secret (G-51).
+// Joining code (N-07 to N-09), the proofs of the code secret (G-51) and the keys
+// derived from it for the join (G-54) and for the record exchange (N-15).
 //
 // Inputs: the relay region chosen by the inviting device, 16 random bytes from
 // crypto/rand (newJoinCode), the text typed or scanned by the newcomer
 // (ParseJoinCode) and the session binding of JoinBinding, which the caller
-// fills from the connection (NewcomerProof).
-// Outputs: JoinCode, its text (also the QR content), the newcomer's proof and
-// *Error values with a code from error.go. No output holds the secret.
+// fills from the connection (NewcomerProof, InviterProof), the exporter of the
+// connection (deliveryKeys) and the label of the exchange message (exchangeKey).
+// Outputs: JoinCode, its text (also the QR content), the proofs, the delivery
+// key and nonce, the exchange key and *Error values with a code from error.go.
+// No output holds the secret.
 // Calls to other components: none. No network, no storage, no log.
 package peer
 
@@ -37,10 +40,15 @@ const (
 	// joinAlphabet is the base58 alphabet of N-08. It has no 0, O, I or l.
 	joinAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
+	joinNonceLength = 12 // bytes of the AES-256-GCM nonce of JOIN_PACKAGE, G-54
+
 	labelPrefix            = "krypton/v1/"
 	labelJoinCodeChecksum  = "join-code-checksum"
 	labelJoinProofKey      = "join-proof-key"
 	labelJoinProofNewcomer = "join-proof-newcomer"
+	labelJoinProofInviter  = "join-proof-inviter"
+	labelJoinDeliveryKey   = "join-delivery-key"
+	labelJoinDeliveryNonce = "join-delivery-nonce"
 
 	joinCodeHidden = "joining code (hidden)"
 )
@@ -157,20 +165,63 @@ func (c JoinCode) LogValue() slog.Value {
 // HMAC-SHA-256 with the proof key derived from the secret. The zero value
 // gives CODE_MALFORMED.
 func (c JoinCode) NewcomerProof(b JoinBinding) ([]byte, error) {
+	return c.proof(labelJoinProofNewcomer, b)
+}
+
+// InviterProof returns the inviter's MAC of the binding (G-51), with label
+// join-proof-inviter. The zero value gives CODE_MALFORMED.
+func (c JoinCode) InviterProof(b JoinBinding) ([]byte, error) {
+	return c.proof(labelJoinProofInviter, b)
+}
+
+// proof is the MAC of the binding under the proof key, with the given role label.
+func (c JoinCode) proof(label string, b JoinBinding) ([]byte, error) {
 	if c.secret == nil {
 		return nil, &Error{Code: JoinCodeMalformed}
 	}
 	key, err := derive(c.secret[:], labelJoinProofKey, nil)
 	if err != nil {
-		return nil, fmt.Errorf("newcomer proof: %w", err)
+		return nil, fmt.Errorf("%s: %w", label, err)
 	}
 	m := hmac.New(sha256.New, key)
 	context := make([]byte, 0, 3*joinIdentifierLen)
 	context = append(context, b.Exporter[:]...)
 	context = append(context, b.Newcomer[:]...)
 	context = append(context, b.Inviter[:]...)
-	_, _ = m.Write(info(labelJoinProofNewcomer, context))
+	_, _ = m.Write(info(label, context))
 	return m.Sum(nil), nil
+}
+
+// deliveryKeys returns the AES-256-GCM key and the 12-byte nonce that protect the
+// JOIN_PACKAGE of one join (G-54). Both come from the join secret and the exporter
+// of the connection. The zero value gives CODE_MALFORMED.
+func (c JoinCode) deliveryKeys(exporter [joinIdentifierLen]byte) (key, nonce []byte, err error) {
+	if c.secret == nil {
+		return nil, nil, &Error{Code: JoinCodeMalformed}
+	}
+	key, err = derive(c.secret[:], labelJoinDeliveryKey, exporter[:])
+	if err != nil {
+		return nil, nil, fmt.Errorf("delivery key: %w", err)
+	}
+	nonce, err = derive(c.secret[:], labelJoinDeliveryNonce, exporter[:])
+	if err != nil {
+		return nil, nil, fmt.Errorf("delivery nonce: %w", err)
+	}
+	return key, nonce[:joinNonceLength], nil
+}
+
+// exchangeKey returns the key that protects a JOIN_REQUEST or JOIN_ANSWER message
+// of the record exchange (N-15). It is derived from the join secret with the
+// label of the message kind and an empty context. The zero value gives CODE_MALFORMED.
+func (c JoinCode) exchangeKey(label string) ([]byte, error) {
+	if c.secret == nil {
+		return nil, &Error{Code: JoinCodeMalformed}
+	}
+	key, err := derive(c.secret[:], label, nil)
+	if err != nil {
+		return nil, fmt.Errorf("exchange key: %w", err)
+	}
+	return key, nil
 }
 
 // codeBytes returns the 21 bytes: version, region, secret and checksum (N-07).

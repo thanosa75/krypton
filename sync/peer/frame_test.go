@@ -220,6 +220,79 @@ func TestListFrameLimits(t *testing.T) {
 	}
 }
 
+// TestJoinFrameLengths pins the payload lengths of the join types 0x20 to 0x26 (section 12): each
+// length at the edge of its range is accepted, and one byte beyond it is refused.
+func TestJoinFrameLengths(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		kind   frameType
+		length int
+		want   Code
+	}{
+		{kind: frameJoinProof, length: 31, want: CodeMalformedMessage},
+		{kind: frameJoinProof, length: 32},
+		{kind: frameJoinProof, length: 33, want: CodeMessageTooLong},
+		{kind: frameJoinCommit, length: 31, want: CodeMalformedMessage},
+		{kind: frameJoinCommit, length: 32},
+		{kind: frameJoinCommit, length: 33, want: CodeMessageTooLong},
+		{kind: frameJoinOpen, length: 6369, want: CodeMalformedMessage},
+		{kind: frameJoinOpen, length: 6370},
+		{kind: frameJoinOpen, length: 6470},
+		{kind: frameJoinOpen, length: 6471, want: CodeMessageTooLong},
+		{kind: frameJoinDecision, length: 0, want: CodeMalformedMessage},
+		{kind: frameJoinDecision, length: 1},
+		{kind: frameJoinDecision, length: 2, want: CodeMessageTooLong},
+		{kind: frameJoinReady, length: 0},
+		{kind: frameJoinReady, length: 1, want: CodeMessageTooLong},
+		{kind: frameJoinPackage, length: 9, want: CodeMalformedMessage},
+		{kind: frameJoinPackage, length: 10},
+		{kind: frameJoinPackage, length: 65009},
+		{kind: frameJoinPackage, length: 65010, want: CodeMessageTooLong},
+		{kind: frameJoinDone, length: 3449, want: CodeMalformedMessage},
+		{kind: frameJoinDone, length: 3450},
+		{kind: frameJoinDone, length: 3451, want: CodeMessageTooLong},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("type %#x, %d bytes", uint8(tt.kind), tt.length), func(t *testing.T) {
+			_, err := readFrame(bytes.NewReader(encodeFrame(tt.kind, make([]byte, tt.length))), allowAll)
+			if got := codeOf(err); got != tt.want {
+				t.Errorf("code = %q, want %q (error: %v)", got, tt.want, err)
+			}
+		})
+	}
+	for _, kind := range []frameType{0x27, 0x17} {
+		if _, _, known := limits(kind); known {
+			t.Errorf("type %#x is known, want unknown", uint8(kind))
+		}
+	}
+}
+
+// TestJoinFramesOutOfOrder checks that each join type 0x20 to 0x26 is refused as out of order by the
+// readers of the other stages: PROOF, DATA, LIST_STATE, LIST_PART or LIST_DONE, and CONFIRM (P-27, X-4).
+func TestJoinFramesOutOfOrder(t *testing.T) {
+	t.Parallel()
+	stages := []struct {
+		name    string
+		allowed func(frameType) bool
+	}{
+		{name: "proofOnly", allowed: proofOnly},
+		{name: "dataOnly", allowed: dataOnly},
+		{name: "onlyListState", allowed: onlyListState},
+		{name: "partOrDone", allowed: partOrDone},
+		{name: "onlyConfirm", allowed: onlyConfirm},
+	}
+	for _, stage := range stages {
+		for kind := frameJoinProof; kind <= frameJoinDone; kind++ {
+			t.Run(fmt.Sprintf("%s, type %#x", stage.name, uint8(kind)), func(t *testing.T) {
+				_, err := readFrame(bytes.NewReader(encodeFrame(kind, nil)), stage.allowed)
+				if got := codeOf(err); got != CodeMessageOutOfOrder {
+					t.Errorf("code = %q, want %q (error: %v)", got, CodeMessageOutOfOrder, err)
+				}
+			})
+		}
+	}
+}
+
 // TestListFrameVectors checks the four list frames of doc/vectors/groups.json: each frame is accepted by
 // readFrame at its exact length, and encodeFrame gives the same bytes from its payload.
 func TestListFrameVectors(t *testing.T) {

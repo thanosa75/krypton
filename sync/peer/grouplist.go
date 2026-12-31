@@ -212,9 +212,11 @@ func (g *Group) mergeLocked(parsed []*signedObject) (*listState, []Refusal, erro
 }
 
 // commit makes next the state in force, and writes the base and the changes first when they
-// differ from cur (L-4, L-5). The caller holds g.list.mu. A failed write leaves the state in force unchanged.
-func (g *Group) commit(ctx context.Context, cur, next *listState) error {
-	if sameState(cur, next) {
+// differ from cur (L-4, L-5). The extra public items, if any, are written in the same call of
+// replaceItems, so that a join writes the key messages with the base (J-6). The caller holds
+// g.list.mu. A failed write leaves the state in force unchanged.
+func (g *Group) commit(ctx context.Context, cur, next *listState, extra ...Item) error {
+	if sameState(cur, next) && len(extra) == 0 {
 		g.list.state = next
 		return nil
 	}
@@ -226,6 +228,7 @@ func (g *Group) commit(ctx context.Context, cur, next *listState) error {
 		{Name: baseName, Availability: Public, value: bytes.Clone(next.base.raw)},
 		{Name: changesName, Availability: Public, value: changes},
 	}
+	items = append(items, extra...)
 	if err := replaceItems(ctx, g.store, items); err != nil {
 		return err
 	}

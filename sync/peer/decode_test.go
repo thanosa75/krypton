@@ -99,13 +99,18 @@ func vectorOf(t testing.TB, load func() (vectorDocument, error), name string) ve
 // input returns the named input of a vector.
 func (v vectorEntry) input(t testing.TB, name string) []byte {
 	t.Helper()
-	for _, in := range v.Inputs {
-		if in.Name == name {
-			return decodeHex(t, in.Hex)
-		}
+	return decodeHex(t, v.inputHex(t, name))
+}
+
+// inputHex returns the hex text of the named input. The test stops when there is no such input, so the
+// function never returns a constant (a constant return reads as a hardcoded nonce to gosec, G407).
+func (v vectorEntry) inputHex(t testing.TB, name string) string {
+	t.Helper()
+	i := slices.IndexFunc(v.Inputs, func(in vectorInput) bool { return in.Name == name })
+	if i < 0 {
+		t.Fatalf("vector %s has no input %s", v.Name, name)
 	}
-	t.Fatalf("vector %s has no input %s", v.Name, name)
-	return nil
+	return v.Inputs[i].Hex
 }
 
 // output returns the output of a vector.
@@ -625,6 +630,61 @@ func TestDeviceRecordVectors(t *testing.T) {
 		_, err := parseRecord(v.output(t))
 		wantRefusal(t, err, MalformedObject)
 	})
+}
+
+// TestJoinRecordVector checks that the join record of N-15 decodes with key number 0, and that encode
+// gives the bytes of the vector back.
+func TestJoinRecordVector(t *testing.T) {
+	t.Parallel()
+	raw := vectorOf(t, networkDocument, "device-record-join").output(t)
+	rec, err := parseJoinRecord(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.keyNumber != 0 || rec.sequence != 1 {
+		t.Errorf("key number %d and sequence %d, want 0 and 1", rec.keyNumber, rec.sequence)
+	}
+	if !slices.Equal(rec.regions, []uint16{10, 4, 21}) {
+		t.Errorf("regions = %v, want [10 4 21]", rec.regions)
+	}
+	want := []netip.AddrPort{
+		netip.MustParseAddrPort("192.0.2.10:41641"),
+		netip.MustParseAddrPort("[2001:db8::10]:41641"),
+	}
+	if !slices.Equal(rec.addresses, want) {
+		t.Errorf("addresses = %v, want %v", rec.addresses, want)
+	}
+	got, err := rec.encode()
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Errorf("encode = %x, want %x", got, raw)
+	}
+}
+
+// TestJoinRecordRefusals changes the join record of the vector, and checks that parseJoinRecord refuses
+// a member record, a key number other than 0 and a tunnel address that does not follow from the key.
+func TestJoinRecordRefusals(t *testing.T) {
+	t.Parallel()
+	join := vectorOf(t, networkDocument, "device-record-join").output(t)
+	const keyOffset = 1 + identifierLength // version and device identifier
+	const tunnelOffset = keyOffset + 4 + 8 + networkKeyLength + networkKeyLength
+	member := vectorOf(t, networkDocument, "device-record-member").output(t)
+	tests := []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "member record", raw: member},
+		{name: "key number 1", raw: func() []byte { b := slices.Clone(join); b[keyOffset+3] = 1; return b }()},
+		{name: "tunnel address changed", raw: func() []byte { b := slices.Clone(join); b[tunnelOffset] ^= 0xff; return b }()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseJoinRecord(tt.raw)
+			wantRefusal(t, err, MalformedObject)
+		})
+	}
 }
 
 // TestRecordRefusals changes the member record of the vector, and checks the refusal of each change.

@@ -52,7 +52,7 @@ type Invitation struct {
 }
 
 // Join is one connection that has proved the code. It holds the invitation
-// until it is released or opened, or until joinTimeAfterProof after its proof.
+// until it is released or opened, or until its deadline (deadline).
 type Join struct {
 	inv      *Invitation
 	proved   time.Time
@@ -226,9 +226,26 @@ func (j *Join) Release() {
 	}
 }
 
+// deadline is the time at which a join that has not opened ends by time: the later of the end of
+// the invitation and joinTimeAfterProof after its proof (VD-64). A waiting join sets its timer to
+// this instant. The fields it reads do not change after NewInvitation, so no lock is needed.
+func (j *Join) deadline() time.Time {
+	d := j.proved.Add(joinTimeAfterProof)
+	if end := j.inv.created.Add(j.inv.lifetime); end.After(d) {
+		d = end
+	}
+	return d
+}
+
+// timeUpLocked reports whether both windows have passed: the lifetime of the code and the
+// joinTimeAfterProof after the proof. It is the same test as the deadline. It must hold the lock of the invitation.
+func (j *Join) timeUpLocked(now time.Time) bool {
+	return elapsed(j.proved, now) >= joinTimeAfterProof && elapsed(j.inv.created, now) >= j.inv.lifetime
+}
+
 // Err returns nil while the join may go on. Otherwise it gives INVITATION_CANCELLED
 // when the context has ended or a cancel stopped the join, and TIMED_OUT when the join
-// was released or 120 s have passed since its proof before it opened.
+// was released, or when the deadline (deadline) has passed before it opened.
 func (j *Join) Err() error {
 	now := j.inv.lock()
 	defer j.inv.unlock()
@@ -236,7 +253,7 @@ func (j *Join) Err() error {
 }
 
 // stateLocked gives the state of the join. It must hold the lock of the invitation.
-// The 120 s apply only before Open: after it, the join has sent JOIN_OPEN and is not stopped by time.
+// The deadline applies only before Open: after it, the join has sent JOIN_OPEN and is not stopped by time.
 func (j *Join) stateLocked(now time.Time) error {
 	if j.inv.ctx.Err() != nil || j.stopped {
 		return &Error{Code: InvitationCancelled}
@@ -244,16 +261,16 @@ func (j *Join) stateLocked(now time.Time) error {
 	if j.opened {
 		return nil
 	}
-	if j.released || elapsed(j.proved, now) >= joinTimeAfterProof {
+	if j.released || j.timeUpLocked(now) {
 		return &Error{Code: TimedOut}
 	}
 	return nil
 }
 
 // liveLocked reports whether the join still holds the invitation: it has not
-// been released or opened, and its 120 s have not run out. It must hold the lock of the invitation.
+// been released or opened, and the deadline has not passed. It must hold the lock of the invitation.
 func (j *Join) liveLocked(now time.Time) bool {
-	return !j.released && !j.opened && elapsed(j.proved, now) < joinTimeAfterProof
+	return !j.released && !j.opened && !j.timeUpLocked(now)
 }
 
 // lock takes mu and refreshes the state at the current time, which it returns.

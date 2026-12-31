@@ -40,6 +40,8 @@ const (
 	listSilence = 60 * time.Second
 	// alpn is the application protocol of a session (P-12).
 	alpn = "krypton-peer"
+	// joinALPN is the application protocol of a join (PEER_GROUPS_SPEC section 12).
+	joinALPN = "krypton-join"
 )
 
 var (
@@ -403,6 +405,33 @@ func (s *Session) accepts(allowed func(frameType) bool) func(frameType) bool {
 // certificate of the transport key (P-06). It returns the connection and the
 // identifier of the other device (P-08).
 func negotiate(ctx context.Context, conn net.Conn, id *Identity, dialler bool, allowed map[DeviceID]bool) (*tls.Conn, DeviceID, error) {
+	return negotiateWith(ctx, conn, id, dialler, sessionProfile(allowed))
+}
+
+// tlsProfile is what one kind of connection accepts in its handshake: the protocol name
+// (ALPN), and the devices whose certificate it takes. A join accepts any device, because the
+// newcomer does not know the key of the inviter before the handshake (PEER_GROUPS_SPEC
+// section 12); the join proof then binds the two sides instead. A session accepts only the
+// devices in allowed.
+type tlsProfile struct {
+	alpn      string
+	allowed   map[DeviceID]bool
+	anyDevice bool
+}
+
+// sessionProfile is the profile of a session between devices of one group.
+func sessionProfile(allowed map[DeviceID]bool) tlsProfile {
+	return tlsProfile{alpn: alpn, allowed: allowed}
+}
+
+// joinProfile is the profile of a join (ALPN krypton-join). Its connections never carry a
+// session, and a session never carries a join, because the ALPN differs (checkProfile).
+func joinProfile() tlsProfile {
+	return tlsProfile{alpn: joinALPN, anyDevice: true}
+}
+
+// negotiateWith is negotiate for a given profile.
+func negotiateWith(ctx context.Context, conn net.Conn, id *Identity, dialler bool, prof tlsProfile) (*tls.Conn, DeviceID, error) {
 	key, err := id.signingKey(ctx, KeyTransport)
 	if err != nil {
 		return nil, DeviceID{}, err
@@ -416,10 +445,10 @@ func negotiate(ctx context.Context, conn net.Conn, id *Identity, dialler bool, a
 		MinVersion:             tls.VersionTLS13,
 		MaxVersion:             tls.VersionTLS13,
 		CurvePreferences:       []tls.CurveID{tls.X25519MLKEM768},
-		NextProtos:             []string{alpn},
+		NextProtos:             []string{prof.alpn},
 		SessionTicketsDisabled: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			return checkPeer(cs, allowed)
+			return checkProfile(cs, prof)
 		},
 	}
 	wrapped := &cutConn{Conn: conn}
@@ -447,14 +476,20 @@ func negotiate(ctx context.Context, conn net.Conn, id *Identity, dialler bool, a
 // It runs before the other side proves possession of its key (CertificateVerify), so
 // it only refuses and does not accept.
 func checkPeer(cs tls.ConnectionState, allowed map[DeviceID]bool) error {
+	return checkProfile(cs, sessionProfile(allowed))
+}
+
+// checkProfile is checkPeer for a given profile. A profile with anyDevice takes the
+// certificate of any device, and the proof of the join checks the device later.
+func checkProfile(cs tls.ConnectionState, prof tlsProfile) error {
 	peer, err := checkCertificate(cs.PeerCertificates)
 	if err != nil {
 		return err
 	}
-	if !allowed[peer] {
+	if !prof.anyDevice && !prof.allowed[peer] {
 		return &Error{Code: CodeWrongDeviceKey, Err: errUnexpectedDevice}
 	}
-	if cs.NegotiatedProtocol != alpn {
+	if cs.NegotiatedProtocol != prof.alpn {
 		return &Error{Code: CodeHandshakeFailed, Err: errNoALPN}
 	}
 	if cs.Version != tls.VersionTLS13 || cs.CurveID != tls.X25519MLKEM768 {

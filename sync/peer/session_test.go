@@ -1087,6 +1087,92 @@ func TestClassicalPeer(t *testing.T) {
 	})
 }
 
+// TestJoinProfileALPN pins that a join and a session refuse each other by protocol name (PEER_GROUPS_SPEC
+// section 12). A join takes the certificate of any device, because the newcomer does not know the
+// inviter's key before the handshake; a session takes only the devices it allows.
+func TestJoinProfileALPN(t *testing.T) {
+	t.Parallel()
+	id := freshIdentity(t)
+	key, err := id.signingKey(t.Context(), KeyTransport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, leaf := selfSigned(t, key)
+	joinState := tls.ConnectionState{
+		PeerCertificates:   []*x509.Certificate{leaf},
+		NegotiatedProtocol: joinALPN,
+		Version:            tls.VersionTLS13,
+		CurveID:            tls.X25519MLKEM768,
+	}
+	sessionState := joinState
+	sessionState.NegotiatedProtocol = alpn
+	allowed := map[DeviceID]bool{id.DeviceID(): true}
+
+	if err := checkProfile(joinState, joinProfile()); err != nil {
+		t.Fatalf("a join is refused: %v", err)
+	}
+	checkCode(t, checkProfile(joinState, sessionProfile(allowed)), CodeHandshakeFailed)
+	checkCode(t, checkProfile(sessionState, joinProfile()), CodeHandshakeFailed)
+	if err := checkProfile(sessionState, sessionProfile(allowed)); err != nil {
+		t.Fatalf("a session of an allowed device is refused: %v", err)
+	}
+	checkCode(t, checkProfile(sessionState, sessionProfile(map[DeviceID]bool{})), CodeWrongDeviceKey)
+}
+
+// TestJoinAndSessionRefuseEachOther runs real handshakes: a join client against a session listener,
+// and a session client against a join listener. Neither handshake may succeed.
+func TestJoinAndSessionRefuseEachOther(t *testing.T) {
+	t.Parallel()
+	joiner, member := freshIdentity(t), freshIdentity(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cases := []struct {
+		name          string
+		dialID, lisID *Identity
+		dialP, lisP   tlsProfile
+	}{
+		{
+			name:   "join client, session listener",
+			dialID: joiner, lisID: member,
+			dialP: joinProfile(),
+			lisP:  sessionProfile(map[DeviceID]bool{joiner.DeviceID(): true}),
+		},
+		{
+			name:   "session client, join listener",
+			dialID: member, lisID: joiner,
+			dialP: sessionProfile(map[DeviceID]bool{joiner.DeviceID(): true}),
+			lisP:  joinProfile(),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			defer func() { _ = a.Close() }()
+			defer func() { _ = b.Close() }()
+			done := make(chan error, 2)
+			go func() {
+				_, _, err := negotiateWith(ctx, a, tc.dialID, true, tc.dialP)
+				if err != nil {
+					_ = a.Close()
+				}
+				done <- err
+			}()
+			go func() {
+				_, _, err := negotiateWith(ctx, b, tc.lisID, false, tc.lisP)
+				if err != nil {
+					_ = b.Close()
+				}
+				done <- err
+			}()
+			for range 2 {
+				if err := <-done; err == nil {
+					t.Error("a handshake between a join and a session succeeded")
+				}
+			}
+		})
+	}
+}
+
 // TestClassicalServers pins criterion 3 for the dialler: a real listener that offers only X25519,
 // or TLS 1.2 at most, makes Dial fail with HANDSHAKE_FAILED. The control is a listener of the
 // profile with the same identity certificate, which must succeed, so that the refusals come from
@@ -1397,6 +1483,7 @@ func TestChangedOrCutStream(t *testing.T) {
 // stage (P-24). Each error is answered with REFUSE, except a REFUSE that is itself broken
 // (P-74), and a REFUSE with an unknown number is only received.
 func TestOutOfOrderAndMalformed(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		raw      []byte
@@ -1405,7 +1492,9 @@ func TestOutOfOrderAndMalformed(t *testing.T) {
 	}{
 		{name: "DATA without payload", raw: encodeFrame(frameData, nil), code: CodeMalformedMessage, answered: true},
 		{name: "second PROOF", raw: encodeFrame(frameProof, make([]byte, 36)), code: CodeMessageOutOfOrder, answered: true},
-		{name: "unknown type", raw: encodeFrame(0x20, nil), code: CodeMalformedMessage, answered: true},
+		// 0x20 to 0x26 are the frames of a join (frame.go), which a session refuses as out of order.
+		{name: "unknown type", raw: encodeFrame(0x30, nil), code: CodeMalformedMessage, answered: true},
+		{name: "join frame in a session", raw: encodeFrame(frameJoinProof, make([]byte, 32)), code: CodeMessageOutOfOrder, answered: true},
 		{name: "DATA above the limit", raw: []byte{frameVersion, byte(frameData), 0, 1, 0, 1}, code: CodeMessageTooLong, answered: true},
 		{name: "REFUSE with one byte", raw: encodeFrame(frameRefuse, []byte{0}), code: CodeMalformedMessage, answered: false},
 		{name: "REFUSE with an unknown number", raw: encodeRefuse(99), code: CodeRefused, answered: false},

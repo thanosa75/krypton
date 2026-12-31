@@ -575,6 +575,18 @@ func parseRemoval(body []byte) (*removalBody, error) {
 // region slots hold the used regions first, with no repeat, and unused slots (0)
 // after them. The tunnel address must follow from the network key and the device.
 func parseRecord(body []byte) (*recordBody, error) {
+	return parseRecordAs(body, false)
+}
+
+// parseJoinRecord decodes the device record of the join exchange (N-15). It is parseRecord
+// with the key number 0 that the exchange requires, in place of the key number from 1.
+func parseJoinRecord(body []byte) (*recordBody, error) {
+	return parseRecordAs(body, true)
+}
+
+// parseRecordAs is the shared decoder of a device record. The join flag sets the key number
+// that is accepted: 0 for the join exchange, and from 1 otherwise. Every other check is the same.
+func parseRecordAs(body []byte, join bool) (*recordBody, error) {
 	if len(body) < recordHeadLength {
 		return nil, malformed("device record has %d bytes, want at least %d", len(body), recordHeadLength)
 	}
@@ -600,7 +612,11 @@ func parseRecord(body []byte) (*recordBody, error) {
 	tunnel := r.take("tunnel address", tunnelAddressLength)
 	slots := r.take("relay regions", recordRegions*2)
 	r.u8("number of addresses")
-	r.require(rec.keyNumber >= 1, "record key number starts from 1")
+	if join {
+		r.require(rec.keyNumber == 0, "record key number of the join is 0")
+	} else {
+		r.require(rec.keyNumber >= 1, "record key number starts from 1")
+	}
 	r.require(rec.sequence >= 1, "record sequence number starts from 1")
 
 	if r.err == nil {
