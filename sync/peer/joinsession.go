@@ -12,7 +12,7 @@ package peer
 // proof.go) with joinProfile, the frames of frame.go (encodeFrame, readFrame, limits), the messages of
 // joinmessage.go (openings, commitments, decisions, sealed keys), NewcomerProof and InviterProof of
 // joincode.go, the invitation of invitation.go (Code, Err, Prove, Open, Release, deadline, its clock and
-// context), writeObject and listAssembler of listexchange.go, checkAdmin, checkApproval, addNewPerson,
+// context), writeObject and listAssembler of listexchange.go, checkJoinAdmin, checkApproval, addNewPerson,
 // completeJoin and storeJoined of joingroup.go, and the Clock of clock.go. Nothing here writes to a log. The
 // code, the keys and the openings are not in any error text or in Format.
 //
@@ -641,7 +641,7 @@ func acceptJoin(ctx context.Context, conn net.Conn, g *Group, inv *Invitation, h
 	if inv == nil {
 		return nil, invalidArgument(conn, errNilInvitation)
 	}
-	err := g.checkAdmin()
+	err := g.checkJoinAdmin()
 	if err == nil {
 		err = inv.Err()
 	}

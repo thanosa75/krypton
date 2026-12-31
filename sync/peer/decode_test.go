@@ -328,18 +328,50 @@ func TestBaseDevicesAndPeopleRefusals(t *testing.T) {
 	})
 }
 
-// TestBaseRegionsMustAscend encodes two relay regions in order and then swaps them in the body.
-func TestBaseRegionsMustAscend(t *testing.T) {
-	body, err := fixtureSharedBase(t).encode()
+// TestBaseRegionsKeepOrder checks that the relay regions of a base keep the order of the group (N-29).
+// A descending list decodes in its order. A region given twice is refused, next to the other one or not.
+func TestBaseRegionsKeepOrder(t *testing.T) {
+	b := fixtureSharedBase(t)
+	b.relayRegions = []uint16{5, 2, 9}
+	body, err := b.encode()
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := baseHeadLength + 2 + len("Family") + 2
-	swapped := slices.Clone(body)
-	copy(swapped[first:first+2], body[first+2:first+4])
-	copy(swapped[first+2:first+4], body[first:first+2])
-	_, err = parseBase(swapped)
-	wantRefusal(t, err, MalformedObject)
+	got, err := parseBase(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.relayRegions, []uint16{5, 2, 9}) {
+		t.Fatalf("regions %v, want 5 2 9 in their order", got.relayRegions)
+	}
+
+	b.relayRegions = []uint16{9, 2, 5}
+	if body, err = b.encode(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = parseBase(body); err != nil {
+		t.Fatalf("a descending list refused: %v", err)
+	}
+	if !slices.Equal(got.relayRegions, []uint16{9, 2, 5}) {
+		t.Fatalf("regions %v, want 9 2 5 in their order", got.relayRegions)
+	}
+
+	// Change the bytes of the regions 5, 2, 9 in the body: the second and the third one repeat the first.
+	for _, dup := range []struct {
+		name  string
+		index int
+		value uint16
+	}{{"neighbouring repeat", 1, 5}, {"repeat that is not neighbouring", 2, 5}} {
+		b.relayRegions = []uint16{5, 2, 9}
+		body, err := b.encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary.BigEndian.PutUint16(body[first+2*dup.index:], dup.value)
+		_, err = parseBase(body)
+		wantRefusal(t, err, MalformedObject)
+	}
 }
 
 // TestBaseRefusals changes a base byte by byte, at the offsets of its fixed fields, its relay list
@@ -730,9 +762,11 @@ func TestParseObjectSizes(t *testing.T) {
 		size int
 		want Code
 	}{
-		{"unknown kind", ObjectKind(6), 100, CodeInvalidArgument},
+		{"unknown kind", ObjectKind(7), 100, CodeInvalidArgument},
 		{"confirmation one byte short", ObjectConfirmation, signedConfirmationLength - 1, MalformedObject},
 		{"confirmation one byte over", ObjectConfirmation, signedConfirmationLength + 1, LimitExceeded},
+		{"removal one byte short", ObjectRemovalNotice, signedRemovalLength - 1, MalformedObject},
+		{"removal one byte over", ObjectRemovalNotice, signedRemovalLength + 1, LimitExceeded},
 		{"link one byte short", ObjectLink, linkBodyLength + signatureLength - 1, MalformedObject},
 		{"link one byte over", ObjectLink, linkBodyLength + signatureLength + 1, LimitExceeded},
 		{"empty base", ObjectBase, 0, MalformedObject},
@@ -744,8 +778,8 @@ func TestParseObjectSizes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			raw := make([]byte, tt.size)
-			if tt.kind == ObjectConfirmation {
-				// The format is checked before the length of a confirmation; give it a valid one.
+			if tt.kind == ObjectConfirmation || tt.kind == ObjectRemovalNotice {
+				// The format is checked before the length of a confirmation or a notice; give it a valid one.
 				raw[0] = objectFormat
 			}
 			_, err := parseObject(tt.kind, raw)
@@ -1106,6 +1140,7 @@ func TestObjectLimitsMatchSpec(t *testing.T) {
 		{"`sign-base`", maxBaseSigned},
 		{"`sign-addition`", maxAdditionSigned},
 		{"`sign-update`", maxUpdateSigned},
+		{"`sign-removal`", signedRemovalLength},
 	}
 	for _, s := range signed {
 		found := false
@@ -1135,6 +1170,7 @@ func FuzzParseObject(f *testing.F) {
 		{ObjectBase, groupsDocument, "base-vault-access"},
 		{ObjectAddition, groupsDocument, "addition"},
 		{ObjectUpdate, groupsDocument, "device-update"},
+		{ObjectRemovalNotice, groupsDocument, "removal-notice"},
 		{ObjectDeviceRecord, networkDocument, "device-record-signature"},
 	}
 	for _, s := range seeds {
@@ -1191,6 +1227,65 @@ func TestConfirmationVector(t *testing.T) {
 	}
 	if _, err := openObject(publicOf(t, v.input(t, "seed")), labelSignConfirmation, signed); err != nil {
 		t.Fatalf("the signature does not verify with the transport key of the seed: %v", err)
+	}
+}
+
+// TestRemovalNoticeVector checks the removal notice vector: the object parses, its body is the vector's body
+// (so the layout of section 3.5 holds), and its signature verifies with the group signing key of the seed (G-19).
+// A changed byte of the body gives BAD_SIGNATURE.
+func TestRemovalNoticeVector(t *testing.T) {
+	v := vectorOf(t, groupsDocument, "removal-notice")
+	body := v.input(t, "body")
+	signed := v.output(t)
+	o, err := parseObject(ObjectRemovalNotice, signed)
+	check(t, err)
+	if !bytes.Equal(o.body, body) {
+		t.Fatal("the body of the object is not the body of the vector")
+	}
+	if !bytes.Equal(encodeRemoval(*o.removal), body) {
+		t.Fatal("encodeRemoval does not give back the body of the vector")
+	}
+	key := publicOf(t, v.input(t, "seed"))
+	if _, err := openObject(key, labelSignRemoval, signed); err != nil {
+		t.Fatalf("the signature does not verify with the group signing key of the seed: %v", err)
+	}
+	changed := slices.Clone(signed)
+	changed[10] ^= 0x01
+	if _, err := openObject(key, labelSignRemoval, changed); err == nil {
+		t.Fatal("a changed body still verifies")
+	}
+}
+
+// TestParseRemovalRefusals checks the refusals of a removal notice body, each signed validly so that only
+// the body is wrong: a format that is not 1 gives UNKNOWN_FORMAT, a zero base version gives MALFORMED_OBJECT,
+// a body of another length gives MALFORMED_OBJECT when shorter and LIMIT_EXCEEDED when longer.
+func TestParseRemovalRefusals(t *testing.T) {
+	v := vectorOf(t, groupsDocument, "removal-notice")
+	key := fixturePrivateKey(t, v.input(t, "seed"))
+	valid := v.input(t, "body")
+	if len(valid) != removalBodyLength {
+		t.Fatalf("the body of the vector has %d bytes, want %d", len(valid), removalBodyLength)
+	}
+	with := func(f func([]byte) []byte) []byte {
+		signed, err := signObject(key, labelSignRemoval, f(bytes.Clone(valid)))
+		check(t, err)
+		return signed
+	}
+	tests := []struct {
+		name   string
+		signed []byte
+		want   Code
+	}{
+		{"format 2", with(func(b []byte) []byte { b[0] = 2; return b }), UnknownFormat},
+		{"base version 0", with(func(b []byte) []byte { clear(b[65:73]); return b }), MalformedObject},
+		{"body 112 bytes", with(func(b []byte) []byte { return b[:112] }), MalformedObject},
+		{"body 114 bytes", with(func(b []byte) []byte { return append(b, 0) }), LimitExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseObject(ObjectRemovalNotice, tt.signed)
+			wantRefusal(t, err, tt.want)
+		})
 	}
 }
 

@@ -20,6 +20,7 @@ func TestRefusalCodesAreInTheSpecification(t *testing.T) {
 	spec := string(raw)
 	codes := []peer.Code{
 		peer.UnknownFormat, peer.MalformedObject, peer.LimitExceeded, peer.WrongGroup, peer.BadSignature,
+		peer.BrokenChain, peer.RecoveryKeyChanged, peer.RecoveryKeyReused, peer.ReplacedRecoveryKey, peer.LostFork,
 		peer.StaleLink, peer.OlderVersion, peer.SameVersionLost, peer.KeyNumberTooLow, peer.AdminMissing,
 		peer.DeviceRemoved, peer.UnknownSigner, peer.AdditionByRemovedDevice, peer.OtherPerson,
 		peer.AdditionConflict, peer.OldCounter, peer.WrongKeyNumber, peer.KeysMissing,
@@ -111,12 +112,14 @@ func TestCodeText(t *testing.T) {
 		{code: peer.CodeDestinationRefused, want: "DESTINATION_REFUSED"},
 		{code: peer.CodeNodeStopped, want: "NODE_STOPPED"},
 		{code: peer.CodeNodeFailed, want: "NODE_FAILED"},
+		{code: peer.CodeNoRelay, want: "NO_RELAY"},
 		{code: peer.CodeTimeout, want: "TIMEOUT"},
 		{code: peer.CodeDeviceRemoved, want: "DEVICE_REMOVED"},
 		{code: peer.CodeWrongKit, want: "WRONG_KIT"},
 		{code: peer.CodeLocalPermission, want: "LOCAL_NETWORK_PERMISSION"},
 		{code: peer.CodeMulticastBlocked, want: "MULTICAST_BLOCKED"},
 		{code: peer.CodeDeviceNotFound, want: "DEVICE_NOT_FOUND"},
+		{code: peer.CodeRemoveSelf, want: "ADMIN_CANNOT_REMOVE_ITSELF"},
 		{code: peer.CodePeerClassicalOnly, want: "PEER_CLASSICAL_ONLY"},
 		{code: peer.CodeUnknownVersion, want: "UNKNOWN_VERSION"},
 		{code: peer.CodeWrongDeviceKey, want: "WRONG_DEVICE_KEY"},

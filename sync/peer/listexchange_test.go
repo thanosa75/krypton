@@ -227,7 +227,7 @@ func listsDevice(l *MemberList, id DeviceID) bool {
 	return false
 }
 
-// TestJoinPackageKinds pins the kinds that a JOIN_PACKAGE carries (JS-9): the kinds 1 to 7, which are
+// TestJoinPackageKinds pins the kinds that a JOIN_PACKAGE carries (JS-8): the kinds 1 to 7, which are
 // size-checked and the notices of 6 and 7 dropped, and one sealed key message of kind 9 of at most
 // joinPackageMaxLength bytes. A normal LIST_PART refuses kind 9, and a join refuses kind 8 and a
 // second sealed key message.
@@ -250,7 +250,7 @@ func TestJoinPackageKinds(t *testing.T) {
 
 	// Kinds 6 and 7 are taken as the list takes them: a notice of the right size is accepted and dropped,
 	// and a notice that is too large is refused.
-	for _, kind := range []ObjectKind{kindRemovalNotice, kindLeaveNotice} {
+	for _, kind := range []ObjectKind{ObjectRemovalNotice, kindLeaveNotice} {
 		a := &listAssembler{join: true}
 		if err := a.part(part(kind, 1, []byte{0})); err != nil {
 			t.Fatalf("kind %d of a join is refused: %v", kind, err)
@@ -258,7 +258,7 @@ func TestJoinPackageKinds(t *testing.T) {
 		if len(a.objects) != 0 {
 			t.Errorf("kind %d of a join is kept, want it dropped", kind)
 		}
-		tooLargeNotice := uint32(removalNoticeSigned + 1)
+		tooLargeNotice := uint32(signedRemovalLength + 1)
 		if kind == kindLeaveNotice {
 			tooLargeNotice = uint32(leaveNoticeSigned + 1)
 		}
@@ -280,15 +280,15 @@ func TestJoinPackageKinds(t *testing.T) {
 	// The sizes of a join count against maxListBytes as those of a list (X-5). Notices are completed
 	// without being parsed, so they fill the total up to the last byte, and one byte more is refused.
 	total2 := &listAssembler{join: true}
-	body := make([]byte, removalNoticeSigned)
-	count := maxListBytes / removalNoticeSigned
+	body := make([]byte, signedRemovalLength)
+	count := maxListBytes / signedRemovalLength
 	for range count {
-		if err := total2.part(part(kindRemovalNotice, removalNoticeSigned, body)); err != nil {
+		if err := total2.part(part(ObjectRemovalNotice, signedRemovalLength, body)); err != nil {
 			t.Fatalf("a notice within the list limit is refused: %v", err)
 		}
 	}
-	rest := maxListBytes - count*removalNoticeSigned
-	checkCode(t, total2.part(part(kindRemovalNotice, uint32(rest+1), nil)), CodeMalformedMessage)
+	rest := maxListBytes - count*signedRemovalLength
+	checkCode(t, total2.part(part(ObjectRemovalNotice, uint32(rest+1), nil)), CodeMalformedMessage)
 }
 
 // TestPairedDeviceAcceptedByOfflineDevice checks X-3 and X-9. The admin adds the laptop while the phone is offline.
@@ -550,18 +550,21 @@ func TestListPartChecks(t *testing.T) {
 		{name: "more bytes than the total", bad: true, parts: [][]byte{
 			listPartPayload(ObjectConfirmation, 4, 0, data(5)),
 		}},
-		{name: "removal notice at its exact size is dropped", parts: [][]byte{
-			listPartPayload(kindRemovalNotice, removalNoticeSigned, 0, data(removalNoticeSigned)),
+		{name: "removal notice over its size", bad: true, parts: [][]byte{
+			listPartPayload(ObjectRemovalNotice, signedRemovalLength+1, 0, data(signedRemovalLength+1)),
+		}},
+		{name: "leave notice at its exact size is dropped", parts: [][]byte{
+			listPartPayload(kindLeaveNotice, leaveNoticeSigned, 0, data(leaveNoticeSigned)),
 		}},
 		{name: "list beyond the announced limit", setup: func(a *listAssembler) { a.announced = maxListBytes - 1000 },
 			parts: [][]byte{listPartPayload(ObjectBase, 1001, 0, nil)}, bad: true},
 		{name: "list at the announced limit", setup: func(a *listAssembler) { a.announced = maxListBytes - 1 },
-			parts: [][]byte{listPartPayload(kindRemovalNotice, 1, 0, data(1))}},
+			parts: [][]byte{listPartPayload(kindLeaveNotice, 1, 0, data(1))}},
 		{name: "join base at its limit", join: true, parts: [][]byte{listPartPayload(ObjectBase, maxBaseSigned, 0, data(10))}},
 		{name: "join base over its limit", join: true, bad: true,
 			parts: [][]byte{listPartPayload(ObjectBase, maxBaseSigned+1, 0, nil)}},
 		{name: "join removal notice at its exact size is accepted", join: true,
-			parts: [][]byte{listPartPayload(kindRemovalNotice, removalNoticeSigned, 0, data(removalNoticeSigned))}},
+			parts: [][]byte{listPartPayload(ObjectRemovalNotice, signedRemovalLength, 0, data(signedRemovalLength))}},
 		{name: "join key message is unknown", join: true, bad: true,
 			parts: [][]byte{listPartPayload(kindKeyMessage, keyMessageSigned, 0, data(keyMessageSigned))}},
 		{name: "join list beyond the announced limit", join: true, bad: true,
@@ -569,7 +572,7 @@ func TestListPartChecks(t *testing.T) {
 			parts: [][]byte{listPartPayload(ObjectBase, 1001, 0, nil)}},
 		{name: "join list at the announced limit", join: true,
 			setup: func(a *listAssembler) { a.announced = maxListBytes - 1 },
-			parts: [][]byte{listPartPayload(kindRemovalNotice, 1, 0, data(1))}},
+			parts: [][]byte{listPartPayload(ObjectRemovalNotice, 1, 0, data(1))}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -592,6 +595,22 @@ func TestListPartChecks(t *testing.T) {
 	}
 }
 
+// TestListAssemblerKeepsRemovalNotice checks that a REMOVAL_NOTICE of a list is kept with the objects to take, so that
+// the removal check of the session finds it (criterion 2, Y-1). A notice that is dropped here would let a removed device
+// that is sent in a list go unnoticed by the device that takes it.
+func TestListAssemblerKeepsRemovalNotice(t *testing.T) {
+	t.Parallel()
+	f := fixtures(t)
+	n := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 4))
+	total, err := u32Length(uint64(len(n.raw)))
+	check(t, err)
+	a := &listAssembler{group: f.group, linkDigest: f.linkDigest}
+	check(t, a.part(listPartPayload(ObjectRemovalNotice, total, 0, n.raw)))
+	if len(a.objects) != 1 || a.objects[0].Kind != ObjectRemovalNotice || !bytes.Equal(a.objects[0].Bytes, n.raw) {
+		t.Fatalf("objects = %+v, want the one removal notice", a.objects)
+	}
+}
+
 // linkObject feeds one link object to the assembler as a single LIST_PART and returns the error of its
 // last part.
 func linkObject(a *listAssembler, raw []byte) error {
@@ -602,8 +621,10 @@ func linkObject(a *listAssembler, raw []byte) error {
 	return a.part(listPartPayload(ObjectLink, total, 0, raw))
 }
 
-// TestListLinkChecks checks X-6 on the link: the link with the digest of the own link is ignored, a create
-// link of another digest is CODE_WRONG_GROUP, and a link that names another group is CODE_WRONG_GROUP.
+// TestListLinkChecks checks X-6 on the link: the link with the digest of the own link is ignored. The create
+// link of this group, seen while the own link is a later one, is not stored and marks the lists as differing
+// (CODE_LIST_DIFFERS later). A create link of another group is CODE_WRONG_GROUP, and so is a link that names
+// another group.
 func TestListLinkChecks(t *testing.T) {
 	t.Parallel()
 	_, admin, f := scenarioCopy(t)
@@ -617,12 +638,20 @@ func TestListLinkChecks(t *testing.T) {
 		t.Fatal("the own link was stored or marked as differing")
 	}
 
-	// The create link of this group, seen by a list of another group: its digest is not the link of that list.
+	// The create link of this group, seen by a list of another group: a create link whose digest is not the
+	// group of that list is another group's, so it is CODE_WRONG_GROUP.
 	other := &listAssembler{group: [identifierLength]byte{0x42}, linkDigest: [identifierLength]byte{0x42}}
 	checkCode(t, linkObject(other, raw), WrongGroup)
 
+	// The create link of this group while the own link is a later one: no error, the lists differ, and
+	// nothing is stored (X-6).
 	diff := &listAssembler{group: f.group, linkDigest: [identifierLength]byte{0x43}}
-	checkCode(t, linkObject(diff, raw), WrongGroup)
+	if err := linkObject(diff, raw); err != nil {
+		t.Fatalf("the create link of this group: %v", err)
+	}
+	if !diff.linkDiffers || len(diff.objects) != 0 {
+		t.Fatalf("the create link of this group: linkDiffers = %v, stored %d objects; want true and none", diff.linkDiffers, len(diff.objects))
+	}
 }
 
 // TestConfirmationVerified checks X-10: a CONFIRM is verified with the transport key of the device it names,
@@ -1504,6 +1533,67 @@ func TestExchangeRemovedDevice(t *testing.T) {
 	}
 	if !bytes.Equal(l.admin.SignedBase(), base.raw) || listsDevice(l.admin.Members(), l.laptop.entry.id) {
 		t.Fatal("the merged list is not stored")
+	}
+}
+
+// TestLostDeviceAfterRecovery checks criterion 6 of KR-041. The laptop takes a recovery that removes the lost
+// administrator. The lost administrator then dials and is refused with CODE_DEVICE_REMOVED, and a base of it
+// under the old link changes nothing. A transfer of the recovery in a session comes with KR-039 and KR-042, so
+// the test gives the laptop the recovery by merging it into the state in force, as the laptop would after a
+// transfer.
+func TestLostDeviceAfterRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	l := newLaptopSetup(t)
+	laptop, _ := joinerGroup(t, l.admin)
+	addJoiner(t, laptop, l.f, l.laptop)
+	lost := l.f.admin.entry.id
+
+	// Before the recovery the laptop lists the lost administrator, and the session opens.
+	if _, derr, aerr := exchangeOver(t, l.admin, l.identity.DeviceID(), laptop); derr != nil || aerr != nil {
+		t.Fatalf("before the recovery, dial %v; accept %v", derr, aerr)
+	}
+	if !listsDevice(laptop.Members(), lost) {
+		t.Fatal("the laptop does not list the lost device before the recovery")
+	}
+
+	// The recovery is signed by the recovery key of the create link and names the phone as administrator. It keeps
+	// the laptop and removes the lost administrator.
+	anchor := l.f.anchorLink(t)
+	rec := l.f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x2b, 0x27), l.f.phone.entry.id)
+	recBase := l.f.baseUnder(t, rec, 2, []deviceEntry{l.laptop.entry, l.f.phone.entry}, []removedDevice{removedOf(l.f.admin)})
+	laptop.list.mu.Lock()
+	next, refusals, err := laptop.list.state.merge([]*signedObject{rec.object, recBase})
+	if err == nil {
+		laptop.list.state = next
+	}
+	laptop.list.mu.Unlock()
+	check(t, err)
+	// The held base and confirmations of the old link are refused as STALE_LINK (M-16); nothing else may be.
+	for _, r := range refusals {
+		if r.Code != StaleLink {
+			t.Fatalf("the recovery refuses an object with %s, want %s", r.Code, StaleLink)
+		}
+	}
+	if listsDevice(laptop.Members(), lost) {
+		t.Fatal("the recovery does not remove the lost device")
+	}
+
+	// The lost administrator dials again and is refused. No session opens.
+	ds, derr, _ := exchangeOver(t, l.admin, l.identity.DeviceID(), laptop)
+	checkCode(t, derr, CodeDeviceRemoved)
+	if ds != nil {
+		t.Fatal("a session opened for the removed device")
+	}
+
+	// A later base of the lost device, under the old link, leaves the list and the stored base as they are.
+	before := laptop.SignedBase()
+	later := l.f.baseUnder(t, anchor, 3, []deviceEntry{l.f.admin.entry, l.laptop.entry}, nil)
+	if _, err := laptop.Apply(ctx, []SignedObject{{Kind: ObjectBase, Bytes: later.raw}}); err != nil {
+		t.Fatalf("Apply of the later base: %v", err)
+	}
+	if !bytes.Equal(laptop.SignedBase(), before) || listsDevice(laptop.Members(), lost) {
+		t.Fatal("a later base of the lost device changed the list after the recovery")
 	}
 }
 

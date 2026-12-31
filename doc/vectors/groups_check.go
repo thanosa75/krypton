@@ -419,12 +419,12 @@ func decodeBase(body []byte) (base, error) {
 	}
 	f.require(b.Version >= 1 && b.KeyNumber >= 1, refusalMalformedObject, "version and key number start from 1")
 
-	var prev []byte
 	for range f.count(maxRelayRegions) {
 		r := f.u16()
-		f.ascending(&prev, binary.BigEndian.AppendUint16(nil, r))
+		f.require(!slices.Contains(b.RelayRegions, r), refusalMalformedObject, "relay regions contain a duplicate")
 		b.RelayRegions = append(b.RelayRegions, r)
 	}
+	var prev []byte
 	b.RelayListAddress = f.text(maxRelayListAddr)
 	f.require(b.RelayListAddress == "" || strings.HasPrefix(b.RelayListAddress, "https://"), refusalMalformedObject, "relay list address does not start with https://")
 

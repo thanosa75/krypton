@@ -4,7 +4,7 @@ package peer
 // name, and the signed objects that these tests make with the fixed seeds below. Outputs:
 // pass or fail of each test. Calls: merge, clone, parseObject, parseLink, the encoders of
 // object.go, tunnelAddress and recoveryPublicKeys. Nothing here uses the network or a real
-// account, no test sleeps, and no test runs in parallel. The obligations M-1 to M-13 of
+// account, no test sleeps, and no test runs in parallel. The obligations M-1 to M-21 of
 // memberlist.go are named in the comment of each test.
 
 import (
@@ -558,6 +558,7 @@ var invalidListForms = []struct {
 	{"addition-for-another-person", false},
 	{"two-additions-for-one-device", false},
 	{"update-with-an-old-counter", false},
+	{"removal-signed-by-a-member", true},
 }
 
 // listKindOf returns the kind of the object that an input names.
@@ -570,6 +571,8 @@ func listKindOf(t testing.TB, name string) ObjectKind {
 		return ObjectBase
 	case "addition", "first_addition", "second_addition":
 		return ObjectAddition
+	case "payload":
+		return ObjectRemovalNotice
 	case "held_update", "next_update":
 		return ObjectUpdate
 	}
@@ -591,7 +594,19 @@ func checkInvalidCase(t *testing.T, c listCase, closes bool) {
 		next     []*signedObject
 	)
 	for _, in := range c.Inputs {
-		o, err := parseObject(listKindOf(t, in.Name), in.data(t))
+		if in.Name == "own_device" {
+			continue // a device of the case, not an object of the member list
+		}
+		data := in.data(t)
+		if in.Name == "payload" {
+			// A payload of a removal notice is the signed notice, then the count of links and the links (G-19).
+			// The merge takes the signed notice; the links belong to the session.
+			if len(data) < signedRemovalLength {
+				t.Fatalf("payload has %d bytes, want at least %d", len(data), signedRemovalLength)
+			}
+			data = data[:signedRemovalLength]
+		}
+		o, err := parseObject(listKindOf(t, in.Name), data)
 		check(t, err)
 		switch {
 		case o.kind == ObjectLink:
@@ -640,7 +655,7 @@ func checkInvalidCase(t *testing.T, c listCase, closes bool) {
 	}
 }
 
-// TestInvalidListVectors runs the 17 invalid cases of the member list of groups.json. Each case
+// TestInvalidListVectors runs the 18 invalid cases of the member list of groups.json. Each case
 // gives the code of its rule as an error when the rule closes, and as a Refusal otherwise, as
 // section 14 sets (M-1 to M-8). A missing case fails the test.
 func TestInvalidListVectors(t *testing.T) {
@@ -764,7 +779,8 @@ func TestAnyOrderGivesOneList(t *testing.T) {
 // version 3 of which one removes the phone and the other adds a watch that only it lists, and
 // these additions: an effective one, a second one for the same device with other content, one by
 // an unknown signer, one by the removed phone, one for another person, and one by the watch.
-// It also has updates of the phone with the same counter, and records under two key numbers.
+// It also has updates of the phone with the same counter, records under two key numbers, and a removal
+// notice of the phone under version 3, which only b removes.
 func orderObjects(t testing.TB, f *listFixture) []*signedObject {
 	t.Helper()
 	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
@@ -812,6 +828,7 @@ func orderObjects(t testing.TB, f *listFixture) []*signedObject {
 		f.record(t, f.admin, 1, 2, pattern(0x98, networkKeyLength), []uint16{1}, addrs2),
 		f.record(t, f.phone, 1, 1, pattern(0x99, networkKeyLength), []uint16{4}, addrs),
 		f.record(t, f.phone, 2, 1, pattern(0x9a, networkKeyLength), []uint16{4}, addrs),
+		sealNotice(t, f.groupKey, f.noticeBody(3, f.phone.entry.id, 3)),
 	}
 }
 
@@ -1014,6 +1031,195 @@ func TestKeptAsideIsCapped(t *testing.T) {
 	}
 	if bad != maxKeptAside {
 		t.Errorf("%d kept objects refused as BAD_SIGNATURE once the signer is in a base, want %d", bad, maxKeptAside)
+	}
+}
+
+// noticeBody returns the body of a removal notice of the device under the link of the fixture, for
+// the base of the version and the last record number of the device (section 3.5).
+func (f *listFixture) noticeBody(baseVersion uint64, dev DeviceID, lastRecord uint64) removalBody {
+	return removalBody{group: f.group, link: f.linkDigest, baseVersion: baseVersion, device: dev, lastRecord: lastRecord}
+}
+
+// sealNotice signs the removal notice with the key and parses the signed object.
+func sealNotice(t testing.TB, key *mldsa.PrivateKey, n removalBody) *signedObject {
+	t.Helper()
+	o, err := seal(ObjectRemovalNotice, key, encodeRemoval(n))
+	check(t, err)
+	return o
+}
+
+// removingPhone returns the base of the version that lists the admin alone and removes the phone.
+func (f *listFixture) removingPhone(t testing.TB, version uint64) *signedObject {
+	t.Helper()
+	b := f.baseOf(version, 1, f.admin.entry)
+	b.removed = []removedDevice{{id: f.phone.entry.id, person: f.person2, recordSigning: f.phone.entry.recordSigning, lastRecord: 3}}
+	return f.sealBase(t, b)
+}
+
+// refusalsOfKind returns the refusals of one kind of object.
+func refusalsOfKind(refusals []Refusal, kind ObjectKind) []Refusal {
+	var out []Refusal
+	for _, r := range refusals {
+		if r.Kind == kind {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestRemovalNoticeOfAnotherLinkIsStale: a notice that names another link is STALE_LINK and is not kept (M-22).
+func TestRemovalNoticeOfAnotherLinkIsStale(t *testing.T) {
+	f := fixtures(t)
+	s1 := mergeAll(t, f.state(), []*signedObject{f.removingPhone(t, 2)})
+	n := f.noticeBody(2, f.phone.entry.id, 3)
+	n.link[0] ^= 0xff
+	notice := sealNotice(t, f.groupKey, n)
+	next, refusals, err := s1.merge([]*signedObject{notice})
+	check(t, err)
+	want := []Refusal{{Code: StaleLink, Kind: ObjectRemovalNotice, Digest: notice.digest}}
+	if !slices.Equal(refusals, want) {
+		t.Errorf("refusals = %v, want %v", refusals, want)
+	}
+	if slices.Contains(next.changes, notice) {
+		t.Error("a notice of another link is kept")
+	}
+}
+
+// TestRemovalNoticeOfAnotherGroupIsWrongGroup: a notice of another group refuses the whole call with WRONG_GROUP (M-22).
+func TestRemovalNoticeOfAnotherGroupIsWrongGroup(t *testing.T) {
+	f := fixtures(t)
+	n := f.noticeBody(2, f.phone.entry.id, 3)
+	n.group[0] ^= 0xff
+	_, _, err := f.state().merge([]*signedObject{sealNotice(t, f.groupKey, n)})
+	wantRefusal(t, err, WrongGroup)
+}
+
+// TestRemovalNoticeNeedsTheGroupKey: a notice signed with a device key is BAD_SIGNATURE, an error that leaves
+// nothing applied, whether the signer is a member or the removed device itself (M-22, M-8).
+func TestRemovalNoticeNeedsTheGroupKey(t *testing.T) {
+	f := fixtures(t)
+	s1 := mergeAll(t, f.state(), []*signedObject{f.removingPhone(t, 2)})
+	signers := []struct {
+		name string
+		key  *mldsa.PrivateKey
+	}{
+		{"admin record key", f.admin.record},
+		{"admin transport key", f.admin.transport},
+		{"removed phone transport key", f.phone.transport},
+	}
+	for _, s := range signers {
+		t.Run(s.name, func(t *testing.T) {
+			bad := sealNotice(t, s.key, f.noticeBody(2, f.phone.entry.id, 3))
+			next, _, err := s1.merge([]*signedObject{bad})
+			wantRefusal(t, err, BadSignature)
+			if next != nil {
+				t.Error("a refused merge returned a state")
+			}
+		})
+	}
+}
+
+// TestRemovalNoticeWaitsForItsRemoval: a notice of a device that the base in force still lists is kept
+// aside without a code. Once a base removes the device, the notice is in force and the device is gone (M-22).
+func TestRemovalNoticeWaitsForItsRemoval(t *testing.T) {
+	f := fixtures(t)
+	v1 := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+	notice := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 3))
+	s1, refusals, err := f.state().merge([]*signedObject{v1, notice})
+	check(t, err)
+	if got := refusalsOfKind(refusals, ObjectRemovalNotice); len(got) != 0 {
+		t.Errorf("refusals of the notice = %v, want none", got)
+	}
+	if !slices.Contains(s1.changes, notice) {
+		t.Fatal("the notice of a device that is still listed is not kept")
+	}
+	s2, refusals, err := s1.merge([]*signedObject{f.removingPhone(t, 2)})
+	check(t, err)
+	if got := refusalsOfKind(refusals, ObjectRemovalNotice); len(got) != 0 {
+		t.Errorf("refusals of the notice = %v, want none", got)
+	}
+	if !slices.Contains(s2.changes, notice) {
+		t.Error("the notice is not kept once its device is removed")
+	}
+	if len(s2.list.Devices) != 1 {
+		t.Errorf("%d devices, want 1", len(s2.list.Devices))
+	}
+}
+
+// TestRemovalNoticeOfTheHighestBaseWins: two notices of one device, under the bases of versions 2 and 3, keep
+// the one of version 3, and the other is OLDER_VERSION (M-22).
+func TestRemovalNoticeOfTheHighestBaseWins(t *testing.T) {
+	f := fixtures(t)
+	old := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 3))
+	high := sealNotice(t, f.groupKey, f.noticeBody(3, f.phone.entry.id, 3))
+	next, refusals, err := f.state().merge([]*signedObject{f.removingPhone(t, 2), f.removingPhone(t, 3), old, high})
+	check(t, err)
+	want := []Refusal{{Code: OlderVersion, Kind: ObjectRemovalNotice, Digest: old.digest}}
+	if got := refusalsOfKind(refusals, ObjectRemovalNotice); !slices.Equal(got, want) {
+		t.Errorf("refusals of the notices = %v, want %v", got, want)
+	}
+	if !slices.Contains(next.changes, high) || slices.Contains(next.changes, old) {
+		t.Error("the notice of the highest base version is not the one kept")
+	}
+}
+
+// TestRemovalNoticeOfTheLowerDigestWins: two notices of one device under one base version keep the lower
+// digest in both orders, and the other is SAME_VERSION_LOST (M-22).
+func TestRemovalNoticeOfTheLowerDigestWins(t *testing.T) {
+	f := fixtures(t)
+	a := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 3))
+	b := sealNotice(t, f.groupKey, f.noticeBody(2, f.phone.entry.id, 4))
+	winner, loser := a, b
+	if bytes.Compare(a.digest[:], b.digest[:]) > 0 {
+		winner, loser = b, a
+	}
+	want := []Refusal{{Code: SameVersionLost, Kind: ObjectRemovalNotice, Digest: loser.digest}}
+	base := f.removingPhone(t, 2)
+	for _, order := range [][]*signedObject{{base, a, b}, {base, b, a}} {
+		next, refusals, err := f.state().merge(order)
+		check(t, err)
+		if got := refusalsOfKind(refusals, ObjectRemovalNotice); !slices.Equal(got, want) {
+			t.Errorf("refusals of the notices = %v, want %v", got, want)
+		}
+		if !slices.Contains(next.changes, winner) || slices.Contains(next.changes, loser) {
+			t.Error("the notice with the lower digest is not the one kept")
+		}
+	}
+}
+
+// TestRemovalNoticesStayWithinTheCap: 257 notices of devices that no base removes keep the 256 lowest digests,
+// in any split of the calls, and refuse none (M-9, M-10).
+func TestRemovalNoticesStayWithinTheCap(t *testing.T) {
+	f := fixtures(t)
+	var notices []*signedObject
+	for i := 0; i < maxKeptAside+1; i++ {
+		id := fillerDevice(uint32(5000+i), f.person1).id
+		notices = append(notices, sealNotice(t, f.groupKey, f.noticeBody(1, id, 1)))
+	}
+	sorted := slices.Clone(notices)
+	slices.SortFunc(sorted, byDigest)
+	base := f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))
+
+	rng := rand.New(rand.NewPCG(7, 8)) // #nosec G404 -- fixed seed, a test needs repeatable orders
+	for i := 0; i < 5; i++ {
+		order := append([]*signedObject{base}, notices...)
+		rng.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] }) // #nosec G404 -- fixed seed, a test needs repeatable orders
+		cut := rng.IntN(len(order))
+		s, first, err := f.state().merge(order[:cut])
+		check(t, err)
+		next, second, err := s.merge(order[cut:])
+		check(t, err)
+		if got := refusalsOfKind(append(first, second...), ObjectRemovalNotice); len(got) != 0 {
+			t.Fatalf("order %d: notices refused %v, want none", i, got)
+		}
+		if len(next.changes) != maxKeptAside {
+			t.Fatalf("order %d: %d changes kept, want %d", i, len(next.changes), maxKeptAside)
+		}
+		for k, o := range next.changes {
+			if o.digest != sorted[k].digest {
+				t.Fatalf("order %d: kept change %d is not among the lowest digests", i, k)
+			}
+		}
 	}
 }
 
@@ -1451,14 +1657,506 @@ func TestConfirmationOfUnknownDeviceCountsWhenAdded(t *testing.T) {
 	}
 }
 
-// TestLinkIsNotMerged: a link given to merge is CodeInvalidArgument, and nothing is applied (M-12).
-func TestLinkIsNotMerged(t *testing.T) {
-	f := fixtures(t)
-	link, err := parseObject(ObjectLink, vectorOf(t, groupsDocument, "link-create").output(t))
+// groupKeyOf returns the group signing key that the seed gives.
+func groupKeyOf(t testing.TB, seed byte) *mldsa.PrivateKey {
+	t.Helper()
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), pattern(seed, seedLength))
 	check(t, err)
-	next, refusals, err := f.state().merge([]*signedObject{link})
-	wantRefusal(t, err, CodeInvalidArgument)
+	return key
+}
+
+// fixtureListDevice returns a device of the fixtures, and fails the test when its keys do not derive.
+func fixtureListDevice(t testing.TB, name string, person []byte, seed byte) listDevice {
+	t.Helper()
+	d, err := newListDevice(name, person, seed)
+	check(t, err)
+	return d
+}
+
+// keyKit holds the keys that one link gives the group: the group signing key, the recovery signing key
+// that signs the next recovery, and the public recovery keys that the link names.
+type keyKit struct {
+	group     *mldsa.PrivateKey
+	recovery  *mldsa.PrivateKey
+	signing   []byte
+	receiving []byte
+}
+
+// newKeyKit returns the keys of a link: the group signing key from groupSeed, and the recovery keys of the
+// recovery secret pattern(secretSeed, secretLength), derived as recoveryPublicKeys derives them.
+func newKeyKit(t testing.TB, groupSeed, secretSeed byte) keyKit {
+	t.Helper()
+	secret := pattern(secretSeed, secretLength)
+	signingSeed, err := deriveSecret(secret, labelRecoverySigningSeed, nil)
+	check(t, err)
+	recovery, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), signingSeed)
+	check(t, err)
+	signing, receiving, err := recoveryPublicKeys(secret)
+	check(t, err)
+	return keyKit{group: groupKeyOf(t, groupSeed), recovery: recovery, signing: signing, receiving: receiving}
+}
+
+// keyedLink is a link of a test chain: its digest and parsed link, its signed object (nil for the create
+// link of the fixture), and the keys that it gives the group.
+type keyedLink struct {
+	digest [identifierLength]byte
+	link   groupLink
+	object *signedObject
+	keys   keyKit
+}
+
+// anchorLink returns the create link of the fixture as a keyedLink. Its keys are the ones of buildListFixture:
+// the group key of seed 0x0b and the recovery secret of seed 0x07.
+func (f *listFixture) anchorLink(t testing.TB) keyedLink {
+	t.Helper()
+	return keyedLink{digest: f.linkDigest, link: f.link, keys: newKeyKit(t, 0x0b, 0x07)}
+}
+
+// unknownLink returns a digest that no link of the tests has. An object that names it waits for a link that never comes.
+func unknownLink(class, i uint8) [identifierLength]byte {
+	var d [identifierLength]byte
+	d[0], d[1] = class, i
+	return d
+}
+
+// linkSpec are the fields of a link of the group. The body of the link is the one that parseLink reads.
+type linkSpec struct {
+	kind                                             uint8
+	prev                                             [identifierLength]byte
+	serial, number, lastKey                          uint32
+	admin                                            DeviceID
+	groupSigning, recoverySigning, recoveryReceiving []byte
+}
+
+// linkBody returns the body of the link.
+func (f *listFixture) linkBody(l linkSpec) []byte {
+	body := []byte{objectFormat, l.kind}
+	body = append(body, f.group[:]...)
+	body = append(body, l.prev[:]...)
+	body = binary.BigEndian.AppendUint32(body, l.serial)
+	body = binary.BigEndian.AppendUint32(body, l.number)
+	body = binary.BigEndian.AppendUint32(body, l.lastKey)
+	body = append(body, l.admin[:]...)
+	body = append(body, l.groupSigning...)
+	body = append(body, l.recoverySigning...)
+	return append(body, l.recoveryReceiving...)
+}
+
+// sealLink returns the link of the fields, signed with the signer.
+func (f *listFixture) sealLink(t testing.TB, signer *mldsa.PrivateKey, l linkSpec) *signedObject {
+	t.Helper()
+	o, err := seal(ObjectLink, signer, f.linkBody(l))
+	check(t, err)
+	return o
+}
+
+// keyUnder returns the key number of a base under the link: the lowest that the link allows (G-21).
+func (f *listFixture) keyUnder(t testing.TB, l keyedLink) uint32 {
+	t.Helper()
+	n, err := keyNumberOf(newListState(f.group, l.digest, l.link).lowestKeyNumber())
+	check(t, err)
+	return n
+}
+
+// recoveryFields returns the fields of a recovery after last. It gives the group the keys next and names the admin.
+// Its number is one more than that of last, and its last key number is the key number under last.
+func (f *listFixture) recoveryFields(t testing.TB, last keyedLink, next keyKit, admin DeviceID) linkSpec {
+	t.Helper()
+	return linkSpec{
+		kind: linkKindRecovery, prev: last.digest, serial: last.link.serial + 1, number: last.link.recoveryNumber + 1,
+		lastKey: f.keyUnder(t, last), admin: admin,
+		groupSigning: next.group.PublicKey().Bytes(), recoverySigning: next.signing, recoveryReceiving: next.receiving,
+	}
+}
+
+// recoveryBy returns a recovery after last, signed with the signer. The signer is the recovery key of last,
+// unless the test signs with another recovery key on purpose.
+func (f *listFixture) recoveryBy(t testing.TB, signer *mldsa.PrivateKey, last keyedLink, next keyKit, admin DeviceID) keyedLink {
+	t.Helper()
+	o := f.sealLink(t, signer, f.recoveryFields(t, last, next, admin))
+	return keyedLink{digest: o.digest, link: *o.link, object: o, keys: next}
+}
+
+// handoverFields returns the fields of a handover after last. It keeps the recovery keys of last, gives the
+// group the group signing key groupKey, and names the admin. Its number is the number of last.
+func (f *listFixture) handoverFields(t testing.TB, last keyedLink, groupKey *mldsa.PrivateKey, admin DeviceID) linkSpec {
+	t.Helper()
+	return linkSpec{
+		kind: linkKindHandover, prev: last.digest, serial: last.link.serial + 1, number: last.link.recoveryNumber,
+		lastKey: f.keyUnder(t, last), admin: admin,
+		groupSigning: groupKey.PublicKey().Bytes(), recoverySigning: last.keys.signing, recoveryReceiving: last.keys.receiving,
+	}
+}
+
+// handoverBy returns a handover after last, signed with the group signing key of last.
+func (f *listFixture) handoverBy(t testing.TB, last keyedLink, groupKey *mldsa.PrivateKey, admin DeviceID) keyedLink {
+	t.Helper()
+	o := f.sealLink(t, last.keys.group, f.handoverFields(t, last, groupKey, admin))
+	keys := last.keys
+	keys.group = groupKey
+	return keyedLink{digest: o.digest, link: *o.link, object: o, keys: keys}
+}
+
+// removedOf returns the entry of a removed device, as a base names it.
+func removedOf(d listDevice) removedDevice {
+	return removedDevice{id: d.entry.id, person: d.entry.person, recordSigning: d.entry.recordSigning, lastRecord: 3}
+}
+
+// baseUnder returns a base of the version under the link l, signed with the group signing key of l. Its key number is
+// the lowest one that l allows, and it lists the devices and names the removed ones.
+func (f *listFixture) baseUnder(t testing.TB, l keyedLink, version uint64, devices []deviceEntry, removed []removedDevice) *signedObject {
+	t.Helper()
+	b := f.baseOf(version, f.keyUnder(t, l), devices...)
+	b.head.link = l.digest
+	b.removed = removed
+	body, err := b.encode()
+	check(t, err)
+	o, err := seal(ObjectBase, l.keys.group, body)
+	check(t, err)
+	return o
+}
+
+// unsignedBase returns a base with a zero signature, for the checks that come before the signature.
+func unsignedBase(t testing.TB, b baseBody) *signedObject {
+	t.Helper()
+	body, err := b.encode()
+	check(t, err)
+	o, err := parseObject(ObjectBase, slices.Concat(body, make([]byte, signatureLength)))
+	check(t, err)
+	return o
+}
+
+// otherGroupCreate returns the create link of another group, with a zero signature.
+func otherGroupCreate(t *testing.T, f *listFixture) *signedObject {
+	t.Helper()
+	kit := newKeyKit(t, 0x5b, 0x57)
+	body, err := createLink{
+		admin:             f.admin.entry.id,
+		groupSigning:      kit.group.PublicKey().Bytes(),
+		recoverySigning:   kit.signing,
+		recoveryReceiving: kit.receiving,
+	}.encode()
+	check(t, err)
+	return unsignedObject(t, body)
+}
+
+// TestCreateLinkOfAnotherGroupRefused checks M-12: a create link of another group is WrongGroup, and the
+// merge that holds it gives no state and no refusals.
+func TestCreateLinkOfAnotherGroupRefused(t *testing.T) {
+	f := fixtures(t)
+	next, refusals, err := f.state().merge([]*signedObject{otherGroupCreate(t, f)})
+	wantRefusal(t, err, WrongGroup)
 	if next != nil || refusals != nil {
 		t.Error("a refused merge returned a state or refusals")
+	}
+}
+
+// TestOwnCreateLinkIsSkipped checks M-12: the create link of the group, given again, is skipped without a code,
+// and the state keeps its base and its link.
+func TestOwnCreateLinkIsSkipped(t *testing.T) {
+	f := fixtures(t)
+	own, err := parseObject(ObjectLink, vectorOf(t, groupsDocument, "link-create").output(t))
+	check(t, err)
+	s := mergeAll(t, f.state(), []*signedObject{f.sealBase(t, f.baseOf(1, 1, f.admin.entry, f.phone.entry))})
+	next, refusals, err := s.merge([]*signedObject{own})
+	check(t, err)
+	if len(refusals) != 0 || next.linkDigest != s.linkDigest || next.base.digest != s.base.digest || !reflect.DeepEqual(next.list, s.list) {
+		t.Errorf("the own create link changed the state or gave refusals %v", refusals)
+	}
+}
+
+// TestRecoveryReplacesTheList checks criterion 1 (M-15, M-16, M-21): a recovery link with its base replaces the list in
+// force, whatever the version of the old base; a link alone leaves the old list; a base that comes before its link
+// gives the same list (M-21); and a second recovery in a row works.
+func TestRecoveryReplacesTheList(t *testing.T) {
+	f := fixtures(t)
+	anchor := f.anchorLink(t)
+	old := f.baseUnder(t, anchor, 9, []deviceEntry{f.admin.entry, f.phone.entry}, nil)
+	first := f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x2b, 0x27), f.phone.entry.id)
+	firstBase := f.baseUnder(t, first, 1, []deviceEntry{f.phone.entry}, []removedDevice{removedOf(f.admin)})
+
+	s := mergeAll(t, f.state(), []*signedObject{old})
+	if s.base.digest != old.digest {
+		t.Fatal("the old base is not in force before the recovery")
+	}
+	alone := mergeAll(t, s, []*signedObject{first.object})
+	if alone.base.digest != old.digest || !reflect.DeepEqual(alone.list, s.list) {
+		t.Fatal("a recovery link alone changed the list in force")
+	}
+	reference := mergeAll(t, f.state(), []*signedObject{first.object, firstBase})
+	replaced := mergeAll(t, s, []*signedObject{first.object, firstBase})
+	if replaced.base.digest != firstBase.digest || !reflect.DeepEqual(replaced.list, reference.list) {
+		t.Fatal("the recovery with its base does not replace the old list")
+	}
+	before := mergeAll(t, s, []*signedObject{firstBase})
+	if before.base.digest != old.digest {
+		t.Fatal("a base under a link that is not known replaced the list")
+	}
+	late := mergeAll(t, before, []*signedObject{first.object})
+	if late.base.digest != firstBase.digest || !reflect.DeepEqual(late.list, reference.list) {
+		t.Fatal("a base that came before its link gives another list")
+	}
+
+	second := f.recoveryBy(t, first.keys.recovery, first, newKeyKit(t, 0x4b, 0x47), f.admin.entry.id)
+	secondBase := f.baseUnder(t, second, 2, []deviceEntry{f.admin.entry}, []removedDevice{removedOf(f.phone)})
+	twice := mergeAll(t, replaced, []*signedObject{second.object, secondBase})
+	if twice.base.digest != secondBase.digest {
+		t.Fatal("a second recovery in a row does not replace the first")
+	}
+}
+
+// TestRaisedRecoveryNumberByGroupKeyRefused checks criterion 3 (M-19): a recovery whose number is one more than the
+// last one but that is signed with the group signing key is BadSignature, and a handover whose number is raised is
+// BrokenChain. In both cases the state is unchanged.
+func TestRaisedRecoveryNumberByGroupKeyRefused(t *testing.T) {
+	f := fixtures(t)
+	anchor := f.anchorLink(t)
+	old := f.baseUnder(t, anchor, 9, []deviceEntry{f.admin.entry, f.phone.entry}, nil)
+	s := mergeAll(t, f.state(), []*signedObject{old})
+	list := s.list
+
+	forged := f.sealLink(t, anchor.keys.group, f.recoveryFields(t, anchor, newKeyKit(t, 0x2b, 0x27), f.phone.entry.id))
+	if _, _, err := s.merge([]*signedObject{forged}); err == nil {
+		t.Fatal("a recovery signed with the group signing key was not refused")
+	} else {
+		wantRefusal(t, err, BadSignature)
+	}
+
+	raised := f.handoverFields(t, anchor, groupKeyOf(t, 0x41), f.phone.entry.id)
+	raised.number++
+	raisedLink := f.sealLink(t, anchor.keys.group, raised)
+	if _, _, err := s.merge([]*signedObject{raisedLink}); err == nil {
+		t.Fatal("a handover with a raised number was not refused")
+	} else {
+		wantRefusal(t, err, BrokenChain)
+	}
+	if s.base.digest != old.digest || !reflect.DeepEqual(s.list, list) {
+		t.Fatal("a refused object changed the state")
+	}
+}
+
+// TestTwoRecoveriesWithTheSameNumber checks criterion 4 (M-17, G-10): two recoveries of one number on the same link,
+// each with its base, give one list in both orders and at every split. The one with the lower digest wins, and the
+// other is refused LostFork.
+func TestTwoRecoveriesWithTheSameNumber(t *testing.T) {
+	f := fixtures(t)
+	anchor := f.anchorLink(t)
+	a := f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x2b, 0x27), f.phone.entry.id)
+	b := f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x3b, 0x37), f.phone.entry.id)
+	aBase := f.baseUnder(t, a, 1, []deviceEntry{f.phone.entry}, []removedDevice{removedOf(f.admin)})
+	bBase := f.baseUnder(t, b, 1, []deviceEntry{f.phone.entry}, []removedDevice{removedOf(f.admin)})
+	loser, winnerBase := b, aBase
+	if bytes.Compare(b.digest[:], a.digest[:]) < 0 {
+		loser, winnerBase = a, bBase
+	}
+
+	orders := [][]*signedObject{{a.object, aBase, b.object, bBase}, {b.object, bBase, a.object, aBase}}
+	for _, objs := range orders {
+		for k := 0; k <= len(objs); k++ {
+			first, refusals, err := f.state().merge(objs[:k])
+			check(t, err)
+			second, more, err := first.merge(objs[k:])
+			check(t, err)
+			if second.base.digest != winnerBase.digest {
+				t.Fatalf("split at %d gives base %x, want the winner %x", k, second.base.digest, winnerBase.digest)
+			}
+			all := append(refusals, more...)
+			if !hasRefusal(all, ObjectLink, LostFork, loser.digest) {
+				t.Errorf("split at %d does not refuse the losing recovery with %s", k, LostFork)
+			}
+		}
+	}
+}
+
+// TestReplacedRecoveryKeyRefused checks criterion 5 (M-18, G-11): after a recovery, a recovery that names it and is
+// signed with the recovery key of the anchor is refused ReplacedRecoveryKey, and the list does not change. R-03: the
+// holder of the old recovery kit can start a competing chain with this key. G-10 decides which chain wins, and this
+// test covers only the signature rule.
+func TestReplacedRecoveryKeyRefused(t *testing.T) {
+	f := fixtures(t)
+	anchor := f.anchorLink(t)
+	first := f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x2b, 0x27), f.phone.entry.id)
+	firstBase := f.baseUnder(t, first, 1, []deviceEntry{f.phone.entry}, []removedDevice{removedOf(f.admin)})
+	s := mergeAll(t, f.state(), []*signedObject{first.object, firstBase})
+
+	replaced := f.recoveryBy(t, anchor.keys.recovery, first, newKeyKit(t, 0x4b, 0x47), f.admin.entry.id)
+	next, refusals, err := s.merge([]*signedObject{replaced.object})
+	check(t, err)
+	if !hasRefusal(refusals, ObjectLink, ReplacedRecoveryKey, replaced.digest) {
+		t.Errorf("the recovery with the replaced key gave refusals %v, want %s", refusals, ReplacedRecoveryKey)
+	}
+	if next.base.digest != firstBase.digest || !reflect.DeepEqual(next.list, s.list) {
+		t.Error("the recovery with the replaced key changed the list")
+	}
+	for _, l := range next.links {
+		if l.digest == replaced.digest {
+			t.Error("the recovery with the replaced key is held")
+		}
+	}
+}
+
+// TestRecoveryIgnoresTheLostDevice checks criterion 2 (M-15, M-16, M-20): the objects of the lost device and of the old
+// key, in about 200 orders with random splits and one-at-a-time calls, give the list of the recovery alone. The device
+// that the old base admitted is not listed, and every refusal of an old object is one of five codes. The one exception
+// is a record of the lost device that names the new key number: it is signed with a transport key, not with the
+// replaced group key, and G-32 refuses it WRONG_KEY_NUMBER while an old base is in force.
+func TestRecoveryIgnoresTheLostDevice(t *testing.T) {
+	f := fixtures(t)
+	anchor := f.anchorLink(t)
+	late := fixtureListDevice(t, "Late", f.person1, 0x37)
+	added := fixtureListDevice(t, "Added", f.person1, 0x39)
+	lateAdded := fixtureListDevice(t, "Late addition", f.person1, 0x3b)
+	addrs := []netip.AddrPort{addrPort(t, "2001:db8::1", 443)}
+
+	first := f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x2b, 0x27), f.phone.entry.id)
+	firstBase := f.baseUnder(t, first, 1, []deviceEntry{f.phone.entry}, []removedDevice{removedOf(f.admin)})
+	handover := f.handoverBy(t, anchor, groupKeyOf(t, 0x41), f.phone.entry.id)
+	old9 := f.baseUnder(t, anchor, 9, []deviceEntry{f.admin.entry, f.phone.entry}, nil)
+	old10 := f.baseUnder(t, anchor, 10, []deviceEntry{f.admin.entry, f.phone.entry, late.entry}, nil)
+	oldHandover := f.baseUnder(t, handover, 12, []deviceEntry{f.phone.entry, f.admin.entry}, nil)
+	keyNumber := f.keyUnder(t, first)
+	adminRecord := f.record(t, f.admin, keyNumber, 3, pattern(0x9e, networkKeyLength), []uint16{1}, addrs)
+	lateRecord := f.record(t, late, keyNumber, 1, pattern(0x9f, networkKeyLength), []uint16{4}, addrs)
+
+	objs := []*signedObject{
+		first.object, firstBase,
+		old9, old10, oldHandover, handover.object,
+		f.addition(t, f.admin, added.entry),
+		f.addition(t, late, lateAdded.entry),
+		f.update(t, f.admin, 2, pattern(0x9c, networkKeyLength), 1),
+		f.update(t, late, 1, pattern(0x9d, networkKeyLength), 1),
+		adminRecord, lateRecord,
+		sealConfirmation(t, f.admin, f.confirmationOf(f.admin, old10)),
+		sealConfirmation(t, late, f.confirmationOf(late, oldHandover)),
+	}
+	for i := range uint8(3) {
+		fake := keyedLink{digest: unknownLink(0xc0, i), link: anchor.link, keys: anchor.keys}
+		objs = append(objs, f.baseUnder(t, fake, 13, []deviceEntry{f.phone.entry}, nil))
+	}
+
+	ref := mergeAll(t, f.state(), []*signedObject{first.object, firstBase})
+	// OLDER_VERSION is the refusal of old9 while the anchor is in force and old10 is in the call (M-3).
+	allowed := []Code{StaleLink, LostFork, UnknownSigner, AdditionByRemovedDevice, OlderVersion}
+	numberRefused := map[[identifierLength]byte]bool{adminRecord.digest: true, lateRecord.digest: true}
+	rng := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- fixed seed, a test needs repeatable orders
+	for i := range 200 {
+		order := slices.Clone(objs)
+		rng.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] }) // #nosec G404 -- fixed seed, a test needs repeatable orders
+		cuts := []int{0}
+		if i%2 == 0 {
+			for k := 1; k <= len(order); k++ {
+				cuts = append(cuts, k)
+			}
+		} else {
+			for range rng.IntN(len(order)) {
+				cuts = append(cuts, rng.IntN(len(order)+1)) // #nosec G404 -- fixed seed, a test needs repeatable orders
+			}
+			cuts = append(cuts, len(order))
+			slices.Sort(cuts)
+		}
+
+		s := f.state()
+		var refusals []Refusal
+		for k := 0; k+1 < len(cuts); k++ {
+			next, more, err := s.merge(order[cuts[k]:cuts[k+1]])
+			check(t, err)
+			s = next
+			refusals = append(refusals, more...)
+		}
+		if !reflect.DeepEqual(s.list, ref.list) {
+			t.Fatalf("order %d gives a list other than the recovery alone", i)
+		}
+		if slices.ContainsFunc(s.list.Devices, func(d Device) bool { return d.Name == "Late" || d.Name == "Added" }) {
+			t.Fatalf("order %d lists a device of the lost device or of the old key", i)
+		}
+		for _, r := range refusals {
+			if r.Code == WrongKeyNumber && numberRefused[r.Digest] {
+				continue
+			}
+			if !slices.Contains(allowed, r.Code) {
+				t.Fatalf("order %d refuses an object with %s, which is not one of %v", i, r.Code, allowed)
+			}
+		}
+	}
+}
+
+// TestRecoveryWinsOverFullHandovers checks M-16 with M-20: when more handovers signed by the old key than the state
+// holds come first, the recovery and its base still give the list of the recovery alone, both in one call and one
+// object at a time.
+func TestRecoveryWinsOverFullHandovers(t *testing.T) {
+	f := fixtures(t)
+	anchor := f.anchorLink(t)
+	first := f.recoveryBy(t, anchor.keys.recovery, anchor, newKeyKit(t, 0x2b, 0x27), f.phone.entry.id)
+	firstBase := f.baseUnder(t, first, 1, []deviceEntry{f.phone.entry}, []removedDevice{removedOf(f.admin)})
+	ref := mergeAll(t, f.state(), []*signedObject{first.object, firstBase})
+
+	var handovers []*signedObject
+	for i := range maxHeldChains + 4 {
+		handovers = append(handovers, f.handoverBy(t, anchor, groupKeyOf(t, byte(0x50+i)), f.phone.entry.id).object)
+	}
+	all := append(slices.Clone(handovers), first.object, firstBase)
+	if got := mergeAll(t, f.state(), all); !reflect.DeepEqual(got.list, ref.list) {
+		t.Fatal("the recovery does not win over the handovers in one call")
+	}
+
+	s := f.state()
+	for _, h := range handovers {
+		s = mergeAll(t, s, []*signedObject{h})
+	}
+	if len(s.links) > maxHeldChains {
+		t.Fatalf("the state holds %d links, more than %d", len(s.links), maxHeldChains)
+	}
+	s = mergeAll(t, s, []*signedObject{first.object, firstBase})
+	if !reflect.DeepEqual(s.list, ref.list) {
+		t.Fatal("the recovery does not win over the handovers one object at a time")
+	}
+}
+
+// TestBoundsHoldTheState checks M-20: more waiting links, bases and confirmations than their limits do not grow the
+// state, and each class keeps the lowest digests.
+func TestBoundsHoldTheState(t *testing.T) {
+	f := fixtures(t)
+	anchor := f.anchorLink(t)
+	fields := f.handoverFields(t, anchor, groupKeyOf(t, 0x41), f.phone.entry.id)
+	var links [][identifierLength]byte
+	var objs []*signedObject
+	for i := range uint8(maxWaitingLinks + 6) {
+		l := fields
+		l.prev = unknownLink(0xd0, i)
+		o := unsignedObject(t, f.linkBody(l))
+		links = append(links, o.digest)
+		objs = append(objs, o)
+	}
+	for i := range uint8(maxWaitingBases + 2) {
+		b := f.baseOf(2, 1, f.admin.entry, f.phone.entry)
+		b.head.link = unknownLink(0xe0, i)
+		objs = append(objs, unsignedBase(t, b))
+	}
+	known := f.baseUnder(t, anchor, 1, []deviceEntry{f.admin.entry, f.phone.entry}, nil)
+	for i := range uint8(maxWaitingConfirmations + 6) {
+		c := f.confirmationOf(f.admin, known)
+		c.link = unknownLink(0xf0, i)
+		objs = append(objs, sealConfirmation(t, f.admin, c))
+	}
+
+	s := mergeAll(t, f.state(), objs)
+	counts := map[ObjectKind]int{}
+	var waitingLinks [][identifierLength]byte
+	for _, o := range s.waiting {
+		counts[o.kind]++
+		if o.kind == ObjectLink {
+			waitingLinks = append(waitingLinks, o.digest)
+		}
+	}
+	for kind, want := range map[ObjectKind]int{ObjectLink: maxWaitingLinks, ObjectBase: maxWaitingBases, ObjectConfirmation: maxWaitingConfirmations} {
+		if counts[kind] != want {
+			t.Errorf("waiting objects of kind %v: %d, want %d", kind, counts[kind], want)
+		}
+	}
+	byValue := func(a, b [identifierLength]byte) int { return bytes.Compare(a[:], b[:]) }
+	slices.SortFunc(links, byValue)
+	slices.SortFunc(waitingLinks, byValue)
+	if !slices.Equal(waitingLinks, links[:maxWaitingLinks]) {
+		t.Error("the waiting links are not the lowest digests of the links")
 	}
 }

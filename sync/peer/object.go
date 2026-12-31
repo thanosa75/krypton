@@ -10,8 +10,9 @@ package peer
 // writes to a log, and nothing here holds a secret.
 //
 // The byte layout is PEER_GROUPS_SPEC.md, sections 2 and 3. All integers are big-endian.
-// This file builds the create link and the base, with all their fields, and it reads
-// the create link and the head of a base. decode.go reads every object of the member list.
+// This file builds the create link, the base, the confirmation and the removal notice, with all
+// their fields, and it reads the create link and the head of a base. decode.go reads every object
+// of the member list.
 
 import (
 	"bytes"
@@ -58,6 +59,10 @@ const (
 	confirmationBodyLength = 141
 	// signedConfirmationLength is the length of a signed confirmation: the body and the signature (section 3.5).
 	signedConfirmationLength = confirmationBodyLength + signatureLength
+	// removalBodyLength is the length of the body of a removal notice (section 3.5).
+	removalBodyLength = 113
+	// signedRemovalLength is the length of a signed removal notice: the body and the signature (section 3.5).
+	signedRemovalLength = removalBodyLength + signatureLength
 	// Limits of section 21.
 	maxPeople           = 64
 	maxDevices          = 64
@@ -92,6 +97,8 @@ const (
 	labelTunnelAddress = "tunnel-address"
 	// labelSignConfirmation is the label of a confirmation, signed by the transport key of its device (section 2).
 	labelSignConfirmation = "sign-confirmation"
+	// labelSignRemoval is the label of a removal notice, signed by the group signing key of its link (section 2).
+	labelSignRemoval = "sign-removal"
 	// labelListDigest is the label of the digest of the member list (G-48).
 	labelListDigest = "list-digest"
 	// labelSignKey is the label of a key message, signed by the group signing key or the record-signing key (section 3.5, P-50).
@@ -194,6 +201,18 @@ func encodeConfirmation(c confirmationBody) []byte {
 	out = binary.BigEndian.AppendUint64(out, c.baseVersion)
 	out = append(out, c.baseDigest[:]...)
 	return binary.BigEndian.AppendUint32(out, c.keyNumber)
+}
+
+// encodeRemoval returns the body of a removal notice in the layout of section 3.5, which is
+// removalBodyLength bytes. The fields are fixed in size, so the encoder cannot fail.
+func encodeRemoval(b removalBody) []byte {
+	out := make([]byte, 0, removalBodyLength)
+	out = append(out, objectFormat)
+	out = append(out, b.group[:]...)
+	out = append(out, b.link[:]...)
+	out = binary.BigEndian.AppendUint64(out, b.baseVersion)
+	out = append(out, b.device[:]...)
+	return binary.BigEndian.AppendUint64(out, b.lastRecord)
 }
 
 // listDigest returns the digest of a member list (G-48): SHA-256 of the labelled
@@ -414,9 +433,9 @@ type baseBody struct {
 
 // encode returns the body of the base. Each violation gives CodeInvalidArgument,
 // and its text names the field and the limit. The version, the key number and the
-// number of devices are at least 1. The relay regions, the people, the devices,
-// the vaults, the removed devices and the cut-offs are strictly ascending by their
-// keys, and every text is valid UTF-8 within its limit. A relay list address is
+// number of devices are at least 1. The relay regions keep the order of the group
+// and have no duplicate; the people, the devices, the vaults, the removed devices and
+// the cut-offs are strictly ascending by their keys, and every text is valid UTF-8 within its limit. A relay list address is
 // empty or starts with https://. A vault key number is at least 1, its role is
 // reader or editor, and a cut-off resumes above its last record or does not resume.
 func (b baseBody) encode() ([]byte, error) {
@@ -450,8 +469,8 @@ func (b baseBody) encode() ([]byte, error) {
 		return nil, err
 	}
 	for i, r := range b.relayRegions {
-		if i > 0 && r <= b.relayRegions[i-1] {
-			return nil, invalid("relay regions are not strictly ascending at position %d", i)
+		if slices.Contains(b.relayRegions[:i], r) {
+			return nil, invalid("relay region %d is given twice", r)
 		}
 		out = binary.BigEndian.AppendUint16(out, r)
 	}

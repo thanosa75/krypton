@@ -23,7 +23,7 @@ import (
 
 const (
 	groupsSpecPath    = "doc/PEER_GROUPS_SPEC.md"
-	groupsSpecVersion = 2
+	groupsSpecVersion = 3
 	objectFormat      = 1
 
 	personLength         = 16

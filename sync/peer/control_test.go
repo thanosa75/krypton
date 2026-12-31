@@ -13,14 +13,17 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"tailscale.com/control/controlhttp"
+	"tailscale.com/health"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
+	"tailscale.com/util/eventbus"
 	"tailscale.com/util/zstdframe"
 )
 
@@ -178,6 +181,9 @@ func dialTo(s *controlServer) func(ctx context.Context, network, addr string) (n
 // HTTP client for the requests inside the connection.
 func noiseClient(t *testing.T, s *controlServer, machine key.MachinePrivate) (*http.Client, error) {
 	t.Helper()
+	// The tracker is set because tailscale warns, in tests, about a nil one.
+	bus := eventbus.New()
+	t.Cleanup(bus.Close)
 	dialer := controlhttp.Dialer{
 		Hostname:        "192.0.2.1",
 		MachineKey:      machine,
@@ -186,6 +192,7 @@ func noiseClient(t *testing.T, s *controlServer, machine key.MachinePrivate) (*h
 		HTTPPort:        "80",
 		HTTPSPort:       controlhttp.NoPort,
 		Dialer:          dialTo(s),
+		HealthTracker:   health.NewTracker(bus),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -448,6 +455,62 @@ func TestControlFirstAnswerHoldsOwnNodeDevicesAndFilter(t *testing.T) {
 		if string(fields["PacketFilters"]) == "" || !strings.Contains(string(fields["PacketFilters"]), `"base":[]`) {
 			t.Fatalf("compress=%v: filter JSON %s", compress, fields["PacketFilters"])
 		}
+	}
+}
+
+// threeRegions returns three relay regions with IDs 7, 3 and 9, in this order.
+func threeRegions() []NetRelayRegion {
+	var out []NetRelayRegion
+	for _, id := range []uint16{7, 3, 9} {
+		r := testRelays()[0]
+		r.ID = id
+		r.Code = strconv.Itoa(int(id))
+		out = append(out, r)
+	}
+	return out
+}
+
+func TestDERPMapFirstRegionIsHome(t *testing.T) {
+	m := derpMap(threeRegions())
+	if len(m.Regions) != 3 {
+		t.Fatalf("%d regions, want 3", len(m.Regions))
+	}
+	for id, want := range map[tailcfg.DERPRegionID]bool{7: false, 3: true, 9: true} {
+		r := m.Regions[id]
+		if r == nil {
+			t.Fatalf("region %d missing", id)
+		}
+		if r.NoMeasureNoHome != want {
+			t.Fatalf("region %d: NoMeasureNoHome = %v, want %v", id, r.NoMeasureNoHome, want)
+		}
+	}
+}
+
+func TestControlRegionOrderChangeQueuesDERPMap(t *testing.T) {
+	tc := newTestControl(t)
+	if err := tc.srv.update(threeRegions(), nil); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := connect(t, tc)
+	stream := openStream(t, client, tc, false)
+	first, _ := stream.next()
+	if first.DERPMap == nil || first.DERPMap.Regions[7].NoMeasureNoHome {
+		t.Fatalf("first answer: region 7 is not the home region: %+v", first.DERPMap)
+	}
+
+	// Move region 3 to the front: it becomes the home region, and region 7 gets the flag.
+	moved := threeRegions()
+	moved[0], moved[1] = moved[1], moved[0]
+	if err := tc.srv.update(moved, nil); err != nil {
+		t.Fatal(err)
+	}
+	change, _ := stream.next()
+	if change.DERPMap == nil {
+		t.Fatal("order change did not queue a new DERP map")
+	}
+	if change.DERPMap.Regions[3].NoMeasureNoHome || !change.DERPMap.Regions[7].NoMeasureNoHome {
+		t.Fatalf("flags after the change: region 3 %v, region 7 %v",
+			change.DERPMap.Regions[3].NoMeasureNoHome, change.DERPMap.Regions[7].NoMeasureNoHome)
 	}
 }
 

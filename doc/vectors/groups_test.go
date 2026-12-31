@@ -62,14 +62,14 @@ func groupsSpecText(t *testing.T) string {
 }
 
 // TestGroupSpecVersionAndStatus checks that the header of the specification, the constant
-// and groups.json carry version 2, and that the status says the document is reviewed.
+// and groups.json carry version 3, and that the status says the document is reviewed.
 func TestGroupSpecVersionAndStatus(t *testing.T) {
-	if groupsSpecVersion != 2 {
-		t.Errorf("groupsSpecVersion is %d, want 2", groupsSpecVersion)
+	if groupsSpecVersion != 3 {
+		t.Errorf("groupsSpecVersion is %d, want 3", groupsSpecVersion)
 	}
 	spec := groupsSpecText(t)
-	if !strings.Contains(spec, "| Specification version | 2 |") {
-		t.Error("the header of the specification does not say version 2")
+	if !strings.Contains(spec, "| Specification version | 3 |") {
+		t.Error("the header of the specification does not say version 3")
 	}
 	if !strings.Contains(spec, "**reviewed in KR-025**") || !strings.Contains(spec, "[PEER_REVIEW.md](PEER_REVIEW.md)") {
 		t.Error("the status of the specification does not say that it is reviewed, with a link to PEER_REVIEW.md")

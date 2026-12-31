@@ -22,8 +22,20 @@ package peer
 //     connection takes when the addresses are known was not checked.
 //   - B-05: seen: TestEnginesConnect starts each node with a tunnel address, and the
 //     exchange runs on the IPv6 /128 of N-03. The absence of IPv4 addresses was not checked.
-//   - B-06: not verified. The tests use one region with one relay, so the order of
-//     regions and the home region of another device were not tested.
+//   - B-06: seen in the regions integration tests (regions_integration_test.go). With
+//     four relays in four regions, two devices meet in the second region when the
+//     first is down before the start, and again after the first stops while they are
+//     connected; the packets pass the second relay and not the third, so the forced
+//     home region holds. A device whose list lacks the first region meets the other one
+//     in the second region in both dial directions. The contact ping is needed: with
+//     it switched off, TestOneSideSeesFirstRegion fails in both cases. When the first
+//     region returns, the home region returns to it, and a transfer that spans the
+//     change arrives complete. The return needs preferRelay: without it a netcheck
+//     that ran during the outage can leave the second region as home, and netcheck
+//     keeps it while traffic arrives from it. Not seen: that a region change closes the DERP connection
+//     of the changed region (only the outcomes were checked). Netcheck measures each
+//     region at /derp/latency-check (net/netcheck/netcheck.go); the test relays answer
+//     that path too, so the choice of home in the tests does not depend on a missing answer.
 //   - B-07: not confirmed. Read: the doc comment of tsnet.Server.SystemDial says
 //     it "is not used for DERP or WireGuard traffic". Read with go doc: tailscale.com/net/netns,
 //     tailscale.com/net/tsdial and tailscale.com/tsd export no hook for UDP
@@ -53,6 +65,7 @@ import (
 
 	"go4.org/mem"
 	"tailscale.com/logtail"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/key"
 )
@@ -70,6 +83,12 @@ type engine interface {
 	dial(ctx context.Context, to netip.AddrPort) (net.Conn, error)
 	// listen listens on a port of the tunnel.
 	listen(port uint16) (net.Listener, error)
+	// contact sends a disco ping to an address of the tunnel, so that the node reaches the
+	// relay region of the peer (N-32). It returns when the peer answers or ctx ends.
+	contact(ctx context.Context, to netip.Addr) error
+	// preferRelay makes a relay region the home region of a running node at its next check of
+	// the regions, also while the node still receives from another region (N-31, N-34).
+	preferRelay(region uint16)
 	// close stops the node. It does not close the control server.
 	close() error
 }
@@ -182,6 +201,42 @@ func (e *tsnetEngine) dial(ctx context.Context, to netip.AddrPort) (net.Conn, er
 		return nil, &Error{Code: CodeNodeFailed, Err: errors.New("tunnel stack is not ready")}
 	}
 	return d.NetstackDialTCP(ctx, to)
+}
+
+// contact sends a disco ping through the tailnet to a tunnel address. An address
+// outside the tunnel network is refused. A ping that the peer does not answer gives an error.
+func (e *tsnetEngine) contact(ctx context.Context, to netip.Addr) error {
+	if !e.started.Load() {
+		return &Error{Code: CodeNodeStopped, Err: errors.New("node is not running")}
+	}
+	if !tunnelNetwork.Contains(to) {
+		return refused(to.String(), errors.New("address is outside the tunnel"))
+	}
+	lc, err := e.srv.LocalClient()
+	if err != nil {
+		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("local client: %w", err)}
+	}
+	res, err := lc.Ping(ctx, to, tailcfg.PingDisco)
+	if err != nil {
+		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("ping: %w", err)}
+	}
+	if res.Err != "" {
+		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("ping: %s", res.Err)}
+	}
+	return nil
+}
+
+// preferRelay sets the home region that netcheck takes. Without it netcheck keeps the old home
+// while the node hears from it and does not measure it, which is so for every region with
+// NoMeasureNoHome: a busy session would not return to an earlier region. The call is a debug
+// call of magicsock, so an update of tailscale has to be checked against it.
+func (e *tsnetEngine) preferRelay(region uint16) {
+	if !e.started.Load() {
+		return
+	}
+	if ms, ok := e.srv.Sys().MagicSock.GetOK(); ok {
+		ms.DebugForcePreferDERP(tailcfg.DERPRegionID(region))
+	}
 }
 
 // listen listens for TCP connections on the tunnel address and the given port.

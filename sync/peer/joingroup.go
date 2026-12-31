@@ -136,8 +136,8 @@ var (
 	errKeyMessagesFull     = errors.New("the stored key messages are more than the group allows")
 )
 
-// checkAdmin returns nil when this device is the admin of the group (JG-1). It runs before any read or write.
-func (g *Group) checkAdmin() error {
+// checkJoinAdmin returns nil when this device is the admin of the group (JG-1). It runs before any read or write.
+func (g *Group) checkJoinAdmin() error {
 	if err := g.usable(); err != nil {
 		return err
 	}
@@ -380,7 +380,7 @@ func (g *Group) groupSigningSeed(ctx context.Context) ([]byte, error) {
 // checkApproval checks an approval for the device the way addNewPerson does, and writes and sends nothing:
 // the admin check, the approval itself, and the readability of every key that the approval needs (JG-1 to JG-3).
 func (g *Group) checkApproval(ctx context.Context, dev DeviceID, a Approval) error {
-	if err := g.checkAdmin(); err != nil {
+	if err := g.checkJoinAdmin(); err != nil {
 		return err
 	}
 	g.list.mu.Lock()
@@ -508,7 +508,7 @@ func decodeKeyMessages(b []byte) ([]storedKeyMessage, error) {
 // The base, the changes and the key messages are written in one Replace. It returns the package that the
 // admin sends to the device. On an error nothing is written and the list in memory is unchanged.
 func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approval) (*joinPackage, error) {
-	if err := g.checkAdmin(); err != nil {
+	if err := g.checkJoinAdmin(); err != nil {
 		return nil, err
 	}
 	if opening == nil {
@@ -637,7 +637,7 @@ func (g *Group) addNewPerson(ctx context.Context, opening *joinOpening, a Approv
 // listed, and the confirmation must be its own: signed with its transport key and naming this group. The
 // confirmation and the pruned key messages are written in one commit.
 func (g *Group) completeJoin(ctx context.Context, dev DeviceID, confirmation []byte) error {
-	if err := g.checkAdmin(); err != nil {
+	if err := g.checkJoinAdmin(); err != nil {
 		return err
 	}
 	if dev == g.identity.DeviceID() {
@@ -675,7 +675,7 @@ func (g *Group) completeJoin(ctx context.Context, dev DeviceID, confirmation []b
 // confirmation under the current link, so they have not completed the join (JG-13). It returns nil for a
 // device that is not the admin, and for a group without a base.
 func (g *Group) NotCompleted() []Device {
-	if g.checkAdmin() != nil {
+	if g.checkJoinAdmin() != nil {
 		return nil
 	}
 	list := g.Members()
@@ -697,7 +697,7 @@ func (g *Group) NotCompleted() []Device {
 // the removed device through the standing check. The removal is not announced here (KR-038 and KR-039), so
 // no key changes and no removal notice are made.
 func (g *Group) RemoveNotCompleted(ctx context.Context, dev DeviceID) error {
-	if err := g.checkAdmin(); err != nil {
+	if err := g.checkJoinAdmin(); err != nil {
 		return err
 	}
 	if dev == g.identity.DeviceID() {
