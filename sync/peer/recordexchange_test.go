@@ -248,7 +248,7 @@ func TestCarrierRoundTrip(t *testing.T) {
 	msg := pattern(0x33, 40)
 	var wire bytes.Buffer
 	check(t, writeCarrier(&wire, msg))
-	if got := binary.BigEndian.Uint32(wire.Bytes()); got != uint32(len(msg)) {
+	if got := binary.BigEndian.Uint32(wire.Bytes()); int(got) != len(msg) {
 		t.Fatalf("length prefix is %d, want %d", got, len(msg))
 	}
 	back, err := readCarrier(&wire)
@@ -330,7 +330,7 @@ func TestNetDeviceOfChecksTheRecord(t *testing.T) {
 	if dev.ID != id.DeviceID() || dev.Access != AccessJoining || dev.Region != local.Region {
 		t.Fatalf("device %+v does not match the record", dev)
 	}
-	if dev.NetworkKey != netKeyOf(id) || dev.DiscoveryKey != local.DiscoveryKey {
+	if dev.NetworkKey != exchangeNetKey(id) || dev.DiscoveryKey != local.DiscoveryKey {
 		t.Fatal("keys of the device differ from the record")
 	}
 	if !slices.Equal(dev.Addresses, local.Addresses) {
@@ -570,8 +570,8 @@ func (c *fakeClock) armed() int {
 	return n
 }
 
-// netKeyOf returns the public network key of an identity as the array of a NetDevice.
-func netKeyOf(id *Identity) [32]byte {
+// exchangeNetKey returns the public network key of an identity as the array of a NetDevice.
+func exchangeNetKey(id *Identity) [32]byte {
 	var k [32]byte
 	copy(k[:], id.PublicKey(KeyNetwork))
 	return k
@@ -692,14 +692,14 @@ func TestRequestJoinReceivesTheInviterRecord(t *testing.T) {
 	local := exchangeLocal(0x31)
 	dev, err := RequestJoin(t.Context(), s.dial, s.code, newcomer, local)
 	check(t, err)
-	if dev.ID != s.id.DeviceID() || dev.NetworkKey != netKeyOf(s.id) || dev.DiscoveryKey != s.local.DiscoveryKey {
+	if dev.ID != s.id.DeviceID() || dev.NetworkKey != exchangeNetKey(s.id) || dev.DiscoveryKey != s.local.DiscoveryKey {
 		t.Fatal("the device returned is not the inviter")
 	}
 	if dev.Region != s.local.Region || dev.Access != AccessJoining || !slices.Equal(dev.Addresses, s.local.Addresses) {
 		t.Fatalf("region %d, access %v or addresses %v differ from the inviter's", dev.Region, dev.Access, dev.Addresses)
 	}
 	got := s.admitted()
-	if len(got) != 1 || got[0].ID != newcomer.DeviceID() || got[0].NetworkKey != netKeyOf(newcomer) {
+	if len(got) != 1 || got[0].ID != newcomer.DeviceID() || got[0].NetworkKey != exchangeNetKey(newcomer) {
 		t.Fatalf("admitted %v, want the newcomer once", got)
 	}
 	if got[0].Access != AccessJoining || got[0].Region != local.Region {
