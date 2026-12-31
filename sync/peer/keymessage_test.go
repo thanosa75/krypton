@@ -67,6 +67,7 @@ func keyMessageAdmin(body []byte) DeviceID {
 // the signed message passes checkKeyMessage with the group signing key of the admin (K-3), and the sealed
 // key opens with the receiving seed of the recipient to the key of the vector (K-2, K-5).
 func TestKeyMessageVectors(t *testing.T) {
+	t.Parallel()
 	signer := publicOf(t, keyMessageGroupSeed)
 	keyCheckPart := vectorBytes(t, "groups.json", "key-check", "session_part")
 	cases := []struct {
@@ -114,6 +115,7 @@ func TestKeyMessageVectors(t *testing.T) {
 // TestKeyMessageCheckRefusals changes one thing of a valid key message at a time and checks the refusal in
 // the order of K-3: size, parsing, group, link, signer, signature, recipient and key number.
 func TestKeyMessageCheckRefusals(t *testing.T) {
+	t.Parallel()
 	signer := publicOf(t, keyMessageGroupSeed)
 	signed, body := keyMessageVectorSigned(t, "key-message-session-part")
 	self := keyMessageRecipient(body)
@@ -176,6 +178,7 @@ func setByte(b []byte, at int, v byte) []byte {
 // TestKeyMessageVaultKeyNumber checks that a vault key message is not refused for its key number, because the
 // caller checks the vault key number of its own base (K-3).
 func TestKeyMessageVaultKeyNumber(t *testing.T) {
+	t.Parallel()
 	signer := publicOf(t, keyMessageGroupSeed)
 	signed, body := keyMessageVectorSigned(t, "key-message-vault-key")
 	group := [identifierLength]byte(body[1:33])
@@ -187,6 +190,7 @@ func TestKeyMessageVaultKeyNumber(t *testing.T) {
 
 // TestKeyMessageOpenRefusals checks that a key does not open with another receiving seed or a nil message (K-5).
 func TestKeyMessageOpenRefusals(t *testing.T) {
+	t.Parallel()
 	signer := publicOf(t, keyMessageGroupSeed)
 	signed, body := keyMessageVectorSigned(t, "key-message-session-part")
 	m, err := checkKeyMessage(signed, [identifierLength]byte(body[1:33]), [identifierLength]byte(body[33:65]), signer, keyMessageRecipient(body), keyMessageAdmin(body), 1)
@@ -209,6 +213,7 @@ func errOf(_ []byte, err error) error {
 // openKeyMessage (K-1, K-2, K-3, K-5). The signature is randomised, so the signed bytes are checked by their
 // length, the signature and the opened key.
 func TestKeyMessageRoundTrip(t *testing.T) {
+	t.Parallel()
 	signerKey := fixturePrivateKey(t, keyMessageGroupSeed)
 	recvPriv, err := hpke.MLKEM768X25519().NewPrivateKey(keyMessageMemberReceiving2)
 	if err != nil {
@@ -253,6 +258,7 @@ func TestKeyMessageRoundTrip(t *testing.T) {
 
 // TestKeyMessageFieldRules checks the field rules K-4 through encode, one field at a time.
 func TestKeyMessageFieldRules(t *testing.T) {
+	t.Parallel()
 	base := keyMessage{
 		kind:       keyKindVault,
 		vault:      [vaultLength]byte(pattern(0x01, vaultLength)),
@@ -303,6 +309,7 @@ func TestKeyMessageFieldRules(t *testing.T) {
 
 // TestKeyMessageBodyRefusals checks parseKeyMessage against changed bodies (K-4).
 func TestKeyMessageBodyRefusals(t *testing.T) {
+	t.Parallel()
 	_, body := keyMessageVectorSigned(t, "key-message-group-key")
 	withByte := func(at int, v byte) []byte {
 		out := slices.Clone(body)
@@ -332,6 +339,7 @@ func TestKeyMessageBodyRefusals(t *testing.T) {
 
 // TestDeliveryLabels checks the HPKE label of each kind (P-50), and refuses an undefined kind.
 func TestDeliveryLabels(t *testing.T) {
+	t.Parallel()
 	want := map[keyKind]string{
 		keyKindSessionPart: "deliver-session-part",
 		keyKindGroup:       "deliver-group-key",
@@ -350,6 +358,7 @@ func TestDeliveryLabels(t *testing.T) {
 
 // TestSealKeyMessageRefusals checks the inputs that sealKeyMessage refuses before it seals anything (K-1, K-2).
 func TestSealKeyMessageRefusals(t *testing.T) {
+	t.Parallel()
 	signerKey := fixturePrivateKey(t, keyMessageGroupSeed)
 	recvPriv, err := hpke.MLKEM768X25519().NewPrivateKey(keyMessageMemberReceiving1)
 	if err != nil {

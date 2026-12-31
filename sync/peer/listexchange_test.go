@@ -232,6 +232,7 @@ func listsDevice(l *MemberList, id DeviceID) bool {
 // joinPackageMaxLength bytes. A normal LIST_PART refuses kind 9, and a join refuses kind 8 and a
 // second sealed key message.
 func TestJoinPackageKinds(t *testing.T) {
+	t.Parallel()
 	part := func(kind ObjectKind, total uint32, body []byte) []byte {
 		p := make([]byte, listPartHeadLength+len(body))
 		p[0] = byte(kind)

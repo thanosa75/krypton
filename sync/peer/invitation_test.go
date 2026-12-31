@@ -170,6 +170,7 @@ func wantCode(t *testing.T, err error, want Code) {
 // the later of the end of the lifetime and joinTimeAfterProof after the proof. The invitation ends at
 // the lifetime, but a join that proved in time keeps holding the code until its deadline.
 func TestJoinDeadlineIsTheLaterOfLifetimeAndProof(t *testing.T) {
+	t.Parallel()
 	const lifetime = 10 * time.Minute
 	t.Run("an early proof ends with the lifetime", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
@@ -374,6 +375,7 @@ func TestElapsedWithWallTimeOnly(t *testing.T) {
 
 // TestJoinTimesAfterProof checks the 120 s of a proved join (G-55, criterion 4).
 func TestJoinTimesAfterProof(t *testing.T) {
+	t.Parallel()
 	t.Run("a join proved before the expiry may open after it", func(t *testing.T) {
 		clock := newFakeClock(invitationStart)
 		inv := newTestInvitation(t, context.Background(), clock, DefaultSettings())

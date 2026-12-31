@@ -13,6 +13,7 @@ import (
 // TestRefusalCodesAreInTheSpecification checks that each refusal code of section 14 of PEER_GROUPS_SPEC.md
 // appears there as the first cell of a table row, with the value of the code.
 func TestRefusalCodesAreInTheSpecification(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../doc/PEER_GROUPS_SPEC.md") // #nosec G304 -- fixed path of a committed specification
 	if err != nil {
 		t.Fatal(err)

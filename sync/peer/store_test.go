@@ -232,6 +232,7 @@ func (s partialStore) Delete(context.Context, Name) error { return nil }
 
 // TestNameString pins the text of the names, which the tests and the errors use.
 func TestNameString(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name Name
 		want string
@@ -265,6 +266,7 @@ func TestNameString(t *testing.T) {
 // TestVaultKeyNames checks that a vault key is readable only while open, and that its name tells the vaults
 // and the key numbers apart, so that two vault keys never share one item. The name stays a map key.
 func TestVaultKeyNames(t *testing.T) {
+	t.Parallel()
 	if got := secretAvailability(KeyVault); got != OnlyOpen {
 		t.Errorf("availability of a vault key = %v, want %v", got, OnlyOpen)
 	}

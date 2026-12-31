@@ -459,6 +459,7 @@ func byteListForms(b []byte) []string {
 
 // TestInviterProofVector checks the inviter's MAC of G-51 against its vector.
 func TestInviterProofVector(t *testing.T) {
+	t.Parallel()
 	vectors := joinTestReadVectors(t, false)
 	proofVector, ok := vectors["join-proof-inviter"]
 	if !ok {
@@ -489,6 +490,7 @@ func TestInviterProofVector(t *testing.T) {
 
 // TestDeliveryKeysVector checks the key and nonce of JOIN_PACKAGE (G-54) against their vectors.
 func TestDeliveryKeysVector(t *testing.T) {
+	t.Parallel()
 	vectors := joinTestReadVectors(t, false)
 	keyVector, ok := vectors["join-delivery-key"]
 	if !ok {
@@ -517,6 +519,7 @@ func TestDeliveryKeysVector(t *testing.T) {
 
 // TestExchangeKeyVectors checks the keys of JOIN_REQUEST and JOIN_ANSWER (N-15) against their vectors.
 func TestExchangeKeyVectors(t *testing.T) {
+	t.Parallel()
 	vectors := joinTestReadVectors(t, true)
 	for _, name := range []string{"join-request-key", "join-answer-key"} {
 		v, ok := vectors[name]
@@ -536,6 +539,7 @@ func TestExchangeKeyVectors(t *testing.T) {
 
 // TestZeroJoinCodeDerivesNothing checks that the keys and proofs of a zero JoinCode give CODE_MALFORMED.
 func TestZeroJoinCodeDerivesNothing(t *testing.T) {
+	t.Parallel()
 	var zero JoinCode
 	var exporter [32]byte
 	if _, err := zero.InviterProof(JoinBinding{}); codeOf(err) != JoinCodeMalformed {

@@ -40,6 +40,7 @@ const exchangeReplyDeadline = 5 * time.Second
 // (N-19, Table 6): each message seals with its key, nonce and payload to the vector output, and opens back to the
 // payload with the kind of its message.
 func TestExchangeVectors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		vector string
 		kind   byte
@@ -74,6 +75,7 @@ func TestExchangeVectors(t *testing.T) {
 
 // TestExchangeVectorPayloads checks that the payloads of both vectors are device records of key number 0 (X-2).
 func TestExchangeVectorPayloads(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"message-join-request", "message-join-answer"} {
 		t.Run(name, func(t *testing.T) {
 			v := vectorOf(t, networkDocument, name)
@@ -89,6 +91,7 @@ func TestExchangeVectorPayloads(t *testing.T) {
 // TestExchangeKeysAreSeparate checks that a message sealed for one exchange key does not open with the other
 // (X-2): a JOIN_REQUEST sealed with join-request-key is refused under join-answer-key, and the reverse.
 func TestExchangeKeysAreSeparate(t *testing.T) {
+	t.Parallel()
 	v := vectorOf(t, networkDocument, "message-join-request")
 	requestKey := v.input(t, "key")
 	payload := v.input(t, "payload")
@@ -109,6 +112,7 @@ func TestExchangeKeysAreSeparate(t *testing.T) {
 // ciphertext and its tag, an overhead of 30 bytes, and the refusal of an empty payload, of a payload above the
 // limit, and of a message above the limit or too short to hold a payload.
 func TestExchangeMessageLayout(t *testing.T) {
+	t.Parallel()
 	key := pattern(0x42, symmetricKeyLength)
 	nonce := pattern(0x07, exchangeNonceLength)
 	payload := pattern(0x10, 100)
@@ -144,6 +148,7 @@ func TestExchangeMessageLayout(t *testing.T) {
 // TestExchangeRefusals checks that openExchange drops each damaged message (X-5): a changed byte, a wrong
 // kind, a short message and a message under another key.
 func TestExchangeRefusals(t *testing.T) {
+	t.Parallel()
 	v := vectorOf(t, networkDocument, "message-join-request")
 	key := v.input(t, "key")
 	nonce := v.input(t, "nonce")
@@ -179,6 +184,7 @@ func TestExchangeRefusals(t *testing.T) {
 // TestExchangeRoundTrip checks that a sealed message with a random nonce opens to its payload, and that the
 // random nonce differs between two seals of the same payload (X-1).
 func TestExchangeRoundTrip(t *testing.T) {
+	t.Parallel()
 	key := pattern(0x42, 32)
 	payload := []byte("record")
 	a, err := sealExchange(key, exchangeKindJoinRequest, payload)
@@ -202,6 +208,7 @@ func TestExchangeRoundTrip(t *testing.T) {
 // ExchangeRate against the rows of Table 13, the limit and the close time against the text of N-19 and N-20, and
 // the kinds against Table 6 (N-19 to N-23).
 func TestExchangeConstants(t *testing.T) {
+	t.Parallel()
 	spec := readSpec(t, "PEER_NETWORK_SPEC.md")
 
 	waitText, err := specRowDefault(spec, "ExchangeWait")
@@ -245,6 +252,7 @@ func TestExchangeConstants(t *testing.T) {
 
 // TestCarrierRoundTrip checks that a message written with its length is read back (X-3).
 func TestCarrierRoundTrip(t *testing.T) {
+	t.Parallel()
 	msg := pattern(0x33, 40)
 	var wire bytes.Buffer
 	check(t, writeCarrier(&wire, msg))
@@ -262,6 +270,7 @@ func TestCarrierRoundTrip(t *testing.T) {
 // refused, and the length is refused before any body is read, so a header without body gives LIMIT_EXCEEDED.
 // A message that ends early is MALFORMED_MESSAGE, and a writer that fails gives NODE_FAILED.
 func TestCarrierRefusals(t *testing.T) {
+	t.Parallel()
 	if err := writeCarrier(io.Discard, nil); codeOf(err) != LimitExceeded {
 		t.Fatalf("empty message written: %v", err)
 	}
@@ -296,6 +305,7 @@ func (brokenWriter) Write([]byte) (int, error) {
 // key number 0, sequence number 1, its network key, and the discovery key, region and addresses of Local. A region
 // of 0 is not written, and more than 16 addresses are refused.
 func TestOwnRecordOfTheJoin(t *testing.T) {
+	t.Parallel()
 	id := memberIdentity(t, 4)
 	local := exchangeLocal(0x41)
 	rec, err := ownRecord(id, local)
@@ -321,6 +331,7 @@ func TestOwnRecordOfTheJoin(t *testing.T) {
 // TestNetDeviceOfChecksTheRecord checks that a record of the join becomes a NetDevice with the given access, and
 // that a record without a device identifier is refused (X-5).
 func TestNetDeviceOfChecksTheRecord(t *testing.T) {
+	t.Parallel()
 	id := memberIdentity(t, 5)
 	local := exchangeLocal(0x51)
 	own, err := ownRecord(id, local)
@@ -346,6 +357,7 @@ func TestNetDeviceOfChecksTheRecord(t *testing.T) {
 // address in one second, the next one is refused, another address is not affected, and the window ends after one
 // second.
 func TestJoinServerAllowRate(t *testing.T) {
+	t.Parallel()
 	clock := newFakeClock(invitationStart)
 	s := &joinServer{clock: clock, windows: map[string]*exchangeWindow{}}
 	for i := range exchangeRate {
@@ -370,6 +382,7 @@ func TestJoinServerAllowRate(t *testing.T) {
 // again without a second admit; another device is taken after exchangeHold; and an admit that fails drops the
 // request and releases the hold.
 func TestJoinServerDecideHold(t *testing.T) {
+	t.Parallel()
 	clock := newFakeClock(invitationStart)
 	var admitted []DeviceID
 	var fail atomic.Bool
@@ -687,6 +700,7 @@ func expectEOF(t *testing.T, conn net.Conn) {
 // device sends its record, gets the record of the inviter with the access AccessJoining, and the inviter admits the
 // new device before it answers (X-2, X-8).
 func TestRequestJoinReceivesTheInviterRecord(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	newcomer := memberIdentity(t, 2)
 	local := exchangeLocal(0x31)
@@ -711,6 +725,7 @@ func TestRequestJoinReceivesTheInviterRecord(t *testing.T) {
 // none reaches admit (X-2, X-5): a wrong code, a changed byte, a wrong version, the kind of an answer, a key number
 // other than 0, a truncated record, a request sealed under join-answer-key, and a record with a zero network key.
 func TestServeJoinDropsBadMessages(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	newcomer := memberIdentity(t, 2)
 	local := exchangeLocal(0x31)
@@ -768,6 +783,7 @@ func TestServeJoinDropsBadMessages(t *testing.T) {
 // body after it, close the connection at once. A server that waited for the body would hold the connection until
 // the deadline of the test.
 func TestServeJoinLengthCheckedBeforeBody(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	for _, n := range []uint32{0, exchangeLimit + 1} {
 		conn := s.connect(t)
@@ -789,6 +805,7 @@ func writeAll(conn net.Conn, b []byte) error {
 // TestServeJoinConnectionLimit checks the limit of X-7 on connections: with exchangeMaxConns connections open, the
 // next one is closed at once, with no answer and without waiting for the time limit of the connections.
 func TestServeJoinConnectionLimit(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	base := s.clock.armed()
 	for range exchangeMaxConns {
@@ -805,6 +822,7 @@ func TestServeJoinConnectionLimit(t *testing.T) {
 // second are served, and the next valid request of the same second gets no answer. After one second the same
 // request is answered.
 func TestServeJoinRateLimit(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	otherCode, err := newJoinCode(0)
 	check(t, err)
@@ -823,6 +841,7 @@ func TestServeJoinRateLimit(t *testing.T) {
 // TestServeJoinSilentConnectionCloses checks the time limit of X-4 (N-20): a connection that sends nothing is still
 // open after 9 s and is closed at 10 s.
 func TestServeJoinSilentConnectionCloses(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	base := s.clock.armed()
 	conn := s.connect(t)
@@ -837,6 +856,7 @@ func TestServeJoinSilentConnectionCloses(t *testing.T) {
 // held from 0 s; the second is dropped at 10 s; the first, at 20 s, is answered again without a second admit; the
 // second is dropped at 40 s, since the hold runs from the last request of the first, and taken at 50 s.
 func TestServeJoinSecondDeviceAfterHold(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	a := memberIdentity(t, 2)
 	b := memberIdentity(t, 3)
@@ -870,6 +890,7 @@ func TestServeJoinSecondDeviceAfterHold(t *testing.T) {
 // TestServeJoinPanicIsRecovered checks X-8: a panic in admit closes the connection with no answer, and the listener
 // goes on serving the next device.
 func TestServeJoinPanicIsRecovered(t *testing.T) {
+	t.Parallel()
 	var panicked atomic.Bool
 	s := startExchangeServer(t, loopbackListener(t), func(NetDevice) error {
 		if panicked.CompareAndSwap(false, true) {
@@ -886,6 +907,7 @@ func TestServeJoinPanicIsRecovered(t *testing.T) {
 // TestServeJoinAdmitErrorDropsRequest checks X-8: when admit refuses a device, the request gets no answer, and the
 // next device is admitted at once, so the refused device did not keep the hold.
 func TestServeJoinAdmitErrorDropsRequest(t *testing.T) {
+	t.Parallel()
 	var refused atomic.Bool
 	s := startExchangeServer(t, loopbackListener(t), func(NetDevice) error {
 		if refused.CompareAndSwap(false, true) {
@@ -904,6 +926,7 @@ func TestServeJoinAdmitErrorDropsRequest(t *testing.T) {
 // TestServeJoinEndsWithTheInvitation checks that the end of the invitation closes the listener and returns nil (N-23
 // step 4): no new connection is accepted afterwards.
 func TestServeJoinEndsWithTheInvitation(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	s.inv().Cancel()
 	check(t, s.wait())
@@ -916,6 +939,7 @@ func TestServeJoinEndsWithTheInvitation(t *testing.T) {
 // TestServeJoinEndsWithTheContext checks that the end of the context returns nil, closes the listener and ends the
 // connections in use, so that a silent connection is closed too.
 func TestServeJoinEndsWithTheContext(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	base := s.clock.armed()
 	conn := s.connect(t)
@@ -994,6 +1018,7 @@ func (l tapeListener) Accept() (net.Conn, error) {
 // nor the record of the inviter, nor their device identifiers, nor the discovery keys, nor the secret of the code
 // appears on the connection in either direction.
 func TestServeJoinNoPlaintextOnTheWire(t *testing.T) {
+	t.Parallel()
 	tp := &tape{}
 	s := startExchangeServer(t, tapeListener{Listener: loopbackListener(t), tape: tp}, nil)
 	newcomer := memberIdentity(t, 2)
@@ -1035,6 +1060,7 @@ func (d DeviceID) bytes() []byte {
 // TestRequestJoinRetriesEveryExchangeWait checks X-4: when the first attempt cannot dial, the next one starts
 // exchangeWait after the first, and no earlier; the second attempt is answered.
 func TestRequestJoinRetriesEveryExchangeWait(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	newcomer := memberIdentity(t, 2)
 	local := exchangeLocal(0x31)
@@ -1078,6 +1104,7 @@ func TestRequestJoinRetriesEveryExchangeWait(t *testing.T) {
 // TestRequestJoinEndsWithTheContext checks the end of the new device's exchange: a deadline gives TIMED_OUT, and a
 // cancel gives CANCELED, when no answer comes (X-4).
 func TestRequestJoinEndsWithTheContext(t *testing.T) {
+	t.Parallel()
 	s := startExchangeServer(t, loopbackListener(t), nil)
 	otherCode, err := newJoinCode(0)
 	check(t, err)

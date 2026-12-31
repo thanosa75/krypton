@@ -59,6 +59,7 @@ func joinMessageOpening(t *testing.T, vectors map[string]joinTestVector, v joinT
 
 // TestJoinOpeningVectors encodes the opening vectors and parses their output (J-1).
 func TestJoinOpeningVectors(t *testing.T) {
+	t.Parallel()
 	vectors := joinTestReadVectors(t, false)
 	for _, name := range []string{"join-opening-newcomer", "join-opening-inviter"} {
 		t.Run(name, func(t *testing.T) {
@@ -88,6 +89,7 @@ func TestJoinOpeningVectors(t *testing.T) {
 
 // TestJoinOpeningRefusals checks the lengths and the name of an opening (J-1).
 func TestJoinOpeningRefusals(t *testing.T) {
+	t.Parallel()
 	vectors := joinTestReadVectors(t, false)
 	valid := mustJoinTestHex(vectors["join-opening-newcomer"].Output)
 	withByte := func(at int, v byte) []byte {
@@ -119,6 +121,7 @@ func TestJoinOpeningRefusals(t *testing.T) {
 
 // TestJoinOpeningNameLimit checks that a name of 100 bytes is accepted and one of 101 is refused (J-1).
 func TestJoinOpeningNameLimit(t *testing.T) {
+	t.Parallel()
 	o := joinOpening{
 		transport:     make([]byte, signingPublicKeyLength),
 		recordSigning: make([]byte, signingPublicKeyLength),
@@ -142,6 +145,7 @@ func TestJoinOpeningNameLimit(t *testing.T) {
 
 // TestJoinCommitmentVectors checks the commitments of both roles against their vectors (J-2).
 func TestJoinCommitmentVectors(t *testing.T) {
+	t.Parallel()
 	vectors := joinTestReadVectors(t, false)
 	cases := []struct {
 		vector string
@@ -169,6 +173,7 @@ func TestJoinCommitmentVectors(t *testing.T) {
 
 // TestJoinDecisionValues checks JOIN_DECISION by its sender (J-3).
 func TestJoinDecisionValues(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		payload      []byte
@@ -224,6 +229,7 @@ func joinKeysFixture(t *testing.T) (JoinCode, [identifierLength]byte, joinTestVe
 // TestJoinKeysVector seals the three key messages of the vector and compares the bytes with the vector.
 // AES-GCM with a fixed key and nonce is deterministic (G-54, J-4).
 func TestJoinKeysVector(t *testing.T) {
+	t.Parallel()
 	code, exporter, v, messages := joinKeysFixture(t)
 	sealed, err := sealJoinKeys(code, exporter, messages)
 	if err != nil {
@@ -267,6 +273,7 @@ func sealRawJoinKeys(t *testing.T, code JoinCode, exporter [identifierLength]byt
 // TestJoinKeysRefusals checks sealJoinKeys and openJoinKeys against bad counts, lengths, tampering,
 // another session and limits (J-4).
 func TestJoinKeysRefusals(t *testing.T) {
+	t.Parallel()
 	code, exporter, _, messages := joinKeysFixture(t)
 	message := messages[1]
 	sealed, err := sealJoinKeys(code, exporter, messages)

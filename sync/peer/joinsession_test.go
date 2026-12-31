@@ -38,12 +38,32 @@ type joinRig struct {
 	code      JoinCode
 }
 
+// cachedNewcomer is freshNewcomer(t, 0x31) with the keys made once.
+var cachedNewcomer = sync.OnceValues(func() (*Identity, error) {
+	return create(context.Background(), newMemoryStore(), 0, memberSeeds(0x31))
+})
+
+// cachedJoinCase is newJoinCase with the group and the new device made once: each join gets its own copies of
+// their stores. ML-DSA keys and signatures are slow under the race detector, and the push gate repeats the tests.
+func cachedJoinCase(t *testing.T) *joinCase {
+	t.Helper()
+	adminStore, admin, _ := scenarioCopy(t)
+	made, err := cachedNewcomer()
+	check(t, err)
+	st := copyStore(made.store.(*memoryStore))
+	id := copyIdentity(made, st)
+	return &joinCase{
+		admin: admin, adminStore: adminStore, adminID: admin.Identity().DeviceID(),
+		newcomer: id, store: st, opening: openingOf(id),
+	}
+}
+
 // newJoinRig returns a join rig with a fresh invitation whose code the new device has typed.
 func newJoinRig(t *testing.T) *joinRig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	ictx, icancel := context.WithCancel(ctx)
-	c := newJoinCase(t)
+	c := cachedJoinCase(t)
 	clock := newFakeClock(invitationStart)
 	inv := newTestInvitation(t, ictx, clock, DefaultSettings())
 	return &joinRig{
@@ -332,6 +352,7 @@ func readPackage(t *testing.T, tc *tls.Conn) *listAssembler {
 // JS-1, JS-2, JS-8, JS-12: records exchanged over loopback TCP, a join with one of two vaults, and then a normal
 // session of the new device with a third device, with data in both directions.
 func TestJoinCompleteThenSessionWithThirdDevice(t *testing.T) {
+	t.Parallel()
 	rig := newJoinRig(t)
 	defer rig.cancel()
 	third := rig.addMember(t)
@@ -423,6 +444,7 @@ func TestJoinCompleteThenSessionWithThirdDevice(t *testing.T) {
 // JS-3: before JOIN_DECISION 1 the inviting side sends only its proof, commitment and opening, and neither they
 // nor its JOIN_ANSWER hold a key, an identifier or a name of the group.
 func TestJoinSendsNothingOfTheGroupBeforeApproval(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -478,6 +500,7 @@ func TestJoinSendsNothingOfTheGroupBeforeApproval(t *testing.T) {
 
 // JS-7, JS-9: a rejection ends the join on both sides and stores nothing. A second answer is refused.
 func TestJoinRejected(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -498,6 +521,7 @@ func TestJoinRejected(t *testing.T) {
 // JS-11: without an answer the request ends at the deadline of the join, not before: JOIN_DECISION 4 reaches
 // the new device.
 func TestJoinNoAnswerEndsWithInvitation(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -519,6 +543,7 @@ func TestJoinNoAnswerEndsWithInvitation(t *testing.T) {
 
 // JS-10, JS-11: the app closes, or the invitation's context ends, while the request waits.
 func TestJoinAppCloses(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"context of AcceptJoin", "context of the invitation"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -549,6 +574,7 @@ func TestJoinAppCloses(t *testing.T) {
 // JS-10, JS-11, JS-12: a context that ends after the approval, while JOIN_READY is awaited, ends Approve and
 // stores nothing. An error of Ready ends the join in the same way.
 func TestJoinEndsAfterApprovalBeforeReady(t *testing.T) {
+	t.Parallel()
 	errReady := errors.New("no master password")
 	cases := []struct {
 		name string
@@ -601,6 +627,7 @@ func TestJoinEndsAfterApprovalBeforeReady(t *testing.T) {
 
 // JS-4, JS-12: a wrong code gives WRONG_CODE on both sides with nothing sent, and five of them end the invitation.
 func TestJoinWrongCodeRefusedBeforeApproval(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -637,6 +664,7 @@ func TestJoinWrongCodeRefusedBeforeApproval(t *testing.T) {
 // JS-8: the sealed keys open with the code and the exporter of this session, and with neither of them changed. No
 // other frame carries a key.
 func TestJoinKeysSealedWithCodeSecret(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -691,6 +719,7 @@ func TestJoinKeysSealedWithCodeSecret(t *testing.T) {
 
 // JS-7: an approval without the confirmed number is refused before anything is sent, and the request stays open.
 func TestJoinApprovalNeedsConfirmedNumber(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -718,6 +747,7 @@ func TestJoinApprovalNeedsConfirmedNumber(t *testing.T) {
 
 // JS-7: a device that is not the administrator gets NOT_ADMIN and writes no byte.
 func TestJoinNotAdmin(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -741,6 +771,7 @@ func TestJoinNotAdmin(t *testing.T) {
 
 // JS-2, JS-12: options that are not complete are refused before a byte is sent.
 func TestJoinOptionsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newJoinRig(t)
 	defer rig.cancel()
 	cases := map[string]func(*JoinOptions){
@@ -770,6 +801,7 @@ func TestJoinOptionsRefused(t *testing.T) {
 
 // JS-5: a commitment that does not cover the opening is refused, on both sides of the join.
 func TestJoinCommitmentMismatch(t *testing.T) {
+	t.Parallel()
 	t.Run("inviting side", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rig := newJoinRig(t)
@@ -797,6 +829,7 @@ func TestJoinCommitmentMismatch(t *testing.T) {
 
 // JS-6: an opening whose transport key is not the key of the other device is refused, on both sides.
 func TestJoinOpeningKeyMismatch(t *testing.T) {
+	t.Parallel()
 	t.Run("inviting side", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rig := newJoinRig(t)
@@ -823,6 +856,7 @@ func TestJoinOpeningKeyMismatch(t *testing.T) {
 
 // JS-2: JOIN_READY before the approval is out of order, and the inviting side refuses it.
 func TestJoinReadyBeforeApproval(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -843,6 +877,7 @@ func TestJoinReadyBeforeApproval(t *testing.T) {
 
 // JS-2: a message of a session, sent inside a join, is out of order on both sides.
 func TestJoinNormalFramesRefused(t *testing.T) {
+	t.Parallel()
 	t.Run("inviting side", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rig := newJoinRig(t)
@@ -869,6 +904,7 @@ func TestJoinNormalFramesRefused(t *testing.T) {
 // JS-9: a decision 2 or 3 from the new device ends the request with NUMBERS_DIFFER or JOIN_REJECTED, before and
 // after the approval.
 func TestJoinNewcomerDecisionsTwoAndThree(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		decision byte
@@ -906,6 +942,7 @@ func TestJoinNewcomerDecisionsTwoAndThree(t *testing.T) {
 // JS-2, JS-9: the new device takes JOIN_DECISION 3 or 4 at each step before the approval, and 2 after the
 // openings.
 func TestJoinInviterDecisions(t *testing.T) {
+	t.Parallel()
 	early := []struct {
 		name     string
 		decision byte
@@ -949,6 +986,7 @@ func TestJoinInviterDecisions(t *testing.T) {
 
 // JS-14: a silent inviter is left after the limit of the step, and not before.
 func TestJoinNewcomerTimeLimits(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		limit time.Duration
@@ -998,6 +1036,7 @@ func TestJoinNewcomerTimeLimits(t *testing.T) {
 
 // JS-12, JS-14: a new device that does not send JOIN_DONE, or does not read, is left after the limit.
 func TestJoinInviterTimeLimits(t *testing.T) {
+	t.Parallel()
 	t.Run("decision not read", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rig := newJoinRig(t)
@@ -1042,6 +1081,7 @@ func TestJoinInviterTimeLimits(t *testing.T) {
 // JS-12: when JOIN_DONE cannot be sent, the new device still gets its group, and the inviter reports
 // JOIN_NOT_COMPLETED and can remove the device.
 func TestJoinDoneNotSent(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -1073,6 +1113,7 @@ func TestJoinDoneNotSent(t *testing.T) {
 // JS-1: the inviter's certificate must be the expected device. Another device gets WRONG_DEVICE_KEY, and nothing
 // is sent.
 func TestJoinWrongInviterCertificate(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -1095,11 +1136,13 @@ func TestJoinWrongInviterCertificate(t *testing.T) {
 
 // JS-8: a JOIN_PACKAGE that carries a kind 8 object is malformed for a join.
 func TestJoinPackageRefusesKindEight(t *testing.T) {
+	t.Parallel()
 	testPackageFrame(t, listPart(kindKeyMessage, 10, 0, make([]byte, 10)))
 }
 
 // JS-8: a JOIN_PACKAGE part whose total is above the size of a join is malformed.
 func TestJoinPackageTooLarge(t *testing.T) {
+	t.Parallel()
 	testPackageFrame(t, listPart(kindSealedKeys, joinPackageMaxLength+1, 0, nil))
 }
 
@@ -1124,6 +1167,7 @@ func testPackageFrame(t *testing.T, part []byte) {
 
 // JS-8: the sealed keys come once, and last. A second sealed-keys part is malformed.
 func TestJoinPackageRefusesTwoSealedKeys(t *testing.T) {
+	t.Parallel()
 	a := &listAssembler{join: true}
 	sealed := []byte("sealed")
 	total, err := u32Length(uint64(len(sealed)))
@@ -1137,6 +1181,7 @@ func TestJoinPackageRefusesTwoSealedKeys(t *testing.T) {
 
 // JS-13: no verb and no log value of the options or of a request shows the code, the identity or a name.
 func TestJoinValuesShowNoSecret(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newJoinRig(t)
 		defer rig.cancel()
@@ -1192,6 +1237,7 @@ type cutResult struct {
 // which a session completes or RemoveNotCompleted removes. Before the newcomer's JOIN_OPEN has arrived, the code
 // works again.
 func TestJoinCutAtEachMessage(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name            string
 		atInviter, sent bool
@@ -1203,6 +1249,7 @@ func TestJoinCutAtEachMessage(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel() // the four kinds of cut share nothing
 			for n := 0; ; n++ {
 				if n > 40 {
 					t.Fatal("the join never ran without a cut")

@@ -223,6 +223,7 @@ func TestListFrameLimits(t *testing.T) {
 // TestJoinFrameLengths pins the payload lengths of the join types 0x20 to 0x26 (section 12): each
 // length at the edge of its range is accepted, and one byte beyond it is refused.
 func TestJoinFrameLengths(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		kind   frameType
 		length int
@@ -269,6 +270,7 @@ func TestJoinFrameLengths(t *testing.T) {
 // TestJoinFramesOutOfOrder checks that each join type 0x20 to 0x26 is refused as out of order by the
 // readers of the other stages: PROOF, DATA, LIST_STATE, LIST_PART or LIST_DONE, and CONFIRM (P-27, X-4).
 func TestJoinFramesOutOfOrder(t *testing.T) {
+	t.Parallel()
 	stages := []struct {
 		name    string
 		allowed func(frameType) bool

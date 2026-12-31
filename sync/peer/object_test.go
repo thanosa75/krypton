@@ -625,6 +625,7 @@ func TestListDigestVector(t *testing.T) {
 // TestCountsRefuseValuesThatDoNotFit checks the checked conversions of the encoders (gosec G115): each count
 // inside its width is written unchanged, and a count outside it is refused.
 func TestCountsRefuseValuesThatDoNotFit(t *testing.T) {
+	t.Parallel()
 	if b, err := byteCount("n", 255); err != nil || b != 255 {
 		t.Fatalf("byteCount(255) = %d, %v", b, err)
 	}

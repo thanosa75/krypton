@@ -1106,6 +1106,7 @@ func TestDamagedGroup(t *testing.T) {
 // names another group or another link, and a create link whose admin is another device. The objects are signed
 // with the group signing key of the scenario, so only the names are wrong.
 func TestLoadRefusesForgedGroups(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	intact := newMemoryStore()
 	g := newScenarioGroup(t, intact)
@@ -1178,6 +1179,7 @@ func TestLoadRefusesForgedGroups(t *testing.T) {
 // error is searched for each form of each secret. The recovery secret may appear only as the kit text, which is
 // base32 and so has none of the forms searched.
 func TestNoPrintableSecret(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	typ := reflect.TypeFor[*Group]()
 	var got []string

@@ -1091,6 +1091,7 @@ func TestClassicalPeer(t *testing.T) {
 // section 12). A join takes the certificate of any device, because the newcomer does not know the
 // inviter's key before the handshake; a session takes only the devices it allows.
 func TestJoinProfileALPN(t *testing.T) {
+	t.Parallel()
 	id := freshIdentity(t)
 	key, err := id.signingKey(t.Context(), KeyTransport)
 	if err != nil {
@@ -1121,6 +1122,7 @@ func TestJoinProfileALPN(t *testing.T) {
 // TestJoinAndSessionRefuseEachOther runs real handshakes: a join client against a session listener,
 // and a session client against a join listener. Neither handshake may succeed.
 func TestJoinAndSessionRefuseEachOther(t *testing.T) {
+	t.Parallel()
 	joiner, member := freshIdentity(t), freshIdentity(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -1481,6 +1483,7 @@ func TestChangedOrCutStream(t *testing.T) {
 // stage (P-24). Each error is answered with REFUSE, except a REFUSE that is itself broken
 // (P-74), and a REFUSE with an unknown number is only received.
 func TestOutOfOrderAndMalformed(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		raw      []byte

@@ -635,6 +635,7 @@ func TestDeviceRecordVectors(t *testing.T) {
 // TestJoinRecordVector checks that the join record of N-15 decodes with key number 0, and that encode
 // gives the bytes of the vector back.
 func TestJoinRecordVector(t *testing.T) {
+	t.Parallel()
 	raw := vectorOf(t, networkDocument, "device-record-join").output(t)
 	rec, err := parseJoinRecord(raw)
 	if err != nil {
@@ -665,6 +666,7 @@ func TestJoinRecordVector(t *testing.T) {
 // TestJoinRecordRefusals changes the join record of the vector, and checks that parseJoinRecord refuses
 // a member record, a key number other than 0 and a tunnel address that does not follow from the key.
 func TestJoinRecordRefusals(t *testing.T) {
+	t.Parallel()
 	join := vectorOf(t, networkDocument, "device-record-join").output(t)
 	const keyOffset = 1 + identifierLength // version and device identifier
 	const tunnelOffset = keyOffset + 4 + 8 + networkKeyLength + networkKeyLength
