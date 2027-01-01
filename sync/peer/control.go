@@ -796,13 +796,17 @@ func (s *controlServer) filterFor(devices []NetDevice) map[string][]tailcfg.Filt
 // The first region is the home region of this node: the engine measures it and
 // chooses it as home. Every later region gets NoMeasureNoHome, so the engine does
 // not measure it or choose it as home, but still connects to it for a peer whose
-// home is that region.
+// home is that region. A region that the relay gate marks as later keeps NoMeasureNoHome
+// also when the gate has left out the regions before it (N-48), so that its definition
+// does not change and the engine does not close its connection.
+//
+// A map in which no measured region has STUN gets one more region, udpCheckRegion.
 func derpMap(regions []NetRelayRegion) *tailcfg.DERPMap {
 	m := &tailcfg.DERPMap{OmitDefaultRegions: true, Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{}}
 	for i, region := range regions {
 		id := tailcfg.DERPRegionID(region.ID)
-		r := &tailcfg.DERPRegion{RegionID: id, RegionCode: region.Code, RegionName: region.Code, NoMeasureNoHome: i > 0}
-		for _, relay := range region.Relays {
+		r := &tailcfg.DERPRegion{RegionID: id, RegionCode: region.Code, RegionName: region.Code, NoMeasureNoHome: i > 0 || region.later}
+		for j, relay := range region.Relays {
 			node := &tailcfg.DERPNode{
 				Name:     fmt.Sprintf("%d%s", region.ID, relay.Host),
 				RegionID: id,
@@ -810,6 +814,15 @@ func derpMap(regions []NetRelayRegion) *tailcfg.DERPMap {
 				CertName: relay.CertName,
 				DERPPort: relay.derpPort(),
 				STUNPort: relay.stunPort(),
+				STUNOnly: relay.stunOnly,
+			}
+			if relay.stunOnly {
+				node.Name = fmt.Sprintf("%s-stun-%d", node.Name, j)
+			}
+			if relay.gated {
+				// The gate answers on 127.0.0.1 only: no IPv6 address and no STUN (relaygate.go).
+				node.Name += "-gate"
+				node.IPv6 = "none"
 			}
 			if relay.IPv4.IsValid() {
 				node.IPv4 = relay.IPv4.String()
@@ -821,7 +834,49 @@ func derpMap(regions []NetRelayRegion) *tailcfg.DERPMap {
 		}
 		m.Regions[id] = r
 	}
+	if check := udpCheck(m, regions); check != nil {
+		m.Regions[udpCheckRegion] = check
+	}
 	return m
+}
+
+// udpCheckRegion is the number of the region of udpCheck. It is above the range of a region
+// of the relay list, so the control server never reports it as the region of a device.
+const udpCheckRegion tailcfg.DERPRegionID = math.MaxUint16 + 1
+
+// udpCheck returns a STUN-only region for a map in which no measured region has STUN, and nil
+// for any other map. The engine takes a netcheck that sent no UDP packet as a broken socket.
+// At the next change of the map it opens the socket again and closes each relay connection
+// whose local address is not on the default interface, as all those to the relay gate are
+// (magicsock, updateEndpoints and maybeCloseDERPsOnRebind, v1.106.8). The gate counts that as
+// a refusal when the connection is young, so a returned home region would be lost again.
+// The region has the STUN entries of the first region that has any, or else an address of this
+// computer that does not answer. It has no relay, so the engine connects nothing in it.
+func udpCheck(m *tailcfg.DERPMap, regions []NetRelayRegion) *tailcfg.DERPRegion {
+	r := &tailcfg.DERPRegion{RegionID: udpCheckRegion, RegionCode: "udp-check", RegionName: "udp-check"}
+	for _, region := range regions {
+		from := m.Regions[tailcfg.DERPRegionID(region.ID)]
+		for _, n := range from.Nodes {
+			if n.STUNPort < 0 {
+				continue
+			}
+			if !from.NoMeasureNoHome {
+				return nil
+			}
+			node := *n
+			node.Name, node.RegionID, node.STUNOnly = "udp-check-"+n.Name, udpCheckRegion, true
+			r.Nodes = append(r.Nodes, &node)
+		}
+		if len(r.Nodes) > 0 {
+			return r
+		}
+	}
+	const discardPort = 9
+	r.Nodes = []*tailcfg.DERPNode{{
+		Name: "udp-check", RegionID: udpCheckRegion, HostName: gateHost, IPv4: gateHost, IPv6: "none",
+		STUNPort: discardPort, STUNOnly: true,
+	}}
+	return r
 }
 
 // close stops the server, closes its connections and waits until every request

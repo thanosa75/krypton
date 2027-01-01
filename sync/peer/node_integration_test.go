@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -37,6 +38,7 @@ func deviceIdentity(t *testing.T) *Identity {
 // literal loopback addresses (checkLoopbackRelays), which is checked before the node
 // starts. Relays that Regions adds later are not checked. The engine dials through
 // loopbackDialer, so a connection that goes through the dialler reaches only loopback.
+// The start is bounded (startWithin).
 func startLoopbackNode(ctx context.Context, cfg NodeConfig) (*Node, error) {
 	relays := cfg.Relays
 	if cfg.Regions != nil {
@@ -45,14 +47,42 @@ func startLoopbackNode(ctx context.Context, cfg NodeConfig) (*Node, error) {
 	if err := checkLoopbackRelays(relays); err != nil {
 		return nil, err
 	}
-	return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
-		prev := ec.policy.dialer
-		if prev == nil {
-			prev = (&net.Dialer{}).DialContext
-		}
-		ec.policy.dialer = loopbackDialer(prev)
-		return newTsnetEngine(ec)
+	return startWithin(ctx, func(ctx context.Context) (*Node, error) {
+		return startNode(ctx, cfg, func(ec engineConfig) (engine, error) {
+			ec.policy.mu.Lock()
+			prev := ec.policy.dialer
+			if prev == nil {
+				prev = (&net.Dialer{}).DialContext
+			}
+			ec.policy.dialer = loopbackDialer(prev)
+			ec.policy.mu.Unlock()
+			return newTsnetEngine(ec)
+		})
 	})
+}
+
+// startWithin runs start, which starts a node with ctx, and returns its result. When the
+// start does not return within integrationTimeout, it returns an error, so that a test
+// fails in the time of its deadline and does not wait for the package timeout. ctx stays
+// the caller's: a node that starts late still stops when ctx ends, as startNode does.
+func startWithin(ctx context.Context, start func(context.Context) (*Node, error)) (*Node, error) {
+	type result struct {
+		n   *Node
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		n, err := start(ctx)
+		done <- result{n, err}
+	}()
+	timer := time.NewTimer(integrationTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.n, r.err
+	case <-timer.C:
+		return nil, fmt.Errorf("node did not start within %v", integrationTimeout)
+	}
 }
 
 // startNodeIn starts a node of the identity in the folder dir, with the relays and the
@@ -70,10 +100,49 @@ func startNodeIn(t *testing.T, dir string, id *Identity, relays []NetRelayRegion
 		Settings: DefaultSettings(),
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start node: %v\n%s", err, relayDiagnostics(logs.String()))
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	logOnFailure(t, n, logs)
 	return n
+}
+
+// logOnFailure logs the state of each relay region and the debug log of the node when the
+// test has failed, so that a wait after the start shows what the relay gate did. Call it
+// after the cleanup that closes the node is registered, because cleanups run in reverse order.
+func logOnFailure(t *testing.T, n *Node, logs *syncBuffer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			states, _ := n.RelayStates()
+			t.Logf("relay states: %+v\n%s", states, relayDiagnostics(logs.String()))
+		}
+	})
+}
+
+// relayDiagnostics returns the lines of the relay gate and the end of the log. The gate
+// lines are given apart, because the end of the log can leave out the early ones.
+func relayDiagnostics(log string) string {
+	var gate []string
+	for line := range strings.Lines(log) {
+		if strings.Contains(line, "relay gate") {
+			gate = append(gate, line)
+		}
+	}
+	return "relay gate lines:\n" + logTail(strings.Join(gate, ""), 8<<10) +
+		"last log lines:\n" + logTail(log, 8<<10)
+}
+
+// logTail returns the last n bytes of s, starting at a line break, for a failure message.
+func logTail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[len(s)-n:]
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	return s
 }
 
 // startIntegrationNode starts a node of the identity in a new folder.
@@ -276,10 +345,40 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// testLimit is the longest that one integration test may take, its cleanups included.
+// It is far above the slowest test and far below the 10 minutes that go test allows the
+// whole package, so that a test that hangs is named.
+const testLimit = 3 * time.Minute
+
+// limitTest ends the test run with the stacks of all goroutines and the name of the test
+// when the test does not end within testLimit. Many waits in these tests have no bound of
+// their own, so the run ends and does not only fail the test.
+func limitTest(t *testing.T) {
+	t.Helper()
+	name := t.Name()
+	watchdog := time.AfterFunc(testLimit, func() {
+		buf := make([]byte, 16<<20)
+		_, _ = os.Stderr.Write(buf[:runtime.Stack(buf, true)])
+		panic(name + " did not end within " + testLimit.String())
+	})
+	// The first cleanup runs last, so the limit covers the other cleanups.
+	t.Cleanup(func() { watchdog.Stop() })
+}
+
+// parallelTest runs the test in parallel with the others and then limits its time, so
+// that the wait for a free slot does not count. It is for a test with its own relays and
+// nodes: one after another, the integration tests came near the time limit of go test.
+func parallelTest(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	limitTest(t)
+}
+
 // TestNodesConnect runs two nodes of one group through the test relay, with their
 // addresses in the lists, and sends data both ways on the session port. A member
 // reaches only the session port, so the join port refuses it.
 func TestNodesConnect(t *testing.T) {
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, true, logs)
@@ -294,6 +393,7 @@ func TestNodesConnect(t *testing.T) {
 // TestNodesConnectThroughRelay runs the same check with the addresses left out of the
 // lists, so that the devices can reach each other only through the relay.
 func TestNodesConnectThroughRelay(t *testing.T) {
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, false, logs)
@@ -307,6 +407,7 @@ func TestNodesConnectThroughRelay(t *testing.T) {
 // identity per group, with its own store, network key and folder. A device of group 2
 // that holds the record of the node of group 1 cannot connect to it.
 func TestTwoGroupsAreSeparate(t *testing.T) {
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	group1 := deviceIdentity(t) // the device in group 1
@@ -382,7 +483,12 @@ func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
 		return
 	}
 	if string(buf) == "hold" {
-		held <- c
+		// Do not block the accept loop if held is full; close the surplus connection.
+		select {
+		case held <- c:
+		default:
+			_ = c.Close()
+		}
 		return
 	}
 	_, _ = c.Write([]byte("pong"))
@@ -393,6 +499,7 @@ func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
 // end within RemovalClose for Read and Write, and new connections are refused in both
 // directions. Given back as a recovery device, it gets exactly one connection (N-25).
 func TestRemovedDevice(t *testing.T) {
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, idb := connectPair(t, relays, true, logs)
@@ -455,6 +562,7 @@ func TestRemovedDevice(t *testing.T) {
 // succeeds once both lists hold the device and the engine loads it. A device that is
 // never listed gives the error of the context.
 func TestDialWaitsForDevice(t *testing.T) {
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
@@ -538,6 +646,7 @@ func tailnetGoroutines() map[string]string {
 // frame of tailscale.com or of this package and, on Linux, no socket is left that was
 // not there before the start, so both counts are back at their values from before.
 func TestCancelStopsNode(t *testing.T) {
+	limitTest(t) // not parallel: it counts the goroutines and sockets of the process
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	goroutinesBefore := tailnetGoroutines()
@@ -560,6 +669,7 @@ func TestCancelStopsNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = n.Close() })
+		logOnFailure(t, n, logs)
 		nodes[i] = n
 	}
 	a, b := nodes[0], nodes[1]
@@ -675,6 +785,7 @@ func secretEncodings(secret []byte) [][]byte {
 // TestNoKeyInLogsOrFiles checks that the network secrets of both nodes appear neither in
 // the logs of the nodes nor in any file of their folders, in any of the forms of secretEncodings.
 func TestNoKeyInLogsOrFiles(t *testing.T) {
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
@@ -735,6 +846,7 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 // TestNodeRefusesTailscaleServers checks that a running node does not reach the servers
 // of Tailscale: the control server and the log servers are refused with an error.
 func TestNodeRefusesTailscaleServers(t *testing.T) {
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	n := startIntegrationNode(t, deviceIdentity(t), relays, logs)
@@ -755,6 +867,7 @@ func TestNodeRefusesTailscaleServers(t *testing.T) {
 // address that is not loopback. The start fails before the engine is made, so the
 // folder of the node is not created either.
 func TestNodeRefusesOtherRelay(t *testing.T) {
+	limitTest(t)
 	other := NetRelayRegion{ID: 1, Code: "other", Relays: []NetRelay{{
 		Host: "192.0.2.1",
 		IPv4: netip.MustParseAddr("192.0.2.1"),

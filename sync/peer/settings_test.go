@@ -3,12 +3,18 @@ package peer
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
 
 // settingNames lists every field of Settings. A new field must be added here and in validate.
-var settingNames = []string{"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait", "RegionTimeout", "EarlierRegionRetry", "PathLost", "AnnounceInterval"}
+var settingNames = []string{
+	"CodeLifetime", "ListRefresh", "ControlKeepAlive", "RemovalClose", "NodeStop", "RecoveryWait",
+	"RegionTimeout", "EarlierRegionRetry", "PathLost",
+	"RetryFirst", "RetryMax", "RetryVariation", "RetryReset", "RetryNodeEnd", "RelayRate", "RelayWindow",
+	"AnnounceInterval",
+}
 
 func TestDefaultSettings(t *testing.T) {
 	got := DefaultSettings()
@@ -22,6 +28,13 @@ func TestDefaultSettings(t *testing.T) {
 		RegionTimeout:      10 * time.Second,
 		EarlierRegionRetry: 10 * time.Minute,
 		PathLost:           30 * time.Second,
+		RetryFirst:         time.Second,
+		RetryMax:           5 * time.Minute,
+		RetryVariation:     20,
+		RetryReset:         time.Minute,
+		RetryNodeEnd:       10 * time.Second,
+		RelayRate:          256 * 1024,
+		RelayWindow:        10 * time.Second,
 		AnnounceInterval:   60 * time.Second,
 	}
 	if got != want {
@@ -32,12 +45,26 @@ func TestDefaultSettings(t *testing.T) {
 	}
 }
 
+// TestSettingsFieldsListed fails when Settings has a field that settingNames does not name.
+func TestSettingsFieldsListed(t *testing.T) {
+	typ := reflect.TypeOf(Settings{})
+	if typ.NumField() != len(settingNames) {
+		t.Fatalf("Settings has %d fields, settingNames lists %d", typ.NumField(), len(settingNames))
+	}
+	for i := range typ.NumField() {
+		name := typ.Field(i).Name
+		if !slices.Contains(settingNames, name) {
+			t.Errorf("Settings.%s is not in settingNames", name)
+		}
+	}
+}
+
 func TestSettingsValidate(t *testing.T) {
 	// Each field is set to 0 and to a negative value in turn; the error must name that field.
 	for _, name := range settingNames {
-		for _, bad := range []time.Duration{0, -time.Second} {
+		for _, bad := range []int64{0, -1} {
 			s := DefaultSettings()
-			reflect.ValueOf(&s).Elem().FieldByName(name).SetInt(int64(bad))
+			reflect.ValueOf(&s).Elem().FieldByName(name).SetInt(bad)
 			err := s.validate()
 			if err == nil {
 				t.Fatalf("%s = %v: validate gave no error", name, bad)
@@ -53,6 +80,41 @@ func TestSettingsValidate(t *testing.T) {
 	}
 	if err := (Settings{}).validate(); err == nil {
 		t.Error("zero Settings validate without error")
+	}
+}
+
+// TestSettingsRetryRules checks the two rules that come after the above-0 check (N-46, N-47):
+// RetryMax below RetryFirst, and RetryVariation above 100 percent.
+func TestSettingsRetryRules(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(*Settings)
+		want   string // error text after "peer: INVALID_ARGUMENT: "; empty when valid
+	}{
+		{"RetryMax equal to RetryFirst", func(s *Settings) { s.RetryMax = s.RetryFirst }, ""},
+		{"RetryMax below RetryFirst", func(s *Settings) { s.RetryMax = s.RetryFirst - time.Millisecond }, "setting RetryMax (999ms) is below RetryFirst (1s)"},
+		{"RetryVariation 100 percent", func(s *Settings) { s.RetryVariation = 100 }, ""},
+		{"RetryVariation above 100 percent", func(s *Settings) { s.RetryVariation = 101 }, "setting RetryVariation is 101, must be at most 100 percent"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := DefaultSettings()
+			c.change(&s)
+			err := s.validate()
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("validate: %v", err)
+				}
+				return
+			}
+			var pe *Error
+			if !errors.As(err, &pe) || pe.Code != CodeInvalidArgument {
+				t.Fatalf("error %v, want code %s", err, CodeInvalidArgument)
+			}
+			if err.Error() != "peer: INVALID_ARGUMENT: "+c.want {
+				t.Errorf("error text %q, want %q", err.Error(), "peer: INVALID_ARGUMENT: "+c.want)
+			}
+		})
 	}
 }
 

@@ -40,6 +40,8 @@ type fakeEngine struct {
 	dialed      []netip.AddrPort
 	contacted   []netip.Addr
 	preferred   []uint16
+	returned    []string
+	connected   []uint16
 }
 
 func newFakeEngine() *fakeEngine {
@@ -109,6 +111,32 @@ func (f *fakeEngine) preferRelay(region uint16) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.preferred = append(f.preferred, region)
+}
+
+func (f *fakeEngine) regionReturned(code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.returned = append(f.returned, code)
+}
+
+func (f *fakeEngine) connectRegion(region NetRelayRegion) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connected = append(f.connected, region.ID)
+}
+
+// connectedRegions returns the regions that connectRegion was given, in order.
+func (f *fakeEngine) connectedRegions() []uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.connected)
+}
+
+// returnedRegions returns the codes that regionReturned was given, in order.
+func (f *fakeEngine) returnedRegions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.returned)
 }
 
 // preferredRegion returns the region that the node last asked to be its home, or 0.
@@ -238,6 +266,184 @@ func startTestNode(t *testing.T, eng *fakeEngine, clock *manualClock) *Node {
 	}
 	t.Cleanup(func() { _ = n.Close() })
 	return n
+}
+
+// TestNodeFailedStartClosesGate checks that a node which fails to start leaves no relay
+// gate open: each listener that the gate logged refuses connections afterwards.
+func TestNodeFailedStartClosesGate(t *testing.T) {
+	rec := &addrRecorder{}
+	cfg := testNodeConfig(t, &manualClock{})
+	cfg.Logger = slog.New(rec)
+	eng := newFakeEngine()
+	eng.startErr = errors.New("engine failed in the test")
+	_, err := startNode(t.Context(), cfg, func(engineConfig) (engine, error) { return eng, nil })
+	if err == nil {
+		t.Fatal("startNode with a failing engine returned no error")
+	}
+	addrs := rec.list()
+	if len(addrs) != len(testRelays()) {
+		t.Fatalf("gate listeners logged = %v, want one per relay", addrs)
+	}
+	for _, a := range addrs {
+		if c, err := net.Dial("tcp", a); err == nil {
+			_ = c.Close()
+			t.Fatalf("listener %s of the failed start still accepts connections", a)
+		}
+	}
+}
+
+// TestRelayStatesDuringNode checks the state of a running node while its relay refuses:
+// the region waits and the cause is kept, as the caller of RelayStates sees it (N-46).
+func TestRelayStatesDuringNode(t *testing.T) {
+	rec := &addrRecorder{}
+	clock := &manualClock{}
+	cfg := testNodeConfig(t, clock)
+	cfg.Logger = slog.New(rec)
+	refusal := errors.New("relay refused in the test")
+	n, err := startNode(t.Context(), cfg, func(ec engineConfig) (engine, error) {
+		ec.policy.mu.Lock()
+		ec.policy.dialer = func(context.Context, string, string) (net.Conn, error) { return nil, refusal }
+		ec.policy.mu.Unlock()
+		return newFakeEngine(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	addrs := rec.list()
+	if len(addrs) != 1 {
+		t.Fatalf("gate listeners logged = %v, want one", addrs)
+	}
+	c, err := net.Dial("tcp", addrs[0])
+	if err != nil {
+		t.Fatalf("dial the gate: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	waitFor(t, "the refusal is counted", func() bool {
+		states, _ := n.RelayStates()
+		return len(states) == 1 && states[0].Status == RelayWaiting && errors.Is(states[0].Reason, refusal)
+	})
+}
+
+// TestRelayStatesOfNode checks the states that Node.RelayStates reports: a region waits
+// before its first attempt, and every region is refused once the node has stopped.
+func TestRelayStatesOfNode(t *testing.T) {
+	clock := &manualClock{}
+	n := startTestNode(t, newFakeEngine(), clock)
+	id := testRelays()[0].ID
+
+	states, _ := n.RelayStates()
+	if len(states) != 1 || states[0].Region != id || states[0].Status != RelayWaiting || states[0].Reason != nil {
+		t.Fatalf("states of a running node = %+v, want region %d waiting without a reason", states, id)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	states, _ = n.RelayStates()
+	if len(states) != 1 || states[0].Status != RelayRefused || !errors.Is(states[0].Reason, errNodeStopped) {
+		t.Fatalf("states of a stopped node = %+v, want refused because the node is stopped", states)
+	}
+}
+
+// controlRelaysOf returns the relay regions that the control server of the node serves.
+func controlRelaysOf(n *Node) []NetRelayRegion {
+	n.control.mu.Lock()
+	defer n.control.mu.Unlock()
+	return append([]NetRelayRegion(nil), n.control.relays...)
+}
+
+// controlRegionIDsOf returns the identifiers of the regions that the control server serves.
+func controlRegionIDsOf(n *Node) []uint16 {
+	var out []uint16
+	for _, r := range controlRelaysOf(n) {
+		out = append(out, uint16(r.ID))
+	}
+	return out
+}
+
+// TestNodeControlServesGatedRelays checks what the running node hands to the control server
+// after SetDevices: each relay entry is STUN-only or gated on 127.0.0.1 with the port of the
+// gate, so that no relay connection of the engine goes past the gate (N-45, N-49).
+func TestNodeControlServesGatedRelays(t *testing.T) {
+	n := startTestNode(t, newFakeEngine(), &manualClock{})
+	if err := n.SetDevices(t.Context(), devicesOf(memberDevice(t, 7, AccessMember))); err != nil {
+		t.Fatalf("SetDevices: %v", err)
+	}
+	regions := controlRelaysOf(n)
+	if len(regions) != 1 || len(regions[0].Relays) != 2 {
+		t.Fatalf("control relays = %+v, want one region with a STUN entry and a gated entry", regions)
+	}
+	stun, gated := regions[0].Relays[0], regions[0].Relays[1]
+	if !stun.stunOnly || stun.gated || stun.STUNPort != 3478 {
+		t.Errorf("STUN entry = %+v, want STUN-only on port 3478", stun)
+	}
+	if !gated.gated || gated.stunOnly || gated.IPv4 != gateAddr || gated.STUNPort != -1 {
+		t.Errorf("gated entry = %+v, want the gate on 127.0.0.1 without STUN", gated)
+	}
+	if want := n.gate.groups[0].ports[0]; gated.DERPPort != want {
+		t.Errorf("gated DERP port = %d, want the listener %d", gated.DERPPort, want)
+	}
+}
+
+// TestNodeControlLeavesOutWaitingRegion checks N-48 in the node: a refusal of one region
+// takes it out of the relays of the control server while the other region is free, and the
+// end of its wait gives it back. The engine is told of the return of that region only, and
+// connects the first region of each map.
+func TestNodeControlLeavesOutWaitingRegion(t *testing.T) {
+	eng := newFakeEngine()
+	rec := &addrRecorder{}
+	clock := newFakeClock(gateStart)
+	cfg := testNodeConfig(t, clock)
+	cfg.Logger = slog.New(rec)
+	cfg.Relays = gateRegionsFor(1, 2)
+	refusal := errors.New("relay refused in the test")
+	n, err := startNode(t.Context(), cfg, func(ec engineConfig) (engine, error) {
+		ec.policy.mu.Lock()
+		ec.policy.dialer = func(context.Context, string, string) (net.Conn, error) { return nil, refusal }
+		ec.policy.mu.Unlock()
+		return eng, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	addrs := rec.list()
+	if len(addrs) != 2 {
+		t.Fatalf("gate listeners logged = %v, want one per region", addrs)
+	}
+	if got := controlRegionIDsOf(n); len(got) != 2 {
+		t.Fatalf("control regions before any refusal = %v, want both", got)
+	}
+
+	// The listeners are logged in the order of the regions, so addrs[0] is region 1.
+	c, err := net.Dial("tcp", addrs[0])
+	if err != nil {
+		t.Fatalf("dial the gate: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	waitFor(t, "region 1 is left out", func() bool {
+		return reflect.DeepEqual(controlRegionIDsOf(n), []uint16{2})
+	})
+
+	// The node draws the jitter of N-46 at random, so the wait ends at the time that it reports.
+	states, _ := n.RelayStates()
+	if len(states) != 2 || states[0].Status != RelayWaiting || states[0].Until.IsZero() {
+		t.Fatalf("states while region 1 waits = %+v, want region 1 waiting with an end", states)
+	}
+	if got := eng.returnedRegions(); len(got) != 0 {
+		t.Fatalf("regions reported as returned during the wait = %v, want none", got)
+	}
+	clock.Advance(states[0].Until.Sub(clock.Now()))
+	waitFor(t, "region 1 is back", func() bool {
+		return reflect.DeepEqual(controlRegionIDsOf(n), []uint16{1, 2})
+	})
+	waitFor(t, "the engine is told of the return of region 1", func() bool {
+		return reflect.DeepEqual(eng.returnedRegions(), []string{cfg.Relays[0].Code})
+	})
+	// After the start, while region 1 is left out, and after its return.
+	waitFor(t, "the engine connects the first region of each map", func() bool {
+		return reflect.DeepEqual(eng.connectedRegions(), []uint16{1, 2, 1})
+	})
 }
 
 // wantNodeCode fails the test unless err has the code.
@@ -1406,6 +1612,47 @@ func TestSetRelaysFailedPublishRestoresOldState(t *testing.T) {
 	}
 	if !reflect.DeepEqual(n.effective, effective) {
 		t.Fatalf("served devices %v, want %v", n.effective, effective)
+	}
+	// The gate is back on the old list, and the control server has its new ports.
+	if served, want := controlRelaysOf(n), n.gate.regions(); !reflect.DeepEqual(served, want) {
+		t.Fatalf("control relays = %+v, want those of the gate %+v", served, want)
+	}
+}
+
+// TestSetRelaysChangesGate checks that a change of the relay list opens a listener for a new
+// relay, closes that of a removed one, keeps that of an unchanged one, and that the control
+// server gets the gated ports and the positions of the new list.
+func TestSetRelaysChangesGate(t *testing.T) {
+	cfg := testNodeConfig(t, &manualClock{})
+	cfg.Relays = relaysOf(10, 4)
+	n := startNodeCfg(t, cfg, newFakeEngine())
+	gatedPorts := func() map[uint16]int {
+		out := map[uint16]int{}
+		for _, r := range controlRelaysOf(n) {
+			for _, relay := range r.Relays {
+				if relay.gated {
+					out[r.ID] = relay.DERPPort
+				}
+			}
+		}
+		return out
+	}
+	before := gatedPorts()
+
+	if err := n.setRelays(relaysOf(25, 4), []uint16{25, 4}); err != nil {
+		t.Fatal(err)
+	}
+	after := gatedPorts()
+	if len(after) != 2 || after[25] == 0 || after[4] != before[4] {
+		t.Fatalf("gated ports = %v after %v, want region 25 and region 4 as before", after, before)
+	}
+	regions := controlRelaysOf(n)
+	if regions[0].ID != 25 || regions[0].later || !regions[1].later {
+		t.Fatalf("control relays = %+v, want region 25 first and region 4 later", regions)
+	}
+	if c, err := net.DialTCP("tcp", nil, &net.TCPAddr{IP: gateAddr.AsSlice(), Port: before[10]}); err == nil {
+		_ = c.Close()
+		t.Fatal("the listener of the removed region still accepts connections")
 	}
 }
 

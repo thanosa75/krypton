@@ -5,8 +5,9 @@
 // Inputs: the path of a JSON file with the relay regions (argument 1) and the path
 // of the result file (argument 2). Outputs: the result file; the exit status 1 when
 // the probe fails. It writes nothing to stdout or stderr itself, and its slog logger
-// discards everything. The standard log package is left as it is, so that a line that
-// a dependency writes there reaches stderr. Calls: peer.Create, peer.StartNode and the
+// keeps only the listener addresses of the relay gates (gate_addresses). The standard
+// log package is left as it is, so that a line that a dependency writes there reaches
+// stderr. Calls: peer.Create, peer.StartNode and the
 // node methods, and the in-memory store below, which obeys S-1 to S-7 of peer.Store.
 package main
 
@@ -41,6 +42,51 @@ type result struct {
 	Error             string   `json:"error,omitempty"`
 	TunnelAddresses   []string `json:"tunnel_addresses"`
 	ReportedAddresses []string `json:"reported_addresses"`
+	// GateAddresses are the listeners of the relay gates of the nodes, on 127.0.0.1.
+	GateAddresses []string `json:"gate_addresses"`
+}
+
+// gateListenMsg is the message of the debug line of peer/relaygate.go for each listener
+// of a relay gate. The text is repeated here because this program is not in package peer.
+const gateListenMsg = "relay gate listens"
+
+// gateLog is a slog handler that keeps the addresses of the relay gates and drops every
+// other record. It is safe for concurrent use.
+type gateLog struct {
+	mu    sync.Mutex
+	addrs []string
+}
+
+// Enabled reports true for every level, so the debug line of a gate is handled.
+func (g *gateLog) Enabled(context.Context, slog.Level) bool { return true }
+
+// Handle keeps the address attribute of a gate line and drops the rest.
+func (g *gateLog) Handle(_ context.Context, r slog.Record) error {
+	if r.Message != gateListenMsg {
+		return nil
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "address" {
+			g.mu.Lock()
+			g.addrs = append(g.addrs, a.Value.String())
+			g.mu.Unlock()
+		}
+		return true
+	})
+	return nil
+}
+
+// WithAttrs returns the handler itself, since its attributes are not kept.
+func (g *gateLog) WithAttrs([]slog.Attr) slog.Handler { return g }
+
+// WithGroup returns the handler itself, since its groups are not kept.
+func (g *gateLog) WithGroup(string) slog.Handler { return g }
+
+// list returns a copy of the addresses that were kept.
+func (g *gateLog) list() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.addrs...)
 }
 
 // memStore is a peer.Store in memory. It keeps the items of one group, stores all
@@ -141,7 +187,9 @@ func run(regionsPath string) (res result) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	gates := &gateLog{}
+	logger := slog.New(gates)
+	defer func() { res.GateAddresses = gates.list() }()
 
 	idA, err := peer.Create(ctx, newMemStore(), 1)
 	if err != nil {

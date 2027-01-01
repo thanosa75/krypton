@@ -52,6 +52,10 @@ type NetRelay struct {
 	STUNPort int        // UDP port; 0 means 3478, -1 means that the relay has no STUN
 	// CertName is the certificate name of the DERP list. The form sha256-raw:<hex> pins a self-signed certificate.
 	CertName string
+	// stunOnly marks an entry that the control server gives for STUN alone (control.go).
+	stunOnly bool
+	// gated marks the entry of a region's current relay, which points at the relay gate (relaygate.go).
+	gated bool
 }
 
 // derpPort returns the TCP port of the relay.
@@ -100,6 +104,9 @@ type NetRelayRegion struct {
 	ID     uint16 // 0 is not valid; each ID is used once
 	Code   string
 	Relays []NetRelay
+	// later is set by the relay gate on every region but the first of the relay list. It
+	// keeps NoMeasureNoHome when the gate leaves out the regions before it (N-48).
+	later bool
 }
 
 // validateRegions refuses a region with ID 0, a repeated ID, a relay without a
@@ -288,7 +295,10 @@ func (n *netPolicy) dial(ctx context.Context, p purpose, network, address string
 	if err != nil {
 		return nil, err
 	}
-	return n.dialer(ctx, network, target)
+	n.mu.Lock()
+	dial := n.dialer
+	n.mu.Unlock()
+	return dial(ctx, network, target)
 }
 
 // resolve returns the address to dial for an allowed connection. A relay that

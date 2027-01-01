@@ -5,9 +5,11 @@ package peer
 // an error that wraps errNotLoopback for every other address or relay. Calls: net,
 // net/netip and fmt only; the tests of this file dial nothing.
 //
-// The DERP, WireGuard and UDP connections of a node do not use the dialler hook
-// (finding B-07 in engine.go). So startLoopbackNode also checks the relay list
-// with checkLoopbackRelays before a test node starts.
+// The DERP connections of a node reach the dialler through the relay gate, which
+// dials each relay with netPolicy.dial (relaygate.go). The WireGuard and STUN UDP
+// connections do not use the dialler (finding B-07 in engine.go). So
+// startLoopbackNode also checks the relay list with checkLoopbackRelays before a
+// test node starts.
 
 import (
 	"context"

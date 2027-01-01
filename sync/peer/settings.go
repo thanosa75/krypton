@@ -35,6 +35,20 @@ type Settings struct {
 	// PathLost is the interval at which the home region is checked and other regions are contacted
 	// (Table 13). A region that gives no answer for RegionTimeout counts as lost.
 	PathLost time.Duration
+	// RetryFirst is the first wait after a refusal of a relay (N-46).
+	RetryFirst time.Duration
+	// RetryMax is the largest base of the wait after a refusal of a relay (N-46).
+	RetryMax time.Duration
+	// RetryVariation is the random addition to each wait, in percent of its base, upwards only (N-46).
+	RetryVariation int
+	// RetryReset is the connection time that resets the count of refusals of a relay (N-46).
+	RetryReset time.Duration
+	// RetryNodeEnd is the connection time from which an end by the node is not a refusal of a relay (N-46).
+	RetryNodeEnd time.Duration
+	// RelayRate is the traffic of one group through its relays, in bytes per second (N-47).
+	RelayRate int64
+	// RelayWindow is the window over which RelayRate is measured (N-47).
+	RelayWindow time.Duration
 	// AnnounceInterval is the interval of the local announcement (N-37).
 	AnnounceInterval time.Duration
 }
@@ -51,13 +65,21 @@ func DefaultSettings() Settings {
 		RegionTimeout:      10 * time.Second,
 		EarlierRegionRetry: 10 * time.Minute,
 		PathLost:           30 * time.Second,
+		RetryFirst:         1 * time.Second,
+		RetryMax:           5 * time.Minute,
+		RetryVariation:     20,
+		RetryReset:         1 * time.Minute,
+		RetryNodeEnd:       10 * time.Second,
+		RelayRate:          256 * 1024,
+		RelayWindow:        10 * time.Second,
 		AnnounceInterval:   60 * time.Second,
 	}
 }
 
-// validate refuses a value that is not above 0. Its error names the field.
+// validate refuses a value that is not above 0, then a RetryMax below RetryFirst and
+// a RetryVariation above 100 percent. Its error names the field.
 func (s Settings) validate() error {
-	fields := []struct {
+	durations := []struct {
 		name  string
 		value time.Duration
 	}{
@@ -70,14 +92,36 @@ func (s Settings) validate() error {
 		{"RegionTimeout", s.RegionTimeout},
 		{"EarlierRegionRetry", s.EarlierRegionRetry},
 		{"PathLost", s.PathLost},
+		{"RetryFirst", s.RetryFirst},
+		{"RetryMax", s.RetryMax},
+		{"RetryReset", s.RetryReset},
+		{"RetryNodeEnd", s.RetryNodeEnd},
+		{"RelayWindow", s.RelayWindow},
 		{"AnnounceInterval", s.AnnounceInterval},
 	}
-	for _, f := range fields {
+	for _, f := range durations {
 		if f.value <= 0 {
-			return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting %s must be above 0", f.name)}
+			return notAboveZero(f.name)
 		}
 	}
+	if s.RelayRate <= 0 {
+		return notAboveZero("RelayRate")
+	}
+	if s.RetryVariation <= 0 {
+		return notAboveZero("RetryVariation")
+	}
+	if s.RetryMax < s.RetryFirst {
+		return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting RetryMax (%v) is below RetryFirst (%v)", s.RetryMax, s.RetryFirst)}
+	}
+	if s.RetryVariation > 100 {
+		return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting RetryVariation is %d, must be at most 100 percent", s.RetryVariation)}
+	}
 	return nil
+}
+
+// notAboveZero is the error for a setting that is not above 0. Its text names the field.
+func notAboveZero(name string) error {
+	return &Error{Code: CodeInvalidArgument, Err: fmt.Errorf("setting %s must be above 0", name)}
 }
 
 // Clock gives the time and starts timers. Tests use a simulated one.

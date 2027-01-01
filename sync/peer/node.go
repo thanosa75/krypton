@@ -8,11 +8,19 @@ package peer
 // connections that know their device and its Access; listeners that accept only
 // devices of the list, on the port of their Access; and the Local values with a
 // channel that closes at the next change. Calls: startNode runs newControlServer,
-// newNetPolicy and the engine constructor (newTsnetEngine in production); Regions
-// gives the relay list and its changes; Identity.networkKey reads the network
-// secret; Clock starts the timers; the engine answers loaded and contact (N-32).
-// Log lines go to the logger of the caller and hold no key. Nothing is written to
-// stdout or stderr.
+// newNetPolicy, newRelayGate and the engine constructor (newTsnetEngine in
+// production); Regions gives the relay list and its changes; Identity.networkKey
+// reads the network secret; Clock starts the timers; the engine answers loaded and
+// contact (N-32); the relay gate gives the regions that the control server serves
+// (relaygate.go). Log lines go to the logger of the caller and hold no key. Nothing
+// is written to stdout or stderr.
+//
+// Relays (N-45 to N-49): the engine reaches each relay through the relay gate, a
+// listener on 127.0.0.1 for each relay. The policy keeps the real relays, so the
+// gate dials only what the relay list allows. A change of the relay list goes to
+// the policy and to the gate. RelayStates reports the state of each region. The
+// engine connects the first region that the gate gives, after the start and after
+// each change of that region, so that the node is not left without a relay (N-34).
 //
 // Meeting region (N-32): the Region of a device with Regions is the first region
 // of this node that the device also has. Each device whose region is not the home
@@ -90,6 +98,7 @@ type Node struct {
 	eng      engine
 	control  *controlServer
 	policy   *netPolicy
+	gate     *relayGate // set before the engine starts; never nil in a returned node
 
 	setMu sync.Mutex // serialises SetDevices, including its wait for removals
 
@@ -97,6 +106,8 @@ type Node struct {
 	closed    bool
 	relays    []NetRelayRegion       // the relay list in use; its first region is the home region
 	usable    []uint16               // the regions that the node can reach, in order (N-32)
+	served    []uint16               // the regions of the map that the control server last got (N-48)
+	first     NetRelayRegion         // the region that the engine was last told to connect
 	listed    map[DeviceID]NetDevice // the list that the caller gave
 	effective map[DeviceID]NetDevice // the list that the node serves, with the computed Region
 	recov     map[DeviceID]*recovery
@@ -238,15 +249,37 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 	if err != nil {
 		return nil, startFailed(err)
 	}
-	if err := control.update(relays, nil); err != nil {
-		_ = control.close()
-		return nil, startFailed(err)
-	}
+	// The policy keeps the real relays; the gate dials them through the policy and
+	// the control server gets the regions of the gate, not the real relays (N-45, N-49).
 	policy := newNetPolicy()
 	if err := policy.setRelays(relays); err != nil {
 		_ = control.close()
 		return nil, startFailed(err)
 	}
+	gate, err := newRelayGate(relayGateConfig{
+		regions:  relays,
+		settings: cfg.Settings,
+		clock:    clock,
+		logger:   cfg.Logger,
+		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return policy.dial(ctx, purposeRelay, network, address)
+		},
+		onChange: n.onGateChange,
+	})
+	if err != nil {
+		_ = control.close()
+		return nil, startFailed(err)
+	}
+	first := gate.regions()
+	if err := control.update(first, nil); err != nil {
+		n.closeGate(gate)
+		_ = control.close()
+		return nil, startFailed(err)
+	}
+	n.mu.Lock()
+	n.control, n.policy, n.gate = control, policy, gate
+	n.served = relayIDs(first)
+	n.mu.Unlock()
 	eng, err := newEngine(engineConfig{
 		dir:           n.dir,
 		networkSecret: secret,
@@ -255,16 +288,22 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 		logger:        cfg.Logger,
 	})
 	if err != nil {
+		n.closeGate(gate)
 		_ = control.close()
 		return nil, startFailed(err)
 	}
 	clear(secret)
 	if err := eng.start(ctx); err != nil {
 		_ = eng.close()
+		n.closeGate(gate)
 		_ = control.close()
 		return nil, startFailed(err)
 	}
-	n.eng, n.control, n.policy = eng, control, policy
+	n.mu.Lock()
+	n.eng = eng
+	// The gate can have left out a region since the first map.
+	n.connectFirstLocked(gate.regions())
+	n.mu.Unlock()
 	n.preferHome(relays)
 
 	if cfg.Regions != nil {
@@ -329,11 +368,22 @@ func (n *Node) setRelays(relays []NetRelayRegion, usable []uint16) error {
 	if err := n.policy.setRelays(relays); err != nil {
 		return err
 	}
+	if err := n.gate.setRegions(relays); err != nil {
+		_ = n.policy.setRelays(oldRelays)
+		return err
+	}
 	n.relays = relays
 	n.usable = usableOrRelays(usable, relays)
 	if _, err := n.publishLocked(n.listed); err != nil {
 		n.relays, n.usable = oldRelays, oldUsable
 		_ = n.policy.setRelays(oldRelays)
+		if gateErr := n.gate.setRegions(oldRelays); gateErr != nil {
+			n.logger.Warn("relay gate not restored", "error", gateErr)
+		}
+		// The restored gate has new ports, so the control server needs its regions again.
+		if ctlErr := n.serveLocked(sortedDevices(n.effective)); ctlErr != nil {
+			n.logger.Warn("relay regions not updated", "error", ctlErr)
+		}
 		return err
 	}
 	n.preferHome(relays)
@@ -565,7 +615,7 @@ func (n *Node) publishLocked(listed map[DeviceID]NetDevice) ([]*Conn, error) {
 	if err := n.policy.setDevices(devices); err != nil {
 		return nil, err
 	}
-	if err := n.control.update(n.relays, devices); err != nil {
+	if err := n.serveLocked(devices); err != nil {
 		_ = n.policy.setDevices(sortedDevices(n.effective))
 		return nil, err
 	}
@@ -583,6 +633,61 @@ func (n *Node) publishLocked(listed map[DeviceID]NetDevice) ([]*Conn, error) {
 	close(n.changed)
 	n.changed = make(chan struct{})
 	return toClose, nil
+}
+
+// onGateChange gives the control server the regions of the gate after a change of
+// a state, such as the end of a wait or a new relay (N-48). It runs without locks
+// of the gate, and does nothing once the node is stopping.
+func (n *Node) onGateChange() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed || n.gate == nil {
+		return
+	}
+	if err := n.serveLocked(sortedDevices(n.effective)); err != nil {
+		n.logger.Warn("relay regions not updated", "error", err)
+	}
+}
+
+// serveLocked gives the control server the regions of the gate and the devices, and tells the
+// engine of each region that the map before did not list, and of a new first region. The
+// caller holds n.mu.
+func (n *Node) serveLocked(devices []NetDevice) error {
+	regions := n.gate.regions()
+	if err := n.control.update(regions, devices); err != nil {
+		return err
+	}
+	for _, r := range regions {
+		if n.eng != nil && !slices.Contains(n.served, r.ID) {
+			n.eng.regionReturned(r.Code)
+		}
+	}
+	n.served = relayIDs(regions)
+	n.connectFirstLocked(regions)
+	return nil
+}
+
+// connectFirstLocked tells the engine to connect the first of the served regions when it is
+// not the one of the last call, or has another relay now. The caller holds n.mu.
+func (n *Node) connectFirstLocked(regions []NetRelayRegion) {
+	if n.eng == nil || len(regions) == 0 || reflect.DeepEqual(n.first, regions[0]) {
+		return
+	}
+	n.first = regions[0]
+	n.eng.connectRegion(n.first)
+}
+
+// closeGate stops the gate of a node that did not start, within the stop time.
+func (n *Node) closeGate(gate *relayGate) {
+	ctx, cancel := context.WithTimeout(context.Background(), n.settings.NodeStop)
+	defer cancel()
+	_ = gate.close(ctx)
+}
+
+// RelayStates returns the state of each relay region (N-46) and a channel that closes
+// at the next change. A stopped node reports every region as refused.
+func (n *Node) RelayStates() ([]RelayRegionState, <-chan struct{}) {
+	return n.gate.states()
 }
 
 // regionOfLocked returns d with its Region computed from its Regions (N-32). The first
@@ -1017,12 +1122,15 @@ func (n *Node) shutdown() error {
 	deadline := make(chan struct{})
 	stop := n.clock.AfterFunc(n.settings.NodeStop, func() { close(deadline) })
 	defer stop()
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), n.settings.NodeStop)
+	defer cancelStop()
 	go func() {
 		// The goroutines of the node use the engine and the control server, so they end first.
 		n.wg.Wait()
 		engErr := n.eng.close()
+		gateErr := n.gate.close(stopCtx)
 		ctlErr := n.control.close()
-		n.stopErr = errors.Join(engErr, ctlErr)
+		n.stopErr = errors.Join(engErr, gateErr, ctlErr)
 		close(n.done)
 	}()
 	select {

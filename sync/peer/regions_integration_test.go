@@ -269,7 +269,8 @@ func mustPing(t *testing.T, from *Node, to DeviceID, limit time.Duration) {
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 	if err := pingOnce(ctx, from, to); err != nil {
-		t.Fatalf("ping within %v: %v", limit, err)
+		states, _ := from.RelayStates()
+		t.Fatalf("ping within %v: %v; relay states of the caller %+v", limit, err, states)
 	}
 }
 
@@ -296,6 +297,7 @@ func waitLocalRegion(t *testing.T, n *Node, want uint16) {
 // TestMeasuredRegionsAreStored checks criterion 1: the three fastest regions are measured
 // once each and stored in the group, and they come back from the stored group unchanged.
 func TestMeasuredRegionsAreStored(t *testing.T) {
+	limitTest(t) // not parallel: it orders relays by their delays
 	for _, tc := range []struct {
 		name string
 		ids  []uint16
@@ -355,7 +357,9 @@ func TestMeasuredRegionsAreStored(t *testing.T) {
 // devices meet in the second region, and they keep meeting there when the first region
 // stops while they are connected.
 func TestMeetInSecondRegion(t *testing.T) {
+	t.Parallel() // each case has its own limit
 	t.Run("first region down before the start", func(t *testing.T) {
+		parallelTest(t)
 		f := startRegionFixture(t)
 		ida, idb := freshIdentity(t), freshIdentity(t)
 		ra := openTestRegions(t, ida, f.group, f.list, nil)
@@ -383,6 +387,7 @@ func TestMeetInSecondRegion(t *testing.T) {
 	})
 
 	t.Run("first region stops while connected", func(t *testing.T) {
+		parallelTest(t)
 		f := startRegionFixture(t)
 		ida, idb := freshIdentity(t), freshIdentity(t)
 		ra := openTestRegions(t, ida, f.group, f.list, nil)
@@ -422,6 +427,7 @@ func TestMeetInSecondRegion(t *testing.T) {
 // region stops, and another one goes through the first region after the return. Every
 // byte arrives in order on the same connection.
 func TestReturnToFirstRegion(t *testing.T) {
+	parallelTest(t)
 	f := startRegionFixture(t)
 	ida, idb := freshIdentity(t), freshIdentity(t)
 	ra := openTestRegions(t, ida, f.group, f.list, nil)
@@ -481,6 +487,7 @@ func TestReturnToFirstRegion(t *testing.T) {
 // the second region. The device that has only the later region dials first, so the
 // contact of the other side must have reached it.
 func TestOneSideSeesFirstRegion(t *testing.T) {
+	t.Parallel() // each case has its own limit
 	for _, tc := range []struct {
 		name   string
 		refuse bool // the probe of B refuses the first region, instead of the list lacking it
@@ -489,6 +496,7 @@ func TestOneSideSeesFirstRegion(t *testing.T) {
 		{"probe refuses first", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			parallelTest(t)
 			f := startRegionFixture(t)
 			ida, idb := freshIdentity(t), freshIdentity(t)
 			ra := openTestRegions(t, ida, f.group, f.list, nil)
@@ -527,6 +535,7 @@ func TestOneSideSeesFirstRegion(t *testing.T) {
 // no relay, and a session that is open keeps carrying data on the addresses of the devices.
 // A new connection through the addresses still works.
 func TestNoRelayKeepsLocalSession(t *testing.T) {
+	parallelTest(t)
 	f := startRegionFixture(t)
 	ida, idb := freshIdentity(t), freshIdentity(t)
 	ra := openTestRegions(t, ida, f.group, f.list, nil)
