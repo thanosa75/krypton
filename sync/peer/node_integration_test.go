@@ -451,7 +451,13 @@ func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
 		return
 	}
 	if string(buf) == "hold" {
-		held <- c
+		// Never block here: an accept loop waits on this call, and a test that reads only one
+		// held connection would otherwise hang on a second one. The surplus is closed instead.
+		select {
+		case held <- c:
+		default:
+			_ = c.Close()
+		}
 		return
 	}
 	_, _ = c.Write([]byte("pong"))
