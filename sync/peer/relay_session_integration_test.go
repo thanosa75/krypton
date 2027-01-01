@@ -215,6 +215,7 @@ func everyNth(n int, mutate func([]byte) [][]byte) func(relayPacket) [][]byte {
 // direction, unchanged. Each direction must carry at least 1 MiB at the relay, so the bytes
 // took the relay and not another path.
 func TestRelaySessionMiB(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	a, b, ida, idb, ln := startRelayPair(t, relay)
 	dialer, listener := relaySession(t, t.Context(), a, ln, b, ida, idb)
@@ -242,6 +243,7 @@ func TestRelaySessionMiB(t *testing.T) {
 // do not hold it either. A control shows that the recorder does find the marker when a raw client
 // sends it in the clear.
 func TestRelaySeesNoText(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	a, b, ida, idb, ln := startRelayPair(t, relay)
 	dialer, listener := relaySession(t, t.Context(), a, ln, b, ida, idb)
@@ -311,6 +313,7 @@ func TestRelaySeesNoText(t *testing.T) {
 // 20th WireGuard data packet, repeats it, or drops it. The transfer must still arrive unchanged,
 // and the relay must have made at least one fault.
 func TestRelayFaults(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	a, b, ida, idb, ln := startRelayPair(t, relay)
 	cases := []struct {
@@ -344,6 +347,7 @@ func TestRelayFaults(t *testing.T) {
 // TestRelayChangesEverything changes every WireGuard data packet in both directions. After
 // several changes, no receiver has data, and cancelling the session ends both sides with an error.
 func TestRelayChangesEverything(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	a, b, ida, idb, ln := startRelayPair(t, relay)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -393,6 +397,7 @@ func TestRelayChangesEverything(t *testing.T) {
 // connection, and B hands its listener no connection from X. A, which B lists, gets the only
 // connection. Then B lists X with AccessJoining: X reaches the joining port and not the session port.
 func TestRelayStranger(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	regions := []NetRelayRegion{relay.region}
 	logs := &syncBuffer{}
@@ -518,6 +523,7 @@ func exchangeHello(from, to net.Conn) error {
 // addresses. After NewNetworkKey gives the device a new key number, the new node has a new key and
 // address while the old node still runs.
 func TestRelayAddresses(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	regions := []NetRelayRegion{relay.region}
 	logs := &syncBuffer{}
@@ -583,6 +589,7 @@ type refusalCase struct {
 // TestRelayRefusals checks criterion 6. The same table runs over loopback TCP and over the
 // relay, and each row gives the same codes on both. No side gets a session in any row.
 func TestRelayRefusals(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	a, b, ida, idb, ln := startRelayPair(t, relay)
 	other := freshIdentity(t)
@@ -642,6 +649,7 @@ func TestRelayRefusals(t *testing.T) {
 // Send before anything is sent. This is the limit of the library's client and server. It is not
 // a limit of the public relays, which the tests do not reach.
 func TestRelayPacketLimit(t *testing.T) {
+	parallelTest(t)
 	relay := startRecordingRelay(t)
 	ctx := t.Context()
 	privA, privB := key.NewNode(), key.NewNode()

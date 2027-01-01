@@ -33,6 +33,7 @@ import (
 // that ends early, so the gate counts it (N-46). The relay gets at most 20 connections in
 // the hour, and no connection during a wait reaches the relay (N-46, N-49).
 func TestRelayGateRefusesDERPClientAnHour(t *testing.T) {
+	parallelTest(t)
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
 
@@ -117,6 +118,7 @@ func countingPolicyDial(policy *netPolicy, count *atomic.Int32) dialFunc {
 // the other client through the relay, with TLS end to end, and that one upstream
 // connection is used.
 func TestRelayGateCarriesDERPFrames(t *testing.T) {
+	parallelTest(t)
 	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
 	defer cancel()
 	r := startRecordingRelay(t)
@@ -203,7 +205,7 @@ func TestRelayGateRebindIsNoRefusal(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the rebind is provoked and checked on Linux only")
 	}
-	t.Parallel()
+	parallelTest(t)
 	region := startTestRelay(t)
 	region.Relays[0].STUNPort = -1
 	settings := DefaultSettings()
@@ -288,6 +290,7 @@ func TestRelayGateStaysConnectedWithoutUDP(t *testing.T) {
 		relays int
 	}{{"one relay", 1}, {"three relays", 3}} {
 		t.Run(tc.name, func(t *testing.T) {
+			limitTest(t)
 			home := startRegionRelay(t, 1, 0).region
 			for range tc.relays - 1 {
 				home.Relays = append(home.Relays, startRegionRelay(t, 1, 0).region.Relays...)
@@ -357,7 +360,7 @@ func TestRelayGateHomeReturnsWithoutUDP(t *testing.T) {
 		{"down while connected, no STUN port", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel() // the cases share nothing and mostly wait
+			parallelTest(t) // the cases share nothing and mostly wait
 			home, later := startRegionRelay(t, 1, 0), startRegionRelay(t, 2, 0)
 			regions := []NetRelayRegion{home.region, later.region}
 			// STUN requests are sent and get no answer, as behind a firewall that drops UDP.
@@ -447,7 +450,7 @@ func waitStaysConnected(t *testing.T, n *Node, i int, limit time.Duration) {
 // state of the region is connected, and the upstream connections of the region are never
 // open at the same time (N-49). The relay may end a connection, so the node can dial again.
 func TestRelayGateNodeConnects(t *testing.T) {
-	t.Parallel()
+	parallelTest(t)
 	relays := startTestRelay(t)
 	var open openConns
 	var logs syncBuffer

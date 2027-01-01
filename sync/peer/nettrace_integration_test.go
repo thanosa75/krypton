@@ -70,6 +70,7 @@ type syscallTracer struct {
 // on the network. If a test fails here, the code that makes the call must go through
 // netPolicy.dial (netpolicy.go) or be switched off.
 func TestOrdinaryNetworkDestinations(t *testing.T) {
+	limitTest(t) // not parallel: it traces a process and has its own waits
 	// The ptrace tracer is the thread that starts the probe, so the test stays on it.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

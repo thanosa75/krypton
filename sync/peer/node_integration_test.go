@@ -345,13 +345,40 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// testLimit is the longest that one integration test may take, its cleanups included.
+// It is far above the slowest test and far below the 10 minutes that go test allows the
+// whole package, so that a test that hangs is named.
+const testLimit = 3 * time.Minute
+
+// limitTest ends the test run with the stacks of all goroutines and the name of the test
+// when the test does not end within testLimit. Many waits in these tests have no bound of
+// their own, so the run ends and does not only fail the test.
+func limitTest(t *testing.T) {
+	t.Helper()
+	name := t.Name()
+	watchdog := time.AfterFunc(testLimit, func() {
+		buf := make([]byte, 16<<20)
+		_, _ = os.Stderr.Write(buf[:runtime.Stack(buf, true)])
+		panic(name + " did not end within " + testLimit.String())
+	})
+	// The first cleanup runs last, so the limit covers the other cleanups.
+	t.Cleanup(func() { watchdog.Stop() })
+}
+
+// parallelTest runs the test in parallel with the others and then limits its time, so
+// that the wait for a free slot does not count. It is for a test with its own relays and
+// nodes: one after another, the integration tests came near the time limit of go test.
+func parallelTest(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	limitTest(t)
+}
+
 // TestNodesConnect runs two nodes of one group through the test relay, with their
 // addresses in the lists, and sends data both ways on the session port. A member
 // reaches only the session port, so the join port refuses it.
 func TestNodesConnect(t *testing.T) {
-	// The tests with their own relay and nodes run in parallel: one after another, the
-	// integration tests came near the time limit of go test.
-	t.Parallel()
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, true, logs)
@@ -366,7 +393,7 @@ func TestNodesConnect(t *testing.T) {
 // TestNodesConnectThroughRelay runs the same check with the addresses left out of the
 // lists, so that the devices can reach each other only through the relay.
 func TestNodesConnectThroughRelay(t *testing.T) {
-	t.Parallel()
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, false, logs)
@@ -380,7 +407,7 @@ func TestNodesConnectThroughRelay(t *testing.T) {
 // identity per group, with its own store, network key and folder. A device of group 2
 // that holds the record of the node of group 1 cannot connect to it.
 func TestTwoGroupsAreSeparate(t *testing.T) {
-	t.Parallel()
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	group1 := deviceIdentity(t) // the device in group 1
@@ -472,7 +499,7 @@ func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
 // end within RemovalClose for Read and Write, and new connections are refused in both
 // directions. Given back as a recovery device, it gets exactly one connection (N-25).
 func TestRemovedDevice(t *testing.T) {
-	t.Parallel()
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, idb := connectPair(t, relays, true, logs)
@@ -535,7 +562,7 @@ func TestRemovedDevice(t *testing.T) {
 // succeeds once both lists hold the device and the engine loads it. A device that is
 // never listed gives the error of the context.
 func TestDialWaitsForDevice(t *testing.T) {
-	t.Parallel()
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
@@ -619,6 +646,7 @@ func tailnetGoroutines() map[string]string {
 // frame of tailscale.com or of this package and, on Linux, no socket is left that was
 // not there before the start, so both counts are back at their values from before.
 func TestCancelStopsNode(t *testing.T) {
+	limitTest(t) // not parallel: it counts the goroutines and sockets of the process
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	goroutinesBefore := tailnetGoroutines()
@@ -757,7 +785,7 @@ func secretEncodings(secret []byte) [][]byte {
 // TestNoKeyInLogsOrFiles checks that the network secrets of both nodes appear neither in
 // the logs of the nodes nor in any file of their folders, in any of the forms of secretEncodings.
 func TestNoKeyInLogsOrFiles(t *testing.T) {
-	t.Parallel()
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
@@ -818,7 +846,7 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 // TestNodeRefusesTailscaleServers checks that a running node does not reach the servers
 // of Tailscale: the control server and the log servers are refused with an error.
 func TestNodeRefusesTailscaleServers(t *testing.T) {
-	t.Parallel()
+	parallelTest(t)
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	n := startIntegrationNode(t, deviceIdentity(t), relays, logs)
@@ -839,6 +867,7 @@ func TestNodeRefusesTailscaleServers(t *testing.T) {
 // address that is not loopback. The start fails before the engine is made, so the
 // folder of the node is not created either.
 func TestNodeRefusesOtherRelay(t *testing.T) {
+	limitTest(t)
 	other := NetRelayRegion{ID: 1, Code: "other", Relays: []NetRelay{{
 		Host: "192.0.2.1",
 		IPv4: netip.MustParseAddr("192.0.2.1"),

@@ -14,6 +14,7 @@ import (
 // lists the new device with AccessJoining, so the new device reaches JoinPort and not SessionPort. The join
 // completes, and the new device then holds the group of the inviter (JS-8, JS-12).
 func TestJoinOverNodes(t *testing.T) {
+	parallelTest(t)
 	rig := newJoinRig(t)
 	defer rig.cancel()
 	logs := &syncBuffer{}
