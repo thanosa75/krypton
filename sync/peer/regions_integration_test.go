@@ -269,7 +269,8 @@ func mustPing(t *testing.T, from *Node, to DeviceID, limit time.Duration) {
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 	if err := pingOnce(ctx, from, to); err != nil {
-		t.Fatalf("ping within %v: %v", limit, err)
+		states, _ := from.RelayStates()
+		t.Fatalf("ping within %v: %v; relay states of the caller %+v", limit, err, states)
 	}
 }
 
