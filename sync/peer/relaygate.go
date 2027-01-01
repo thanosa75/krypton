@@ -34,6 +34,10 @@
 // starts another netcheck, and each further probe would double the wait. When the node closes
 // the held connection, the gate dials nothing for it. In every other wait the gate closes a
 // new local connection at once.
+//
+// After a longer wait the map lists the region again, and a probe that came first would start
+// the next, longer wait. So the engine connects the home region as soon as the map lists it
+// (connectRegion in engine.go), and the gate closes the probe while that connection is open.
 package peer
 
 import (

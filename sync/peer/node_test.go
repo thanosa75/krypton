@@ -41,6 +41,7 @@ type fakeEngine struct {
 	contacted   []netip.Addr
 	preferred   []uint16
 	returned    []string
+	connected   []uint16
 }
 
 func newFakeEngine() *fakeEngine {
@@ -116,6 +117,19 @@ func (f *fakeEngine) regionReturned(code string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.returned = append(f.returned, code)
+}
+
+func (f *fakeEngine) connectRegion(region NetRelayRegion) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connected = append(f.connected, region.ID)
+}
+
+// connectedRegions returns the regions that connectRegion was given, in order.
+func (f *fakeEngine) connectedRegions() []uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.connected)
 }
 
 // returnedRegions returns the codes that regionReturned was given, in order.
@@ -373,7 +387,8 @@ func TestNodeControlServesGatedRelays(t *testing.T) {
 
 // TestNodeControlLeavesOutWaitingRegion checks N-48 in the node: a refusal of one region
 // takes it out of the relays of the control server while the other region is free, and the
-// end of its wait gives it back. The engine is told of the return of that region only.
+// end of its wait gives it back. The engine is told of the return of that region only, and
+// connects the first region of each map.
 func TestNodeControlLeavesOutWaitingRegion(t *testing.T) {
 	eng := newFakeEngine()
 	rec := &addrRecorder{}
@@ -424,6 +439,10 @@ func TestNodeControlLeavesOutWaitingRegion(t *testing.T) {
 	})
 	waitFor(t, "the engine is told of the return of region 1", func() bool {
 		return reflect.DeepEqual(eng.returnedRegions(), []string{cfg.Relays[0].Code})
+	})
+	// After the start, while region 1 is left out, and after its return.
+	waitFor(t, "the engine connects the first region of each map", func() bool {
+		return reflect.DeepEqual(eng.connectedRegions(), []uint16{1, 2, 1})
 	})
 }
 

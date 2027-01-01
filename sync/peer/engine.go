@@ -5,9 +5,10 @@ package peer
 // group whose control connection goes to the controlServer, tunnel connections
 // dialled through the tailnet stack, listeners on tunnel ports, and the answer
 // whether a device is loaded in the node. Calls: tailscale.com/tsnet,
-// tailscale.com/logtail (Disable), tailscale.com/ipn/ipnstate and this package's
-// newNodeState, controlServer and netPolicy. Log lines of the node go to the
-// logger at debug level; nothing is written to stdout or stderr.
+// tailscale.com/logtail (Disable), tailscale.com/ipn/ipnstate, magicsock (the home
+// region) and this package's newNodeState, controlServer, derpMap and netPolicy.
+// Log lines of the node go to the logger at debug level; nothing is written to
+// stdout or stderr.
 //
 // Findings for the specification (what was read in the source, or seen in a test):
 //   - B-03: read: the control client of tsnet sends its requests through
@@ -35,13 +36,20 @@ package peer
 //     keeps it while traffic arrives from it. regionReturned clears a home region that
 //     magicsock kept without a connection. The relay gate takes part: it keeps a region in
 //     the map during a short wait, because magicsock closes the connection of a region that
-//     leaves the map or changes (setDERPMap, read in the source of v1.106.8). Not solved:
-//     with UDP blocked and two regions, a home region whose relay was down for 3 s or 20 s
-//     was not connected again 150 s after the relay returned, and in two of three cases the
-//     other region was not connected either (a temporary test on Linux, one run). Netcheck
-//     measures each region at /derp/latency-check (net/netcheck/netcheck.go); the test
-//     relays answer that path too, so the choice of home in the tests does not depend on a
-//     missing answer.
+//     leaves the map or changes (setDERPMap, read in the source of v1.106.8). With UDP
+//     blocked, netcheck measures the home region over HTTPS each time the map lists it
+//     again, and the gate counts that probe as a refusal, which starts the next wait. So
+//     connectRegion connects the first region of each map at once (ForceSetNearestDERP), and
+//     the gate closes the probe while that connection is open. Seen too: after a netcheck
+//     that sent no UDP packet, magicsock closes every connection to the gate at the next
+//     change of the map. This was so while the home region was left out, and always for
+//     relays without STUN; udpCheck (control.go) prevents it. The home region then returns at
+//     the end of the wait in which its relay returned, which with the default Settings is at
+//     most 6 min. Until then the other region stays connected.
+//     TestRelayGateHomeReturnsWithoutUDP checks this on Linux with a shorter RetryMax. If a
+//     probe still comes first, the return takes one more wait. Netcheck measures a region at
+//     /derp/latency-check (net/netcheck/netcheck.go); the test relays answer that path too,
+//     so the choice of home in the tests does not depend on a missing answer.
 //   - B-07: partly confirmed. The doc comment of tsnet.Server.SystemDial says it "is
 //     not used for DERP or WireGuard traffic", and the DERP client of v1.106.8 does
 //     not call it (KR-044). So DERP connections are led through the relay gate
@@ -71,8 +79,11 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"go4.org/mem"
 	"tailscale.com/ipn/ipnstate"
@@ -80,10 +91,18 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/key"
+	"tailscale.com/wgengine/magicsock"
 )
 
 // nodeHostname is the fixed host name that the node presents. It does not name the device.
 const nodeHostname = "krypton-node"
+
+const (
+	// homeMapInterval is the time between two looks at the relay map of the node (connectHome).
+	homeMapInterval = 10 * time.Millisecond
+	// homeMapTimeout bounds the wait for a relay map that lists the region.
+	homeMapTimeout = 10 * time.Second
+)
 
 // engine runs the tailnet node of one group.
 type engine interface {
@@ -103,6 +122,9 @@ type engine interface {
 	preferRelay(region uint16)
 	// regionReturned tells the node that its map lists a region again, or for the first time.
 	regionReturned(code string)
+	// connectRegion makes the first region of the map the home region and connects it, without
+	// a wait for a measurement. It does not block. A new call replaces the one before.
+	connectRegion(region NetRelayRegion)
 	// close stops the node. It does not close the control server.
 	close() error
 }
@@ -123,6 +145,11 @@ type tsnetEngine struct {
 	policy  *netPolicy
 	logger  *slog.Logger
 	started atomic.Bool // set by start; dial and loaded may run in other goroutines
+
+	wg            sync.WaitGroup // the goroutines of connectRegion
+	mu            sync.Mutex     // guards the fields below and a change of the home region
+	closed        bool
+	cancelConnect context.CancelFunc // ends the last connectRegion; nil before the first
 }
 
 // newTsnetEngine checks the configuration and prepares the node. The node does
@@ -265,6 +292,8 @@ func (e *tsnetEngine) regionReturned(code string) {
 	if !ok {
 		return
 	}
+	e.mu.Lock() // so that connectHome sets no home region between the check and the change
+	defer e.mu.Unlock()
 	var sb ipnstate.StatusBuilder
 	ms.UpdateStatus(&sb)
 	// The relay is empty when the home region is unset or not in the map of magicsock.
@@ -273,6 +302,77 @@ func (e *tsnetEngine) regionReturned(code string) {
 	}
 	ms.SetHomeless(true)
 	ms.SetHomeless(false)
+}
+
+// connectRegion connects the region in the background, as soon as the node has the map.
+// Without UDP, magicsock would choose its home region only after a latency probe over HTTPS,
+// which the relay gate counts as a refusal (N-46), or at random when no probe is answered.
+func (e *tsnetEngine) connectRegion(region NetRelayRegion) {
+	if !e.started.Load() {
+		return
+	}
+	ms, ok := e.srv.Sys().MagicSock.GetOK()
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	if e.cancelConnect != nil {
+		e.cancelConnect()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), homeMapTimeout)
+	e.cancelConnect = cancel
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		defer cancel()
+		if err := e.connectHome(ctx, region, ms); err != nil && !errors.Is(err, context.Canceled) {
+			e.logger.Debug("relay region not connected at once", "region", region.ID, "error", err)
+		}
+	}()
+}
+
+// connectHome waits until the node has the map with the region as given, and makes the region
+// the home region of magicsock, which connects to it at once. magicsock ignores the call before
+// it has the map. The end of ctx ends the wait.
+func (e *tsnetEngine) connectHome(ctx context.Context, region NetRelayRegion, ms *magicsock.Conn) error {
+	lc, err := e.srv.LocalClient()
+	if err != nil {
+		return fmt.Errorf("local client: %w", err)
+	}
+	id := tailcfg.DERPRegionID(region.ID)
+	want := derpMap([]NetRelayRegion{region}).Regions[id]
+	tick := time.NewTicker(homeMapInterval)
+	defer tick.Stop()
+	for {
+		dm, err := lc.CurrentDERPMap(ctx)
+		if err != nil {
+			return fmt.Errorf("relay map of the node: %w", err)
+		}
+		if reflect.DeepEqual(dm.Regions[id], want) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("relay map of the node: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
+	// The node stores the map and gives it to magicsock under one lock. The status takes that
+	// lock, so magicsock has the map when the call returns.
+	if _, err := lc.StatusWithoutPeers(ctx); err != nil {
+		return fmt.Errorf("node status: %w", err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("relay region: %w", err)
+	}
+	ms.ForceSetNearestDERP(id)
+	return nil
 }
 
 // listen listens for TCP connections on the tunnel address and the given port.
@@ -286,6 +386,13 @@ func (e *tsnetEngine) listen(port uint16) (net.Listener, error) {
 
 // close stops the node. The control server stays open.
 func (e *tsnetEngine) close() error {
+	e.mu.Lock()
+	e.closed = true
+	if e.cancelConnect != nil {
+		e.cancelConnect()
+	}
+	e.mu.Unlock()
+	e.wg.Wait()
 	if err := e.srv.Close(); err != nil {
 		return &Error{Code: CodeNodeFailed, Err: fmt.Errorf("stop node: %w", err)}
 	}

@@ -18,7 +18,9 @@ package peer
 // Relays (N-45 to N-49): the engine reaches each relay through the relay gate, a
 // listener on 127.0.0.1 for each relay. The policy keeps the real relays, so the
 // gate dials only what the relay list allows. A change of the relay list goes to
-// the policy and to the gate. RelayStates reports the state of each region.
+// the policy and to the gate. RelayStates reports the state of each region. The
+// engine connects the first region that the gate gives, after the start and after
+// each change of that region, so that the node is not left without a relay (N-34).
 //
 // Meeting region (N-32): the Region of a device with Regions is the first region
 // of this node that the device also has. Each device whose region is not the home
@@ -105,6 +107,7 @@ type Node struct {
 	relays    []NetRelayRegion       // the relay list in use; its first region is the home region
 	usable    []uint16               // the regions that the node can reach, in order (N-32)
 	served    []uint16               // the regions of the map that the control server last got (N-48)
+	first     NetRelayRegion         // the region that the engine was last told to connect
 	listed    map[DeviceID]NetDevice // the list that the caller gave
 	effective map[DeviceID]NetDevice // the list that the node serves, with the computed Region
 	recov     map[DeviceID]*recovery
@@ -298,6 +301,8 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 	}
 	n.mu.Lock()
 	n.eng = eng
+	// The gate can have left out a region since the first map.
+	n.connectFirstLocked(gate.regions())
 	n.mu.Unlock()
 	n.preferHome(relays)
 
@@ -645,7 +650,8 @@ func (n *Node) onGateChange() {
 }
 
 // serveLocked gives the control server the regions of the gate and the devices, and tells the
-// engine of each region that the map before did not list. The caller holds n.mu.
+// engine of each region that the map before did not list, and of a new first region. The
+// caller holds n.mu.
 func (n *Node) serveLocked(devices []NetDevice) error {
 	regions := n.gate.regions()
 	if err := n.control.update(regions, devices); err != nil {
@@ -657,7 +663,18 @@ func (n *Node) serveLocked(devices []NetDevice) error {
 		}
 	}
 	n.served = relayIDs(regions)
+	n.connectFirstLocked(regions)
 	return nil
+}
+
+// connectFirstLocked tells the engine to connect the first of the served regions when it is
+// not the one of the last call, or has another relay now. The caller holds n.mu.
+func (n *Node) connectFirstLocked(regions []NetRelayRegion) {
+	if n.eng == nil || len(regions) == 0 || reflect.DeepEqual(n.first, regions[0]) {
+		return
+	}
+	n.first = regions[0]
+	n.eng.connectRegion(n.first)
 }
 
 // closeGate stops the gate of a node that did not start, within the stop time.

@@ -491,10 +491,54 @@ func TestDERPMapFirstRegionIsHome(t *testing.T) {
 func TestDERPMapLaterRegionGivenFirst(t *testing.T) {
 	regions := threeRegions()[1:]
 	regions[0].later, regions[1].later = true, true
-	for id, r := range derpMap(regions).Regions {
-		if !r.NoMeasureNoHome {
-			t.Fatalf("region %d: NoMeasureNoHome = false, want true", id)
+	m := derpMap(regions)
+	for _, region := range regions {
+		if !m.Regions[tailcfg.DERPRegionID(region.ID)].NoMeasureNoHome {
+			t.Fatalf("region %d: NoMeasureNoHome = false, want true", region.ID)
 		}
+	}
+}
+
+// TestDERPMapAlwaysHasUDPCheck checks that the engine has an address for a UDP packet in each
+// map, or it would close the connections to the relay gate at a change of the map. The extra
+// region has no relay and a number that no region of the relay list can have.
+func TestDERPMapAlwaysHasUDPCheck(t *testing.T) {
+	later := threeRegions()[1:]
+	later[0].later, later[1].later = true, true
+	noSTUN := threeRegions()
+	for _, r := range noSTUN {
+		r.Relays[0].STUNPort = -1
+	}
+	relay := later[0].Relays[0]
+	for _, tc := range []struct {
+		name    string
+		regions []NetRelayRegion
+		host    string // the host of the extra region, or "" when there is none
+		port    int
+	}{
+		{"the home region has STUN", threeRegions(), "", 0},
+		{"the home region is left out", later, relay.Host, relay.stunPort()},
+		{"no region has STUN", noSTUN, gateHost, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := derpMap(tc.regions)
+			check := m.Regions[udpCheckRegion]
+			if tc.host == "" {
+				if check != nil {
+					t.Fatalf("extra region = %+v, want none", check)
+				}
+				return
+			}
+			if check == nil || check.NoMeasureNoHome || check.CanServeDERP() || len(check.Nodes) != 1 {
+				t.Fatalf("extra region = %+v, want one measured STUN-only entry", check)
+			}
+			if n := check.Nodes[0]; n.HostName != tc.host || n.STUNPort != tc.port || n.RegionID != udpCheckRegion {
+				t.Fatalf("extra entry = %+v, want %s port %d", n, tc.host, tc.port)
+			}
+			if len(m.Regions) != len(tc.regions)+1 {
+				t.Fatalf("%d regions, want %d", len(m.Regions), len(tc.regions)+1)
+			}
+		})
 	}
 }
 

@@ -134,6 +134,7 @@ func TestEngineRegionCallsBeforeStart(t *testing.T) {
 	e, _ := testEngine(t, testSecret(t))
 	e.regionReturned("test")
 	e.preferRelay(1)
+	e.connectRegion(NetRelayRegion{ID: 1, Code: "test"})
 }
 
 func TestEngineHostDialPassesOnlyControl(t *testing.T) {
