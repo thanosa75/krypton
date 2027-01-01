@@ -203,6 +203,7 @@ func TestRelayGateRebindIsNoRefusal(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the rebind is provoked and checked on Linux only")
 	}
+	t.Parallel()
 	region := startTestRelay(t)
 	region.Relays[0].STUNPort = -1
 	settings := DefaultSettings()
@@ -281,6 +282,7 @@ func TestRelayGateRebindIsNoRefusal(t *testing.T) {
 // region must still get connected within a few waits and stay so, also when it has several
 // relays. TestRelayGateHomeReturnsWithoutUDP covers the return after an outage.
 func TestRelayGateStaysConnectedWithoutUDP(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		relays int
@@ -339,6 +341,7 @@ func TestRelayGateStaysConnectedWithoutUDP(t *testing.T) {
 // the engine must connect the region first. RetryMax is shortened, so that a wait is at
 // most 9.6 s. The limit leaves room for a second wait, for a probe that comes first.
 func TestRelayGateHomeReturnsWithoutUDP(t *testing.T) {
+	t.Parallel()
 	const (
 		retryMax = 8 * time.Second
 		limit    = 25 * time.Second
@@ -444,6 +447,7 @@ func waitStaysConnected(t *testing.T, n *Node, i int, limit time.Duration) {
 // state of the region is connected, and the upstream connections of the region are never
 // open at the same time (N-49). The relay may end a connection, so the node can dial again.
 func TestRelayGateNodeConnects(t *testing.T) {
+	t.Parallel()
 	relays := startTestRelay(t)
 	var open openConns
 	var logs syncBuffer

@@ -349,6 +349,9 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 // addresses in the lists, and sends data both ways on the session port. A member
 // reaches only the session port, so the join port refuses it.
 func TestNodesConnect(t *testing.T) {
+	// The tests with their own relay and nodes run in parallel: one after another, the
+	// integration tests came near the time limit of go test.
+	t.Parallel()
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, true, logs)
@@ -363,6 +366,7 @@ func TestNodesConnect(t *testing.T) {
 // TestNodesConnectThroughRelay runs the same check with the addresses left out of the
 // lists, so that the devices can reach each other only through the relay.
 func TestNodesConnectThroughRelay(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, _ := connectPair(t, relays, false, logs)
@@ -376,6 +380,7 @@ func TestNodesConnectThroughRelay(t *testing.T) {
 // identity per group, with its own store, network key and folder. A device of group 2
 // that holds the record of the node of group 1 cannot connect to it.
 func TestTwoGroupsAreSeparate(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	group1 := deviceIdentity(t) // the device in group 1
@@ -451,8 +456,7 @@ func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
 		return
 	}
 	if string(buf) == "hold" {
-		// Never block here: an accept loop waits on this call, and a test that reads only one
-		// held connection would otherwise hang on a second one. The surplus is closed instead.
+		// Do not block the accept loop if held is full; close the surplus connection.
 		select {
 		case held <- c:
 		default:
@@ -468,6 +472,7 @@ func holdOrAnswer(c net.Conn, held chan<- net.Conn) {
 // end within RemovalClose for Read and Write, and new connections are refused in both
 // directions. Given back as a recovery device, it gets exactly one connection (N-25).
 func TestRemovedDevice(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	a, b, _, idb := connectPair(t, relays, true, logs)
@@ -530,6 +535,7 @@ func TestRemovedDevice(t *testing.T) {
 // succeeds once both lists hold the device and the engine loads it. A device that is
 // never listed gives the error of the context.
 func TestDialWaitsForDevice(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
@@ -751,6 +757,7 @@ func secretEncodings(secret []byte) [][]byte {
 // TestNoKeyInLogsOrFiles checks that the network secrets of both nodes appear neither in
 // the logs of the nodes nor in any file of their folders, in any of the forms of secretEncodings.
 func TestNoKeyInLogsOrFiles(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	ida, idb := deviceIdentity(t), deviceIdentity(t)
@@ -811,6 +818,7 @@ func TestNoKeyInLogsOrFiles(t *testing.T) {
 // TestNodeRefusesTailscaleServers checks that a running node does not reach the servers
 // of Tailscale: the control server and the log servers are refused with an error.
 func TestNodeRefusesTailscaleServers(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	relays := []NetRelayRegion{startTestRelay(t)}
 	n := startIntegrationNode(t, deviceIdentity(t), relays, logs)
