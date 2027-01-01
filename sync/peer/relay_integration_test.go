@@ -4,11 +4,12 @@ package peer
 
 // Inputs: nothing from the caller but the testing.T; the relay is a DERP server and
 // a STUN server on 127.0.0.1, in this process. Outputs: a testRelay, whose region is
-// used in NodeConfig.Relays, which records every packet that a client sends to the
-// relay, which can change, repeat or drop packets, and which counts the bytes that
-// it passes on. startRegionRelay adds a fixed delay before the probe answers and stop
-// and restart, which keep the ports and the certificate. Calls: derpserver and derp
-// (tailscale.com), net/http/httptest, and loopbackDialer for the raw clients.
+// used in NodeConfig.Relays, with a certificate of its own, which records every packet
+// that a client sends to the relay, which can change, repeat or drop packets, and which
+// counts the bytes that it passes on. startRegionRelay adds a fixed delay before the
+// probe answers and stop and restart, which keep the ports and the certificate. Calls:
+// derpserver and derp (tailscale.com), net/http/httptest, crypto/x509 for the
+// certificates, and loopbackDialer for the raw clients.
 //
 // The server is wrapped at the HTTP handler of /derp. After the TLS of the test server
 // is ended, the handler takes the connection through http.Hijacker, and the wrapper
@@ -21,14 +22,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -100,6 +106,68 @@ func startTestRelay(t *testing.T) NetRelayRegion {
 	return startRecordingRelay(t).region
 }
 
+// newRelayCertificate returns a new self-signed certificate for 127.0.0.1, with its
+// parsed form. Each test relay has its own, so that a client that pins one relay refuses
+// every other server, also one that listens on the port of a stopped relay. The fixed
+// certificate of httptest would pass for all of them.
+func newRelayCertificate(t *testing.T) (tls.Certificate, *x509.Certificate) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("test relay: key: %v", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		t.Fatalf("test relay: serial number: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "krypton test relay"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true, // self-signed, and trusted as its own root by the raw clients
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("test relay: certificate: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("test relay: parse certificate: %v", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}, leaf
+}
+
+// heldRelayPorts holds the DERP ports of the region relays of the running tests, also
+// while a relay is stopped, so that no other region relay takes the port of a stopped one.
+var heldRelayPorts sync.Map // port (int) -> struct{}
+
+// listenRelayPort listens on a port of 127.0.0.1 that no region relay holds, and holds it.
+// A held port that it gets stays open until it has found another, so that it does not get
+// the same one again.
+func listenRelayPort() (net.Listener, error) {
+	var held []net.Listener
+	defer func() {
+		for _, ln := range held {
+			_ = ln.Close()
+		}
+	}()
+	for {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		if _, taken := heldRelayPorts.LoadOrStore(ln.Addr().(*net.TCPAddr).Port, struct{}{}); !taken {
+			return ln, nil
+		}
+		held = append(held, ln)
+	}
+}
+
 // startRecordingRelay runs a DERP server with a self-signed TLS certificate and a STUN
 // server, both on 127.0.0.1, and returns the relay. Both are stopped by t.Cleanup.
 // The certificate is pinned by its hash in the region's CertName.
@@ -112,7 +180,10 @@ func startRecordingRelay(t *testing.T) *testRelay {
 	mux.Handle("/derp", recordingHandler(r, derpserver.Handler(derpSrv)))
 	mux.HandleFunc("/derp/probe", derpserver.ProbeHandler)
 
-	ts := httptest.NewTLSServer(mux)
+	cert, _ := newRelayCertificate(t)
+	ts := httptest.NewUnstartedServer(mux)
+	ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	t.Cleanup(func() { _ = derpSrv.Close() })
 
@@ -277,10 +348,7 @@ func (r *testRelay) probeCount() int {
 // The relay can stop and restart on the same ports (stop, restart). It stops at the end of the test.
 func startRegionRelay(t *testing.T, id uint16, delay time.Duration) *testRelay {
 	t.Helper()
-	ts := httptest.NewTLSServer(http.NotFoundHandler())
-	cert := ts.TLS.Certificates[0]
-	leaf := ts.Certificate()
-	ts.Close()
+	cert, leaf := newRelayCertificate(t)
 
 	r := &testRelay{
 		keys:     map[[32]byte]bool{},
@@ -307,10 +375,13 @@ func startRegionRelay(t *testing.T, id uint16, delay time.Duration) *testRelay {
 	if err := r.listen(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(r.stop)
+	derpPort := r.tcp.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() {
+		r.stop()
+		heldRelayPorts.Delete(derpPort)
+	})
 
 	sum := sha256.Sum256(leaf.Raw)
-	derpPort := r.tcp.Addr().(*net.TCPAddr).Port
 	r.region = NetRelayRegion{
 		ID:   id,
 		Code: fmt.Sprintf("region-%d", id),
@@ -344,12 +415,15 @@ func (r *testRelay) answerProbe(w http.ResponseWriter, req *http.Request) {
 // listen starts the DERP and STUN servers. The first call takes new ports on 127.0.0.1; a later
 // call takes the same ports, so that the nodes and the regions still hold the right addresses.
 func (r *testRelay) listen() error {
-	derpAddr, stunAddr := "127.0.0.1:0", "127.0.0.1:0"
-	if r.addr != "" {
-		derpAddr = r.addr
+	stunAddr := "127.0.0.1:0"
+	var tcp net.Listener
+	var err error
+	if r.addr == "" {
+		tcp, err = listenRelayPort()
+	} else {
+		tcp, err = net.Listen("tcp", r.addr)
 		stunAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(r.stunPort))
 	}
-	tcp, err := net.Listen("tcp", derpAddr)
 	if err != nil {
 		return fmt.Errorf("test relay %d: listen: %w", r.id, err)
 	}
@@ -622,6 +696,33 @@ func receivedPackets(c *derp.Client) <-chan derp.ReceivedPacket {
 		}
 	}()
 	return out
+}
+
+// TestRelayOnAFreedPortFailsThePin stops a region relay and starts another one on its
+// port. A client that pins the certificate of the first one refuses the second, so a
+// relay that a test has stopped cannot be replaced by another test relay.
+func TestRelayOnAFreedPortFailsThePin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), integrationTimeout)
+	defer cancel()
+	stopped, other := startRegionRelay(t, 1, 0), startRegionRelay(t, 1, 0)
+	if a, b := stopped.region.Relays[0].CertName, other.region.Relays[0].CertName; a == b {
+		t.Fatalf("two relays have the certificate %s", a)
+	}
+	stopped.stop()
+	other.stop()
+	other.addr = stopped.addr
+	other.restart()
+
+	d := tls.Dialer{Config: &tls.Config{RootCAs: stopped.pool, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12}}
+	conn, err := d.DialContext(ctx, "tcp", stopped.addr)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("another relay on the port of a stopped one passed its certificate")
+	}
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("dial of the other relay: %v; want an unknown certificate", err)
+	}
 }
 
 // TestRecordingRelay checks the relay itself, with two raw clients and no node. A packet

@@ -388,6 +388,8 @@ func TestRelayGateHomeReturnsWithoutUDP(t *testing.T) {
 				t.Fatalf("start node: %v\n%s", err, relayDiagnostics(logs.String()))
 			}
 			t.Cleanup(func() { _ = n.Close() })
+			// To compare with the listeners of the gate, so that a failure shows who held a port.
+			t.Logf("test relays: region 1 at %s, region 2 at %s", home.addr, later.addr)
 			logOnFailure(t, n, &logs)
 
 			if !tc.beforeStart {
