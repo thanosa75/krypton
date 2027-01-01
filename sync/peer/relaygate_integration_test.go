@@ -275,6 +275,62 @@ func TestRelayGateRebindIsNoRefusal(t *testing.T) {
 	})
 }
 
+// TestRelayGateStaysConnectedWithoutUDP runs a node with two regions whose relays answer no
+// STUN, as on a network that blocks UDP. The netcheck of tailscale then measures the home
+// region over HTTPS through the gate, which counts each probe as a refusal (N-46). The home
+// region must still get connected within a few waits and stay so, also when it has several
+// relays. It does not cover the return of the home region after its relay was down.
+func TestRelayGateStaysConnectedWithoutUDP(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		relays int
+	}{{"one relay", 1}, {"three relays", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := startRegionRelay(t, 1, 0).region
+			for range tc.relays - 1 {
+				home.Relays = append(home.Relays, startRegionRelay(t, 1, 0).region.Relays...)
+			}
+			later := startRegionRelay(t, 2, 0).region
+			for _, r := range []NetRelayRegion{home, later} {
+				for i := range r.Relays {
+					r.Relays[i].STUNPort = -1
+				}
+			}
+			var logs syncBuffer
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			n, err := startLoopbackNode(ctx, NodeConfig{
+				Identity: deviceIdentity(t),
+				Dir:      t.TempDir(),
+				Relays:   []NetRelayRegion{home, later},
+				Logger:   slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+				Settings: DefaultSettings(),
+			})
+			if err != nil {
+				t.Fatalf("start node: %v\n%s", err, relayDiagnostics(logs.String()))
+			}
+			t.Cleanup(func() { _ = n.Close() })
+			logOnFailure(t, n, &logs)
+
+			start := time.Now()
+			var since time.Time
+			var changed <-chan struct{}
+			waitUntil(t, "a connection to the home region stays open", func() bool {
+				states, next := n.RelayStates()
+				if next != changed || states[0].Status != RelayConnected {
+					changed, since = next, time.Now()
+					return false
+				}
+				return time.Since(since) > 5*time.Second
+			})
+			// Four waits of N-46 and the probes between them take less than this.
+			if took := since.Sub(start); took > 30*time.Second {
+				t.Fatalf("the home region was connected after %v, want at most 30 s", took)
+			}
+		})
+	}
+}
+
 // TestRelayGateNodeConnects checks that a node reaches its region through the gate: the
 // state of the region is connected, and the upstream connections of the region are never
 // open at the same time (N-49). The relay may end a connection, so the node can dial again.

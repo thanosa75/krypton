@@ -32,10 +32,16 @@ package peer
 //     region returns, the home region returns to it, and a transfer that spans the
 //     change arrives complete. The return needs preferRelay: without it a netcheck
 //     that ran during the outage can leave the second region as home, and netcheck
-//     keeps it while traffic arrives from it. Not seen: that a region change closes the DERP connection
-//     of the changed region (only the outcomes were checked). Netcheck measures each
-//     region at /derp/latency-check (net/netcheck/netcheck.go); the test relays answer
-//     that path too, so the choice of home in the tests does not depend on a missing answer.
+//     keeps it while traffic arrives from it. regionReturned clears a home region that
+//     magicsock kept without a connection. The relay gate takes part: it keeps a region in
+//     the map during a short wait, because magicsock closes the connection of a region that
+//     leaves the map or changes (setDERPMap, read in the source of v1.106.8). Not solved:
+//     with UDP blocked and two regions, a home region whose relay was down for 3 s or 20 s
+//     was not connected again 150 s after the relay returned, and in two of three cases the
+//     other region was not connected either (a temporary test on Linux, one run). Netcheck
+//     measures each region at /derp/latency-check (net/netcheck/netcheck.go); the test
+//     relays answer that path too, so the choice of home in the tests does not depend on a
+//     missing answer.
 //   - B-07: partly confirmed. The doc comment of tsnet.Server.SystemDial says it "is
 //     not used for DERP or WireGuard traffic", and the DERP client of v1.106.8 does
 //     not call it (KR-044). So DERP connections are led through the relay gate
@@ -69,6 +75,7 @@ import (
 	"sync/atomic"
 
 	"go4.org/mem"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/logtail"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
@@ -94,6 +101,8 @@ type engine interface {
 	// preferRelay makes a relay region the home region of a running node at its next check of
 	// the regions, also while the node still receives from another region (N-31, N-34).
 	preferRelay(region uint16)
+	// regionReturned tells the node that its map lists a region again, or for the first time.
+	regionReturned(code string)
 	// close stops the node. It does not close the control server.
 	close() error
 }
@@ -242,6 +251,28 @@ func (e *tsnetEngine) preferRelay(region uint16) {
 	if ms, ok := e.srv.Sys().MagicSock.GetOK(); ok {
 		ms.DebugForcePreferDERP(tailcfg.DERPRegionID(region))
 	}
+}
+
+// regionReturned clears the home region of magicsock when it is the returned region or unset,
+// so that the next netcheck connects to it. A netcheck that was running while the region left
+// the map can still take it as home. magicsock then has no connection to it, and sees no change
+// when the region returns. A home in another region is not touched.
+func (e *tsnetEngine) regionReturned(code string) {
+	if !e.started.Load() {
+		return
+	}
+	ms, ok := e.srv.Sys().MagicSock.GetOK()
+	if !ok {
+		return
+	}
+	var sb ipnstate.StatusBuilder
+	ms.UpdateStatus(&sb)
+	// The relay is empty when the home region is unset or not in the map of magicsock.
+	if home := sb.Status().Self.Relay; home != "" && home != code {
+		return
+	}
+	ms.SetHomeless(true)
+	ms.SetHomeless(false)
 }
 
 // listen listens for TCP connections on the tunnel address and the given port.

@@ -104,6 +104,7 @@ type Node struct {
 	closed    bool
 	relays    []NetRelayRegion       // the relay list in use; its first region is the home region
 	usable    []uint16               // the regions that the node can reach, in order (N-32)
+	served    []uint16               // the regions of the map that the control server last got (N-48)
 	listed    map[DeviceID]NetDevice // the list that the caller gave
 	effective map[DeviceID]NetDevice // the list that the node serves, with the computed Region
 	recov     map[DeviceID]*recovery
@@ -266,13 +267,15 @@ func startNode(ctx context.Context, cfg NodeConfig, newEngine func(engineConfig)
 		_ = control.close()
 		return nil, startFailed(err)
 	}
-	if err := control.update(gate.regions(), nil); err != nil {
+	first := gate.regions()
+	if err := control.update(first, nil); err != nil {
 		n.closeGate(gate)
 		_ = control.close()
 		return nil, startFailed(err)
 	}
 	n.mu.Lock()
 	n.control, n.policy, n.gate = control, policy, gate
+	n.served = relayIDs(first)
 	n.mu.Unlock()
 	eng, err := newEngine(engineConfig{
 		dir:           n.dir,
@@ -373,7 +376,7 @@ func (n *Node) setRelays(relays []NetRelayRegion, usable []uint16) error {
 			n.logger.Warn("relay gate not restored", "error", gateErr)
 		}
 		// The restored gate has new ports, so the control server needs its regions again.
-		if ctlErr := n.control.update(n.gate.regions(), sortedDevices(n.effective)); ctlErr != nil {
+		if ctlErr := n.serveLocked(sortedDevices(n.effective)); ctlErr != nil {
 			n.logger.Warn("relay regions not updated", "error", ctlErr)
 		}
 		return err
@@ -607,7 +610,7 @@ func (n *Node) publishLocked(listed map[DeviceID]NetDevice) ([]*Conn, error) {
 	if err := n.policy.setDevices(devices); err != nil {
 		return nil, err
 	}
-	if err := n.control.update(n.gate.regions(), devices); err != nil {
+	if err := n.serveLocked(devices); err != nil {
 		_ = n.policy.setDevices(sortedDevices(n.effective))
 		return nil, err
 	}
@@ -636,9 +639,25 @@ func (n *Node) onGateChange() {
 	if n.closed || n.gate == nil {
 		return
 	}
-	if err := n.control.update(n.gate.regions(), sortedDevices(n.effective)); err != nil {
+	if err := n.serveLocked(sortedDevices(n.effective)); err != nil {
 		n.logger.Warn("relay regions not updated", "error", err)
 	}
+}
+
+// serveLocked gives the control server the regions of the gate and the devices, and tells the
+// engine of each region that the map before did not list. The caller holds n.mu.
+func (n *Node) serveLocked(devices []NetDevice) error {
+	regions := n.gate.regions()
+	if err := n.control.update(regions, devices); err != nil {
+		return err
+	}
+	for _, r := range regions {
+		if n.eng != nil && !slices.Contains(n.served, r.ID) {
+			n.eng.regionReturned(r.Code)
+		}
+	}
+	n.served = relayIDs(regions)
+	return nil
 }
 
 // closeGate stops the gate of a node that did not start, within the stop time.

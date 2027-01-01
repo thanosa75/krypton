@@ -431,8 +431,82 @@ func TestRelayGateCloseEndsHeldConnection(t *testing.T) {
 	}
 }
 
-// TestRelayGateReleasesHeldConnectionThatNodeCloses plays a node with two regions. After the
-// short probe, the map leaves out the waiting region (N-48), so the node closes the held
+// TestRelayGateKeepsRegionDuringHeldWait plays a node with two regions whose latency probe is
+// counted as a refusal. The map must keep the region while the gate holds the DERP connection,
+// because the node closes its connection to a region that the map leaves out (N-48). The next
+// wait is longer than the gate holds a connection for, so the region is left out until it ends.
+func TestRelayGateKeepsRegionDuringHeldWait(t *testing.T) {
+	s := DefaultSettings()
+	f := newGateFixture(t, gateRegionsFor(1, 2), s)
+	port := f.gate.groups[0].ports[0]
+	before := f.gate.regions()
+
+	shortProbe(t, f, port)
+	derp := dialGate(t, port)
+	waitFor(t, "the DERP connection is held", func() bool { return gateHolds(f.gate) })
+	if got := f.gate.regions(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("regions while a connection is held = %+v, want the map unchanged: %+v", got, before)
+	}
+	f.clock.Advance(s.RetryFirst)
+	relay := f.relay.next(t)
+	waitFor(t, "the DERP connection is open", func() bool {
+		return stateOf(t, f.gate, 1).Status == RelayConnected
+	})
+
+	_ = relay.Close()
+	expectClosed(t, derp)
+	waitFor(t, "the second refusal is counted", func() bool {
+		return stateOf(t, f.gate, 1).Status == RelayWaiting
+	})
+	leftOut := func(when string) {
+		t.Helper()
+		if got := f.gate.regions(); len(got) != 1 || got[0].ID != 2 {
+			t.Fatalf("regions %s = %+v, want only region 2", when, got)
+		}
+	}
+	leftOut("at the start of the second wait")
+	// The rest of the wait is now short, but the region does not return before its end.
+	f.clock.Advance(2*s.RetryFirst - time.Millisecond)
+	leftOut("just before the end of the second wait")
+	f.clock.Advance(time.Millisecond)
+	if got := f.gate.regions(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("regions after the second wait = %+v, want %+v", got, before)
+	}
+	if got := f.relay.dials(); got != 2 {
+		t.Fatalf("dials = %d, want 2: the probe and the held connection", got)
+	}
+}
+
+// TestRelayGateKeepsRelayAfterOneProbe plays two latency probes of a node without UDP in a
+// region with two relays. The first leaves the map unchanged, because the node measures again
+// after each change. The second starts a wait for which the gate holds no connection, so the
+// region leaves the map and returns with its next relay.
+func TestRelayGateKeepsRelayAfterOneProbe(t *testing.T) {
+	s := DefaultSettings()
+	regions := gateRegionsFor(1, 2)
+	second := regions[0].Relays[0]
+	second.Host = "second.example.com"
+	regions[0].Relays = append(regions[0].Relays, second)
+	f := newGateFixture(t, regions, s)
+	port := f.gate.groups[0].ports[0]
+	before := f.gate.regions()
+
+	shortProbe(t, f, port)
+	if got := f.gate.regions(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("regions after the first probe = %+v, want the map unchanged: %+v", got, before)
+	}
+	f.clock.Advance(s.RetryFirst)
+	shortProbe(t, f, port)
+	if got := f.gate.regions(); len(got) != 1 || got[0].ID != 2 {
+		t.Fatalf("regions after the second probe = %+v, want only region 2", got)
+	}
+	f.clock.Advance(2 * s.RetryFirst)
+	if got := f.gate.regions(); len(got) != 2 || reflect.DeepEqual(got[0], before[0]) {
+		t.Fatalf("regions after the second wait = %+v, want both, with the next relay", got)
+	}
+}
+
+// TestRelayGateReleasesHeldConnectionThatNodeCloses plays a node that closes the held
 // connection itself. The gate must then dial nothing when the wait ends and count no second
 // refusal (N-46), and the region must hold the next connection during the same wait.
 func TestRelayGateReleasesHeldConnectionThatNodeCloses(t *testing.T) {
@@ -441,9 +515,6 @@ func TestRelayGateReleasesHeldConnectionThatNodeCloses(t *testing.T) {
 	port := f.gate.groups[0].ports[0]
 
 	shortProbe(t, f, port)
-	if got := f.gate.regions(); len(got) != 1 || got[0].ID != 2 {
-		t.Fatalf("regions during the wait = %+v, want only region 2", got)
-	}
 	for range 2 {
 		derp := dialGate(t, port)
 		waitFor(t, "the DERP connection is held", func() bool { return gateHolds(f.gate) })
@@ -1323,8 +1394,8 @@ func TestRelayGateDestinationRefusedStatus(t *testing.T) {
 
 // TestRelayGateWhoEndedFirstN46 checks who ended a connection, on both sides of
 // RetryNodeEnd. Only an end by the node from 10 s on is no refusal: the gate then stays
-// with the same relay, reports no reason, keeps the region in the map and allows a new
-// connection after RetryFirst. Every other end moves to the next relay.
+// with the same relay, reports no reason and allows a new connection after RetryFirst.
+// Every other end moves to the next relay.
 func TestRelayGateWhoEndedFirstN46(t *testing.T) {
 	s := DefaultSettings()
 	cases := []struct {
@@ -1363,9 +1434,9 @@ func TestRelayGateWhoEndedFirstN46(t *testing.T) {
 				return st.Status == RelayWaiting && st.Until.After(f.clock.Now())
 			})
 
-			wantCur, wantRegions := 0, 2
-			if c.refusal {
-				wantCur, wantRegions = 1, 1
+			wantCur := 0
+			if c.refusal && !c.byNode { // a first end by the node can be a latency probe
+				wantCur = 1
 			}
 			f.gate.mu.Lock()
 			cur := f.gate.groups[0].cur
@@ -1373,8 +1444,10 @@ func TestRelayGateWhoEndedFirstN46(t *testing.T) {
 			if cur != wantCur || (st.Reason != nil) != c.refusal {
 				t.Fatalf("relay %d, reason %v; want relay %d, refusal %v", cur, st.Reason, wantCur, c.refusal)
 			}
-			if got := f.gate.regions(); len(got) != wantRegions {
-				t.Fatalf("regions in the map = %+v, want %d", got, wantRegions)
+			// Each of these waits is a first one after an attempt that reached the relay, so the
+			// region stays in the map (N-48).
+			if got := f.gate.regions(); len(got) != 2 {
+				t.Fatalf("regions in the map = %+v, want both", got)
 			}
 			if got := st.Until.Sub(f.clock.Now()); got != s.RetryFirst {
 				t.Fatalf("wait = %v, want %v", got, s.RetryFirst)

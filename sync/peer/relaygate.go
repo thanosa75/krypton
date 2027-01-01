@@ -20,7 +20,8 @@
 // counts as a refusal, except one that the node ended first after RetryNodeEnd or more:
 // then the region keeps its relay and pauses for the first wait. N-47 every byte of the
 // relay connections goes through the one limiter of the gate. N-48 regions in a wait
-// after a refusal are left out of regions while another region is not in such a wait.
+// after a refusal are left out of regions while another region is not in such a wait, except
+// for a wait for which the gate holds a connection (see below).
 // N-49 at most one upstream connection per region, and no second local connection is
 // dialled while one is open.
 //
@@ -28,8 +29,11 @@
 // wait, the gate holds one local connection of the region and dials for it when the wait is
 // over. The latency probe over HTTPS of tailscale's netcheck is such an attempt and counts as
 // a refusal, and the DERP connection follows it at once; closing that one would lose the
-// first packets of the node. When the node closes the held connection, the gate dials nothing
-// for it. In every other wait the gate closes a new local connection at once.
+// first packets of the node. For the same reason the map keeps the region during such a wait:
+// the node closes its connection to a region that the map leaves out, the change of the map
+// starts another netcheck, and each further probe would double the wait. When the node closes
+// the held connection, the gate dials nothing for it. In every other wait the gate closes a
+// new local connection at once.
 package peer
 
 import (
@@ -144,6 +148,7 @@ type gateRegion struct {
 	up     bool        // the upstream connection of the open attempt exists
 	held   bool        // a local connection waits for the end of the wait
 	reach  bool        // the last attempt that ended had reached the relay
+	brief  bool        // the current wait is one for which the gate holds a connection
 	last   error       // the last refusal; nil before the first and after an end that is none
 	stop   func() bool // stops the timer that ends the current wait; nil when none runs
 
@@ -392,7 +397,7 @@ func (g *relayGate) accepted(a gateAttempt, local net.Conn) {
 	ok := !g.closed && r.gen == a.gen && r.cur == a.idx && g.served < maxGateConnections && !r.held
 	if ok && !r.retry.begin(now) {
 		until, waiting := r.retry.waiting(now)
-		if ok = waiting && r.reach && until.Sub(now) <= g.maxHold; ok {
+		if ok = waiting && g.holdable(r, until.Sub(now)); ok {
 			r.held = true
 			waited = make(chan struct{})
 			// The timer is not stopped on close: the handler then ends through a.ctx, and the
@@ -432,7 +437,7 @@ func (g *relayGate) serve(a gateAttempt, local net.Conn, waited <-chan struct{})
 // awaitAttempt waits for the end of the wait of a held connection and opens its attempt. It
 // returns the bytes that the node sent during the wait. It reports false, with the connection
 // closed and nothing counted, when the node or the gate has closed, or the attempt cannot be
-// opened. The node closes a held connection when the map leaves the region out (N-48).
+// opened.
 func (g *relayGate) awaitAttempt(a gateAttempt, local net.Conn, waited <-chan struct{}) ([]byte, bool) {
 	r := a.r
 	early := make(chan earlyBytes, 1)
@@ -599,9 +604,9 @@ func (g *relayGate) pump(ctx context.Context, dst, src net.Conn) (end pumpEnd) {
 }
 
 // finish closes the connections of an attempt and ends it (N-46). A refusal moves the
-// region to its next relay, which the map then gives. An end by the node that is no
-// refusal keeps the relay. In both cases a wait follows. An attempt for relays that the
-// region no longer has is only closed.
+// region to its next relay, which the map then gives. An end by the node keeps the relay
+// when it is no refusal, and when the gate holds a connection in the wait after it. A wait
+// follows in every case. An attempt for relays that the region no longer has is only closed.
 func (g *relayGate) finish(a gateAttempt, local, up net.Conn, byNode bool, cause error) {
 	r := a.r
 	_ = local.Close()
@@ -630,10 +635,15 @@ func (g *relayGate) finish(a gateAttempt, local, up net.Conn, byNode bool, cause
 	}
 	r.up = false
 	r.reach = up != nil
+	r.brief = g.holdable(r, until.Sub(g.clock.Now()))
 	r.last = nil
 	if refusal {
 		r.last = cause
-		if n := len(r.relays); n > 0 {
+		// Without UDP the node measures its home region with a short connection each time the
+		// map changes, and ends it first. Another relay would change the map, so the node would
+		// measure again and not stay connected. So the relay stays after such an end, while the
+		// gate holds the next connection.
+		if n := len(r.relays); n > 0 && (!byNode || !r.brief) {
 			r.cur = (r.cur + 1) % n
 		}
 	}
@@ -706,18 +716,26 @@ func (g *relayGate) runCallback() {
 	g.onChange()
 }
 
-// inRefusalWait reports whether the region waits after a refusal at now. The pause after an
-// end by the node that is no refusal does not count. The caller holds g.mu.
-func (g *relayGate) inRefusalWait(r *gateRegion, now time.Time) bool {
+// holdable reports whether the gate holds a connection of the region during a wait of which
+// left remains: the last attempt reached the relay, and left is at most maxHold.
+func (g *relayGate) holdable(r *gateRegion, left time.Duration) bool {
+	return r.reach && left <= g.maxHold
+}
+
+// leftOut reports whether the region waits after a refusal at now, in a wait for which the
+// gate holds no connection. The pause after an end by the node that is no refusal does not
+// count. The caller holds g.mu.
+func (g *relayGate) leftOut(r *gateRegion, now time.Time) bool {
 	_, ok := r.retry.waiting(now)
-	return ok && r.last != nil
+	return ok && r.last != nil && !r.brief
 }
 
 // regions returns the relay regions for the control server. Each region gives one STUN-only
 // entry for each relay with a STUN port, and one gated entry for its current relay. Every
 // region but the first of the relay list is marked as later, also when it is given first. A region
 // in a wait after a refusal is left out while another region is not in one (N-48); when all
-// are, all stay.
+// are, all stay. A wait for which the gate holds a connection does not leave the region out:
+// the node would close that connection.
 // The result is the same for the same state, so that the control server sees no change.
 func (g *relayGate) regions() []NetRelayRegion {
 	g.mu.Lock()
@@ -725,13 +743,13 @@ func (g *relayGate) regions() []NetRelayRegion {
 	now := g.clock.Now()
 	free := 0
 	for _, r := range g.groups {
-		if !g.inRefusalWait(r, now) {
+		if !g.leftOut(r, now) {
 			free++
 		}
 	}
 	out := make([]NetRelayRegion, 0, len(g.groups))
 	for i, r := range g.groups {
-		if free > 0 && g.inRefusalWait(r, now) {
+		if free > 0 && g.leftOut(r, now) {
 			continue
 		}
 		m := mapRegion(r)

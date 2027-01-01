@@ -128,6 +128,14 @@ func TestEngineContactRefusesBeforeStartAndOutsideTunnel(t *testing.T) {
 	}
 }
 
+// TestEngineRegionCallsBeforeStart checks that a change of the regions before the start does
+// nothing: the node has no magicsock yet.
+func TestEngineRegionCallsBeforeStart(t *testing.T) {
+	e, _ := testEngine(t, testSecret(t))
+	e.regionReturned("test")
+	e.preferRelay(1)
+}
+
 func TestEngineHostDialPassesOnlyControl(t *testing.T) {
 	e, _ := testEngine(t, testSecret(t))
 	ctx := context.Background()

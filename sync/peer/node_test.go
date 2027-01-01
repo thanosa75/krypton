@@ -40,6 +40,7 @@ type fakeEngine struct {
 	dialed      []netip.AddrPort
 	contacted   []netip.Addr
 	preferred   []uint16
+	returned    []string
 }
 
 func newFakeEngine() *fakeEngine {
@@ -109,6 +110,19 @@ func (f *fakeEngine) preferRelay(region uint16) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.preferred = append(f.preferred, region)
+}
+
+func (f *fakeEngine) regionReturned(code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.returned = append(f.returned, code)
+}
+
+// returnedRegions returns the codes that regionReturned was given, in order.
+func (f *fakeEngine) returnedRegions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.returned)
 }
 
 // preferredRegion returns the region that the node last asked to be its home, or 0.
@@ -359,8 +373,9 @@ func TestNodeControlServesGatedRelays(t *testing.T) {
 
 // TestNodeControlLeavesOutWaitingRegion checks N-48 in the node: a refusal of one region
 // takes it out of the relays of the control server while the other region is free, and the
-// end of its wait gives it back.
+// end of its wait gives it back. The engine is told of the return of that region only.
 func TestNodeControlLeavesOutWaitingRegion(t *testing.T) {
+	eng := newFakeEngine()
 	rec := &addrRecorder{}
 	clock := newFakeClock(gateStart)
 	cfg := testNodeConfig(t, clock)
@@ -371,7 +386,7 @@ func TestNodeControlLeavesOutWaitingRegion(t *testing.T) {
 		ec.policy.mu.Lock()
 		ec.policy.dialer = func(context.Context, string, string) (net.Conn, error) { return nil, refusal }
 		ec.policy.mu.Unlock()
-		return newFakeEngine(), nil
+		return eng, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -400,9 +415,15 @@ func TestNodeControlLeavesOutWaitingRegion(t *testing.T) {
 	if len(states) != 2 || states[0].Status != RelayWaiting || states[0].Until.IsZero() {
 		t.Fatalf("states while region 1 waits = %+v, want region 1 waiting with an end", states)
 	}
+	if got := eng.returnedRegions(); len(got) != 0 {
+		t.Fatalf("regions reported as returned during the wait = %v, want none", got)
+	}
 	clock.Advance(states[0].Until.Sub(clock.Now()))
 	waitFor(t, "region 1 is back", func() bool {
 		return reflect.DeepEqual(controlRegionIDsOf(n), []uint16{1, 2})
+	})
+	waitFor(t, "the engine is told of the return of region 1", func() bool {
+		return reflect.DeepEqual(eng.returnedRegions(), []string{cfg.Relays[0].Code})
 	})
 }
 
